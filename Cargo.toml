@@ -14,6 +14,7 @@ tenon-core = { path = "crates/tenon-core" }
 tenon-ui = { path = "crates/tenon-ui" }
 anyhow = "1"
 async-channel = "2"
+clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 imagesize = "0.15"
 # 与 gpui-kit 使用同一解析器，保证语义分析与显示一致。

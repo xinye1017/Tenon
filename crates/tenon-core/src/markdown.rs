@@ -179,7 +179,7 @@ impl Document {
 }
 
 /// 解析选项必须与阅读器一致。
-fn parse(source: &str) -> Option<Node> {
+pub(crate) fn parse(source: &str) -> Option<Node> {
     let mut options = ParseOptions::gfm();
     options.constructs.frontmatter = true;
     options.constructs.math_text = true;
@@ -328,7 +328,7 @@ impl Rewriter<'_> {
     }
 }
 
-fn range(node: &Node) -> Option<Range<usize>> {
+pub(crate) fn range(node: &Node) -> Option<Range<usize>> {
     let position = node.position()?;
     Some(position.start.offset..position.end.offset)
 }

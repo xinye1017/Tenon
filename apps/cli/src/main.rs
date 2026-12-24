@@ -1,0 +1,323 @@
+use std::{
+    env, fmt,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
+use tenon_ai::provider::Availability;
+use tenon_core::{
+    check::{Issue, Severity, check_document},
+    document::read_document,
+    resources::skill_directory,
+    settings::{Settings, data_directory},
+    theme::Theme,
+    workspace::Workspace,
+};
+
+/// 只读的诊断与校验工具。退出码：0 通过，1 发现问题，2 参数错误或无法读取。
+#[derive(Parser)]
+#[command(name = "tenon", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 检查安装资源、设置与 Agent
+    Doctor(Output),
+    /// 本机 Agent
+    #[command(subcommand)]
+    Agents(Agents),
+    /// Markdown 文档
+    #[command(subcommand)]
+    Markdown(Markdown),
+    /// 主题文件
+    #[command(subcommand)]
+    Theme(ThemeCommand),
+    /// 随程序分发的 Skill
+    #[command(subcommand)]
+    Skills(Skills),
+}
+
+#[derive(Subcommand)]
+enum Agents {
+    /// 列出支持的 Agent 及其状态
+    List(Output),
+}
+
+#[derive(Subcommand)]
+enum Markdown {
+    /// 检查链接、图片与不支持的语法
+    Check {
+        file: PathBuf,
+        /// 链接可以指向的范围；默认为包含该文件的当前目录，否则为文件所在目录
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        #[command(flatten)]
+        output: Output,
+    },
+}
+
+#[derive(Subcommand)]
+enum ThemeCommand {
+    /// 校验主题
+    Validate {
+        file: PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
+}
+
+#[derive(Subcommand)]
+enum Skills {
+    /// 输出 Skill 目录
+    Path,
+}
+
+#[derive(Args)]
+struct Output {
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+impl Output {
+    fn print(&self, report: &(impl Serialize + fmt::Display)) -> Result<(), String> {
+        if self.json {
+            let json = serde_json::to_string_pretty(report).map_err(|error| error.to_string())?;
+            println!("{json}");
+        } else {
+            println!("{report}");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct MarkdownReport {
+    file: PathBuf,
+    valid: bool,
+    issues: Vec<Issue>,
+}
+
+impl fmt::Display for MarkdownReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let file = self.file.display();
+        for issue in &self.issues {
+            let severity = match issue.severity {
+                Severity::Error => "错误",
+                Severity::Warning => "提醒",
+            };
+            writeln!(
+                formatter,
+                "{file}:{}:{}: {severity} [{}] {}",
+                issue.line, issue.column, issue.code, issue.message
+            )?;
+        }
+        write!(
+            formatter,
+            "{file}：{}",
+            if self.valid { "通过" } else { "未通过" }
+        )
+    }
+}
+
+#[derive(Serialize)]
+struct ThemeReport {
+    file: PathBuf,
+    valid: bool,
+    name: Option<String>,
+    error: Option<String>,
+}
+
+impl fmt::Display for ThemeReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let file = self.file.display();
+        match &self.error {
+            Some(error) => write!(formatter, "{file}：未通过\n{error}"),
+            None => write!(formatter, "{file}：通过"),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Agent {
+    id: &'static str,
+    name: &'static str,
+    status: &'static str,
+    detail: Option<String>,
+    version: Option<String>,
+    executable: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct AgentsReport {
+    agents: Vec<Agent>,
+}
+
+impl fmt::Display for AgentsReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, agent) in self.agents.iter().enumerate() {
+            if index > 0 {
+                writeln!(formatter)?;
+            }
+            write!(formatter, "{}：{}", agent.name, agent.status)?;
+            if let Some(version) = &agent.version {
+                write!(formatter, "，版本 {version}")?;
+            }
+            if let Some(detail) = &agent.detail {
+                write!(formatter, "（{detail}）")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct DoctorReport {
+    version: &'static str,
+    /// 只反映 Tenon 自身；未安装 Agent 不影响本地阅读。
+    healthy: bool,
+    data_directory: PathBuf,
+    settings_error: Option<String>,
+    skill: Option<PathBuf>,
+    #[serde(flatten)]
+    agents: AgentsReport,
+}
+
+impl fmt::Display for DoctorReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(formatter, "Tenon {}", self.version)?;
+        writeln!(formatter, "应用数据：{}", self.data_directory.display())?;
+        match &self.settings_error {
+            Some(error) => writeln!(formatter, "设置：{error}")?,
+            None => writeln!(formatter, "设置：正常")?,
+        }
+        match &self.skill {
+            Some(path) => writeln!(formatter, "Skill：{}", path.display())?,
+            None => writeln!(formatter, "Skill：缺失，请重新安装")?,
+        }
+        write!(formatter, "{}", self.agents)
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(command: Command) -> Result<bool, String> {
+    match command {
+        Command::Doctor(output) => {
+            let report = doctor();
+            output.print(&report)?;
+            Ok(report.healthy)
+        }
+        Command::Agents(Agents::List(output)) => {
+            let settings = Settings::load(&data_directory()).map_err(|error| error.to_string())?;
+            output.print(&agents(&settings))?;
+            Ok(true)
+        }
+        Command::Markdown(Markdown::Check {
+            file,
+            workspace,
+            output,
+        }) => {
+            let report = check(&file, workspace).map_err(|error| error.to_string())?;
+            output.print(&report)?;
+            Ok(report.valid)
+        }
+        Command::Theme(ThemeCommand::Validate { file, output }) => {
+            let source = read_document(&file).map_err(|error| error.to_string())?;
+            let (name, error) = match Theme::parse(&source) {
+                Ok(theme) => (Some(theme.name), None),
+                Err(error) => (None, Some(error)),
+            };
+            let report = ThemeReport {
+                valid: error.is_none(),
+                file,
+                name,
+                error,
+            };
+            output.print(&report)?;
+            Ok(report.valid)
+        }
+        Command::Skills(Skills::Path) => {
+            let path = skill_directory().ok_or("找不到随程序分发的 Skill，请重新安装")?;
+            println!("{}", path.display());
+            Ok(true)
+        }
+    }
+}
+
+fn check(file: &Path, workspace: Option<PathBuf>) -> tenon_core::Result<MarkdownReport> {
+    let absolute = std::path::absolute(file).map_err(|source| tenon_core::Error::Read {
+        path: file.to_owned(),
+        source,
+    })?;
+    let root = workspace
+        .or_else(|| {
+            env::current_dir()
+                .ok()
+                .filter(|directory| absolute.starts_with(directory))
+        })
+        .or_else(|| absolute.parent().map(Path::to_owned))
+        .unwrap_or_default();
+    let issues = check_document(&Workspace::open(&root, Vec::new())?, &absolute)?;
+    Ok(MarkdownReport {
+        file: file.to_owned(),
+        valid: issues.iter().all(|issue| issue.severity != Severity::Error),
+        issues,
+    })
+}
+
+fn agents(settings: &Settings) -> AgentsReport {
+    let agents = tenon_ai::providers::all(&settings.executables)
+        .into_iter()
+        .map(|provider| {
+            let detection = provider.detect();
+            let (status, detail) = match detection.availability {
+                Availability::Ready => ("ready", None),
+                Availability::NotInstalled { hint } => ("not-installed", Some(hint)),
+                Availability::Unauthenticated { hint } => ("unauthenticated", Some(hint)),
+                Availability::Incompatible { reason } => ("incompatible", Some(reason)),
+                Availability::Unknown => ("unknown", None),
+            };
+            Agent {
+                id: provider.id(),
+                name: provider.name(),
+                status,
+                detail,
+                version: detection.version,
+                executable: detection.executable,
+            }
+        })
+        .collect();
+    AgentsReport { agents }
+}
+
+fn doctor() -> DoctorReport {
+    let data_directory = data_directory();
+    let (settings, settings_error) = match Settings::load(&data_directory) {
+        Ok(settings) => (settings, None),
+        Err(error) => (Settings::default(), Some(error.to_string())),
+    };
+    let skill = skill_directory();
+    DoctorReport {
+        version: env!("CARGO_PKG_VERSION"),
+        healthy: settings_error.is_none() && skill.is_some(),
+        data_directory,
+        settings_error,
+        skill,
+        agents: agents(&settings),
+    }
+}

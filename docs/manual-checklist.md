@@ -31,6 +31,12 @@ cargo test -p tenon-ai --test claude -- --ignored --skip signed_out --test-threa
 
 然后在 Tenon 侧栏顶部从 Codex 切换到 Claude，重复 A 节的界面步骤 1–4；切换后应是新会话，再切回 Codex 也能正常提问。
 
+## D. Skill（需要登录）
+
+1. 在 Tenon 中不选择文件，向 Codex 提问：“写一篇介绍番茄工作法的 Tenon 笔记，包含表格与提示块，再写一个深色主题。”
+2. 把两段内容分别保存为 `test.md` 与 `test.toml`，运行 `tenon markdown check test.md` 与 `tenon theme validate test.toml`，应都显示“通过”。
+3. 切换到 Claude 重复一次。
+
 ## B. 界面
 
 以下步骤需要 M0 的提交（`git switch --detach 5bba692` 后重新构建），界面原型已在 M3 删除。

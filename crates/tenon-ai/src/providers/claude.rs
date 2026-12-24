@@ -413,8 +413,10 @@ fn session_params(config: &SessionConfig) -> Value {
     } else {
         &[]
     };
+    let skill = config.skill.iter().filter(|_| config.workspace_access);
     json!({
         "cwd": config.working_directory,
+        "additionalDirectories": skill.collect::<Vec<_>>(),
         "mcpServers": [],
         "_meta": {
             "systemPrompt": { "append": config.instructions },
@@ -444,6 +446,7 @@ mod tests {
                 working_directory: ".".into(),
                 workspace_access,
                 instructions: String::new(),
+                skill: None,
             })
         };
         let tools = |params: Value| params["_meta"]["claudeCode"]["options"]["tools"].clone();

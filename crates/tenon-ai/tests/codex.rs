@@ -20,6 +20,7 @@ fn start(directory: &tempfile::TempDir, workspace_access: bool) -> Session {
             working_directory: directory.path().to_owned(),
             workspace_access,
             instructions: String::new(),
+            skill: None,
         })
         .unwrap()
 }
