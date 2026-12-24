@@ -5,6 +5,7 @@ pub mod check;
 pub mod document;
 pub mod error;
 pub mod file_tree;
+pub mod interactive;
 pub mod links;
 pub mod markdown;
 pub mod resources;

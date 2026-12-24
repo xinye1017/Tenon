@@ -451,3 +451,37 @@
 ### P2-4 接手入口
 
 - `BlockRenderers` 目前只在文档阅读器中使用；`selected_source_range` 与 `Quote::plain` 是组件参与选区的接入点。
+
+## P2-4（2026-12-25）
+
+### 交付
+
+- `crates/tenon-core/src/interactive.rs`：`tenon-ui` 围栏的有界强类型解析与闭合检查，阅读器与 CLI 共用
+- `crates/tenon-ui/src/blocks.rs`、`blocks/stepper.rs`：`BlockRenderers` 与 Stepper。笔记和回复使用同一实现，进度互不影响
+- 回复只在一轮正常结束后显示组件；`Item::Assistant` 增加 `complete`，旧会话记录缺少该字段时保持源码
+- `tenon markdown check` 新增 `invalid-block`（错误）与 `unsupported-block`（警告）
+- Skill 增加格式说明、示例与反例；设置 `interactive_blocks = false` 可全部显示为代码块
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| `abba` 四步与独立算法逐步对照 | PASS | `interactive::tests` |
+| 重复键（含 `a`）、空窗口、越界、负数、9 个变量、未知字段、未闭合、64 KiB 及多 1 字节 | PASS | 从原始 JSON 输入 |
+| 双向跨块拖选、相邻两块、停在按钮上、从按钮拖出、全选 | PASS | GPUI 测试，发送真实鼠标事件 |
+| 纯文本复制为当前一步；Markdown 保留完整围栏且各出现一次；含双链的后文映射正确 | PASS | 同上，另有实窗剪贴板核对 |
+| 方向键、首尾不越界、多个演示互相独立、操作时请求数为 0 | PASS | GPUI 测试 |
+| 流式期间与取消后保持源码，正常结束后显示 | PASS | GPUI 测试，提供方由测试脚本驱动 |
+| 实窗：笔记、会话记录回放、错误块 | PASS | `docs/images/p2-4` |
+| 真实 Agent 生成 Stepper | NOT RUN | 需要登录 |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### 说明
+
+- GPUI Kit 在解析时固定自定义块的纯文本。节点文字中写入私有区字符作为标记，复制时换成当前一步。
+- 就选区提问时引用原文，因此包含完整围栏；选区无法对应原文时引用当前一步的文字。
+- `serde_json` 由 `tenon-core` 的测试依赖改为正式依赖，锁定版本不变。
+
+### P2-5 接手入口
+
+- 性能对比使用 `scripts/bench.ps1`；`bench` feature 的场景在 `apps/desktop/src/app/bench.rs`。

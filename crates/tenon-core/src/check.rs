@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::{
     Result,
     document::read_document,
+    interactive,
     links::{LinkTarget, resolve_image, resolve_link},
     markdown::{CALLOUTS, Document, parse, range},
     workspace::Workspace,
@@ -93,6 +94,9 @@ impl Checker<'_> {
                     }
                 }
                 Node::Blockquote(_) => self.check_callout(source),
+                Node::Code(code) if code.lang.as_deref() == Some(interactive::LANGUAGE) => {
+                    self.check_interactive(source, &code.value);
+                }
                 _ => {}
             }
         }
@@ -193,6 +197,28 @@ impl Checker<'_> {
         }
     }
 
+    fn check_interactive(&mut self, source: Range<usize>, code: &str) {
+        let (severity, name, message) = match interactive::parse(code) {
+            Err(problem @ interactive::Problem::Unsupported(_)) => (
+                Severity::Warning,
+                "unsupported-block",
+                format!("{problem}，按代码块显示"),
+            ),
+            Err(problem) => (
+                Severity::Error,
+                "invalid-block",
+                format!("演示格式有误：{problem}"),
+            ),
+            Ok(_) if !interactive::is_closed(&self.document.source[source.clone()]) => (
+                Severity::Error,
+                "invalid-block",
+                "演示的围栏没有闭合".into(),
+            ),
+            Ok(_) => return,
+        };
+        self.report(source, severity, name, message);
+    }
+
     /// 阅读器关闭了 HTML 语法，因此用启用 HTML 的选项另行解析。
     fn check_html(&mut self) {
         fn collect(node: &Node, found: &mut Vec<Range<usize>>) {
@@ -278,9 +304,21 @@ mod tests {
                 .into_iter()
                 .map(|(line, _)| line)
                 .collect::<Vec<_>>(),
-            [3, 5, 7, 7]
+            [3, 5, 7, 7, 11]
         );
         assert_eq!(check("obsidian.md"), [(17, "unknown-callout")]);
         assert_eq!(check("empty.md"), []);
+    }
+
+    #[test]
+    fn reports_blocks_that_cannot_be_shown() {
+        assert_eq!(
+            check("interactive.md"),
+            [
+                (19, "invalid-block"),
+                (27, "unsupported-block"),
+                (35, "invalid-block"),
+            ]
+        );
     }
 }

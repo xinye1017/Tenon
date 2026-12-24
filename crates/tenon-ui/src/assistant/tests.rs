@@ -62,6 +62,7 @@ impl<'a> Panel<'a> {
         let script = Arc::new(Script::default());
         cx.update(|cx| {
             gpui_kit::init(cx);
+            crate::blocks::init(cx);
             crate::theme::apply(&Default::default(), cx);
         });
         let providers: Vec<Arc<dyn AgentProvider>> = vec![
@@ -147,7 +148,7 @@ impl<'a> Panel<'a> {
                 .items
                 .iter()
                 .filter_map(|item| match item {
-                    Item::Assistant { text } => Some(text.clone()),
+                    Item::Assistant { text, .. } => Some(text.clone()),
                     _ => None,
                 })
                 .collect()
@@ -305,4 +306,43 @@ fn a_failed_question_can_be_checked_and_sent_again(cx: &mut TestAppContext) {
     panel.update(|view, _, cx| view.new_conversation(cx));
     panel.send();
     assert_eq!(panel.requests(), first);
+}
+
+#[gpui_kit::test]
+fn demonstrations_appear_only_in_finished_replies(cx: &mut TestAppContext) {
+    const REPLY: &str = "```tenon-ui
+{\"version\":1,\"type\":\"stepper\",\"title\":\"One\",        \"items\":[\"a\"],\"steps\":[{\"range\":[0,1],\"values\":{},\"note\":\"一\"},        {\"range\":[1,1],\"values\":{},\"note\":\"二\"}]}
+```";
+    let mut panel = Panel::open(cx);
+    let ask = |panel: &mut Panel| {
+        panel.type_text("演示");
+        panel.send();
+        assert_eq!(panel.requests().len(), 1);
+    };
+    ask(&mut panel);
+    panel.emit(0, Event::SessionReady);
+    panel.emit(0, Event::TextDelta(REPLY.into()));
+    assert!(panel.cx.debug_bounds("One/next").is_none());
+    panel.emit(0, Event::Cancelled);
+    assert!(panel.cx.debug_bounds("One/next").is_none());
+
+    ask(&mut panel);
+    panel.emit(0, Event::TextDelta(REPLY.into()));
+    panel.emit(0, Event::TurnCompleted);
+    let next = panel.cx.debug_bounds("One/next").unwrap();
+    panel
+        .cx
+        .simulate_click(next.center(), gpui_kit::Modifiers::default());
+    panel.cx.run_until_parked();
+    panel.cx.simulate_keystrokes("left right");
+    let text = panel.update(|view, _, cx| {
+        let view = view.texts.last().unwrap().as_ref().unwrap();
+        crate::blocks::expand(view.state.read(cx).rendered_text().as_str())
+    });
+    assert_eq!(
+        text.trim(),
+        "One
+二"
+    );
+    assert!(panel.requests().is_empty());
 }
