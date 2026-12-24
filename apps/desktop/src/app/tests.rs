@@ -663,3 +663,46 @@ fn demonstrations_can_be_turned_off(cx: &mut TestAppContext) {
         2
     );
 }
+
+/// 工作区内每个文件的路径、内容与修改时间。
+fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut files = Vec::new();
+    let mut directories = vec![root.to_owned()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let modified = entry.metadata().unwrap().modified().unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                directories.push(path);
+            } else {
+                files.push((path.clone(), fs::read(path).unwrap(), modified));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[gpui_kit::test]
+fn a_reading_session_leaves_the_workspace_unchanged(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.open_demo();
+    let vault = app.data.path().join("vault");
+    let before = snapshot(&vault);
+
+    app.click("One/next");
+    app.press("ctrl-a ctrl-c ctrl-shift-c ctrl-l");
+    app.press("f11 escape ctrl-b ctrl-b ctrl-j ctrl-j ctrl-shift-o ctrl-f escape");
+    app.resize(800.);
+    app.navigate("滑动窗口.md");
+    app.jump("复杂度");
+    let quote = app.quote("时间复杂度为 O(n)");
+    app.navigate("双指针.md");
+    app.open_reference(&quote);
+    app.press("alt-left alt-right");
+    app.settle();
+    // 设置写在工作区之外。
+    app.view.update(app.cx, |view, cx| view.save_settings(cx));
+    assert_eq!(snapshot(&vault), before);
+}
