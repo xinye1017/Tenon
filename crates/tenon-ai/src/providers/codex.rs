@@ -19,7 +19,8 @@ use crate::{
     rpc::{Connection, Dialect, Message},
 };
 
-const INSTALL_HINT: &str = "请运行 npm install -g @openai/codex，或在设置中指定可执行文件";
+const INSTALL_HINT: &str =
+    "请运行 npm install -g @openai/codex，或在 settings.toml 的 [executables] 中指定 codex 的路径";
 const LOGIN_HINT: &str = "请在终端运行 codex login";
 /// 验证过的最低版本；app-server 仍是实验接口，更早的版本可能不兼容。
 const MINIMUM_VERSION: (u32, u32, u32) = (0, 180, 0);
@@ -449,6 +450,8 @@ fn thread_params(config: &SessionConfig) -> Value {
             "features.multi_agent": false,
             "features.goals": false,
             "web_search": "disabled",
+            // 工作区内容是不可信资料，不作为指令加载。
+            "project_doc_max_bytes": 0,
         },
     })
 }

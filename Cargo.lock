@@ -3851,15 +3851,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "m0-agent-transport"
-version = "0.1.0-alpha"
-dependencies = [
- "anyhow",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

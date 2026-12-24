@@ -1,29 +1,23 @@
-# M0 人工验证清单
+# 人工验证清单
 
 在真实 Windows 机器上执行。需要 Rust（rustup）、Visual Studio 2022 Build Tools（“使用 C++ 的桌面开发”）和 Node.js。
 
-```powershell
-git switch <M0 分支>
-cargo build --release --locked
-```
-
-## A. Codex（需要登录）
+## A. Codex（需要登录，消耗少量额度）
 
 ```powershell
 npm install -g @openai/codex@0.180.0
 codex login
-.\target\release\m0-codex.exe chat
-.\target\release\m0-codex.exe cancel
-.\target\release\m0-codex.exe deny
+cargo test -p tenon-ai --test codex -- --ignored --skip signed_out --test-threads=1
 ```
 
-| 命令 | 通过标准 |
-|---|---|
-| `chat` | 输出两行 PASS：流式增量多于 1 个，第二轮记得数字 42 |
-| `cancel` | 输出 `PASS turn/interrupt` |
-| `deny` | 输出 PASS，被拒绝的文件没有写入。模型没有请求权限时会报错，重试一次 |
+3 项测试应全部通过：流式与两轮会话、停止生成、拒绝后命令没有执行。模型没有请求权限时最后一项会失败，重试一次。Codex 不在 PATH 中时，用环境变量 `TENON_CODEX` 指定完整路径。
 
-命令默认查找 PATH 中的 `codex.cmd`；其他安装方式把完整路径作为第二个参数。命令会消耗少量额度。
+然后运行 `cargo run --release -p tenon-desktop`：
+
+1. 打开一个工作区，选中一段文字，按 Ctrl+L。确认侧栏显示的选区正确，用中文输入法提问并发送；回答应逐步出现，并与选区有关。
+2. 继续追问一次，确认记得上文。
+3. 提一个需要长回答的问题，点击“停止”。
+4. 回答期间关闭窗口，任务管理器中不应留下由 Tenon 启动的 `codex.exe` 或 `node.exe`。
 
 ## B. 界面
 

@@ -31,7 +31,8 @@ actions!(
         FindPrevious,
         CloseFind,
         ToggleOutline,
-        CopyMarkdown
+        CopyMarkdown,
+        AskAi
     ]
 );
 
@@ -47,6 +48,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-f3", FindPrevious, None),
         KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
         KeyBinding::new("ctrl-shift-c", CopyMarkdown, None),
+        KeyBinding::new("ctrl-l", AskAi, None),
         KeyBinding::new("escape", CloseFind, Some(FIND_CONTEXT)),
         KeyBinding::new("shift-enter", FindPrevious, Some(FIND_CONTEXT)),
     ]);
@@ -54,6 +56,10 @@ pub fn init(cx: &mut App) {
 
 pub enum ReaderEvent {
     OpenLink(SharedString),
+    /// 就选区提问；没有选区时针对整篇文档。
+    AskAi {
+        selection: Option<String>,
+    },
 }
 
 /// 交给扩展渲染器的围栏代码块。
@@ -190,6 +196,11 @@ impl Reader {
         if !markdown.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(markdown));
         }
+    }
+
+    pub fn ask_ai(&mut self, cx: &mut Context<Self>) {
+        let selection = selection_to_send(self.selected_content(cx));
+        cx.emit(ReaderEvent::AskAi { selection });
     }
 
     /// 选区的纯文本与原文。
@@ -466,11 +477,26 @@ impl Render for Reader {
                                     .upgrade()
                                     .map(|reader| reader.read(cx).selected_content(cx))
                                     .unwrap_or_default();
-                                menu.item(copy_item("复制", plain))
-                                    .item(copy_item("复制为 Markdown", markdown))
-                                    .separator()
-                                    .action_context(focus.clone())
-                                    .menu("全选", Box::new(SelectAll))
+                                let selection =
+                                    selection_to_send((plain.clone(), markdown.clone()));
+                                let target = reader.clone();
+                                let label = if selection.is_some() {
+                                    "就选区询问 AI"
+                                } else {
+                                    "就当前文档询问 AI"
+                                };
+                                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                    let selection = selection.clone();
+                                    let _ = target.update(cx, |_, cx| {
+                                        cx.emit(ReaderEvent::AskAi { selection });
+                                    });
+                                }))
+                                .separator()
+                                .item(copy_item("复制", plain))
+                                .item(copy_item("复制为 Markdown", markdown))
+                                .separator()
+                                .action_context(focus.clone())
+                                .menu("全选", Box::new(SelectAll))
                             }),
                     )
                     .when(self.outline_visible, |this| {
@@ -478,6 +504,13 @@ impl Render for Reader {
                     }),
             )
     }
+}
+
+/// 优先发送原文；选区无法对应到原文时发送纯文本。
+fn selection_to_send((plain, markdown): (String, String)) -> Option<String> {
+    [markdown, plain]
+        .into_iter()
+        .find(|text| !text.trim().is_empty())
 }
 
 fn copy_item(label: &'static str, content: String) -> PopupMenuItem {

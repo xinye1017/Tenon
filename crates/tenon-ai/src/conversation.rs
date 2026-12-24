@@ -14,6 +14,9 @@ use crate::provider::{Approval, Decision, Event, Usage};
 pub enum Item {
     User {
         text: String,
+        /// 随问题发送了哪些文档内容。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
     Assistant {
         text: String,
@@ -90,8 +93,8 @@ impl Conversation {
         self.streaming
     }
 
-    pub fn push_user(&mut self, text: String) {
-        self.items.push(Item::User { text });
+    pub fn push_user(&mut self, text: String, context: Option<String>) {
+        self.items.push(Item::User { text, context });
         self.status = Status::Running;
     }
 
@@ -257,7 +260,7 @@ mod tests {
     fn merges_deltas_and_prefers_the_completed_text() {
         let mut conversation = Conversation::default();
         conversation.apply(Event::SessionReady);
-        conversation.push_user("问".into());
+        conversation.push_user("问".into(), None);
         conversation.apply(Event::TextDelta("答".into()));
         conversation.apply(Event::TextDelta("案".into()));
         assert!(conversation.is_streaming());
@@ -308,6 +311,7 @@ mod tests {
         let mut transcript = Transcript::create(directory.path(), "mock", 1);
         let mut items = vec![Item::User {
             text: "一\n二".into(),
+            context: Some("笔记.md（仅文件路径）".into()),
         }];
         transcript.append(&items).unwrap();
         items.push(Item::Notice { text: "x".into() });

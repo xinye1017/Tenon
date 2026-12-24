@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -23,6 +24,8 @@ pub struct Settings {
     pub assistant_width: f32,
     /// 所选 AI 提供方；空值表示第一个。
     pub provider: String,
+    /// 按提供方 id 手动指定的可执行文件。
+    pub executables: BTreeMap<String, PathBuf>,
 }
 
 impl Default for Settings {
@@ -36,6 +39,7 @@ impl Default for Settings {
             assistant_visible: true,
             assistant_width: 340.,
             provider: String::new(),
+            executables: BTreeMap::new(),
         }
     }
 }
@@ -119,6 +123,9 @@ mod tests {
         );
         let mut settings = Settings::default();
         settings.add_recent(Path::new("C:\\笔记 库"));
+        settings
+            .executables
+            .insert("codex".into(), "C:\\codex.cmd".into());
         settings.save(directory.path()).unwrap();
         assert_eq!(Settings::load(directory.path()).unwrap(), settings);
 

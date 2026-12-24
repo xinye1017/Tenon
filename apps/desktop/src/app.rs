@@ -21,7 +21,7 @@ use tenon_core::{
     workspace::{EntryKind, Workspace, is_markdown},
 };
 use tenon_ui::{
-    assistant::{Assistant, AssistantEvent},
+    assistant::{Assistant, AssistantEvent, Attachment},
     file_tree::{FileTreeEvent, FileTreeView},
     reader::{self, BlockRenderers, Reader, ReaderEvent},
 };
@@ -171,7 +171,7 @@ impl Tenon {
         .detach();
         let assistant = cx.new(|cx| {
             Assistant::new(
-                tenon_ai::providers::all(),
+                tenon_ai::providers::all(&settings.executables),
                 &settings.provider,
                 data_directory.clone(),
                 window,
@@ -209,8 +209,9 @@ impl Tenon {
             Err(error) => return self.show_notice(error.to_string(), cx),
         };
         self.notice = None;
-        self.assistant
-            .update(cx, |assistant, cx| assistant.set_document(None, cx));
+        self.assistant.update(cx, |assistant, cx| {
+            assistant.set_workspace(workspace.root().to_owned(), cx);
+        });
         let tree = cx.new(|cx| FileTreeView::new(workspace.clone(), cx));
         let subscription = cx.subscribe(&tree, |this, _, event, cx| match event {
             FileTreeEvent::Open(entry) if entry.kind == EntryKind::Link => {
@@ -333,6 +334,7 @@ impl Tenon {
                             cx.new(|cx| Reader::new(loaded, &BlockRenderers::default(), cx));
                         cx.subscribe(&reader, |this, _, event, cx| match event {
                             ReaderEvent::OpenLink(url) => this.open_link(url.clone(), cx),
+                            ReaderEvent::AskAi { selection } => this.ask_ai(selection.clone(), cx),
                         })
                         .detach();
                         reader
@@ -508,6 +510,27 @@ impl Tenon {
             self.assistant
                 .update(cx, |assistant, cx| assistant.focus_input(window, cx));
         }
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    fn ask_ai(&mut self, selection: Option<String>, cx: &mut Context<Self>) {
+        let (Some(reader), Some(session)) = (self.reader(), &self.session) else {
+            return;
+        };
+        let Some(document) = &session.document else {
+            return;
+        };
+        let path = document
+            .path
+            .strip_prefix(session.workspace.root())
+            .unwrap_or(&document.path)
+            .display()
+            .to_string();
+        let attachment = Attachment::new(path, selection, reader.read(cx).document().clone());
+        self.assistant
+            .update(cx, |assistant, cx| assistant.attach(attachment, cx));
+        self.settings.assistant_visible = true;
         self.save_settings(cx);
         cx.notify();
     }
@@ -861,6 +884,9 @@ impl Render for Tenon {
             }))
             .on_action(cx.listener(|this, _: &reader::CopyMarkdown, _, cx| {
                 this.with_reader(cx, Reader::copy_markdown);
+            }))
+            .on_action(cx.listener(|this, _: &reader::AskAi, _, cx| {
+                this.with_reader(cx, Reader::ask_ai);
             }))
             .child(self.render_toolbar(cx))
             .when_some(self.notice.clone(), |this, notice| {
