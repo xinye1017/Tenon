@@ -1,0 +1,48 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+
+use std::{env, path::PathBuf};
+
+use gpui_kit::*;
+use tenon_core::settings::data_directory;
+
+const DEFAULT_SIZE: Size<Pixels> = size(px(1280.), px(820.));
+const MINIMUM_SIZE: Size<Pixels> = size(px(720.), px(480.));
+
+/// 默认尺寸不超过显示器的可用区域，否则高缩放比例下标题栏会移出屏幕。
+fn window_bounds(cx: &App) -> WindowBounds {
+    let available = cx.primary_display().map(|display| display.visible_bounds());
+    let size = available.map_or(DEFAULT_SIZE, |bounds| {
+        size(
+            DEFAULT_SIZE.width.min(bounds.size.width * 0.92),
+            DEFAULT_SIZE.height.min(bounds.size.height * 0.92),
+        )
+    });
+    WindowBounds::centered(None, size, cx)
+}
+
+fn main() {
+    let workspace = env::args_os().nth(1).map(PathBuf::from);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            tenon_ui::file_tree::init(cx);
+            app::init(cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let options = WindowOptions {
+                window_bounds: Some(window_bounds(cx)),
+                window_min_size: Some(MINIMUM_SIZE),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Tenon".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| app::Tenon::new(data_directory(), workspace, window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
+}

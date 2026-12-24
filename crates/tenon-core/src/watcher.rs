@@ -1,0 +1,183 @@
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use async_channel::Sender;
+use notify::{
+    Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    event::{ModifyKind, RenameMode},
+};
+
+use crate::{Error, Result};
+
+const QUIET: Duration = Duration::from_millis(120);
+const MAX_DELAY: Duration = Duration::from_millis(600);
+const RAW_CAPACITY: usize = 4096;
+const BATCH_CAPACITY: usize = 16;
+
+/// 一段时间内合并后的外部变化。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// 内容或直接子项可能发生变化的路径。
+    pub paths: BTreeSet<PathBuf>,
+    /// 能够确认的重命名，按发生顺序排列。
+    pub renames: Vec<(PathBuf, PathBuf)>,
+    /// 事件丢失，必须重新扫描已加载的目录。
+    pub rescan: bool,
+}
+
+/// 递归监听工作区；释放后停止监听并关闭输出通道。
+pub struct WorkspaceWatcher {
+    _watcher: RecommendedWatcher,
+}
+
+impl WorkspaceWatcher {
+    pub fn start(root: &Path) -> Result<(Self, async_channel::Receiver<Changes>)> {
+        let (raw_sender, raw_receiver) = sync_channel(RAW_CAPACITY);
+        let (batch_sender, batch_receiver) = async_channel::bounded(BATCH_CAPACITY);
+        let overflowed = Arc::new(AtomicBool::new(false));
+
+        let watch_error = |error: notify::Error| Error::Watch {
+            path: root.to_owned(),
+            message: error.to_string(),
+        };
+        let overflow_flag = overflowed.clone();
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+            let delivered = event.is_ok_and(|event| raw_sender.try_send(event).is_ok());
+            if !delivered {
+                overflow_flag.store(true, Ordering::Release);
+            }
+        })
+        .map_err(watch_error)?;
+        watcher
+            .watch(root, RecursiveMode::Recursive)
+            .map_err(watch_error)?;
+        thread::spawn(move || forward_batches(&raw_receiver, &overflowed, &batch_sender));
+        Ok((Self { _watcher: watcher }, batch_receiver))
+    }
+}
+
+fn forward_batches(raw: &Receiver<Event>, overflowed: &AtomicBool, output: &Sender<Changes>) {
+    while let Ok(event) = raw.recv() {
+        let mut batch = Batch::default();
+        batch.add(event);
+        let deadline = Instant::now() + MAX_DELAY;
+        loop {
+            let wait = QUIET.min(deadline.saturating_duration_since(Instant::now()));
+            match raw.recv_timeout(wait) {
+                Ok(event) if Instant::now() < deadline => batch.add(event),
+                Ok(event) => {
+                    batch.add(event);
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        batch.changes.rescan |= overflowed.swap(false, Ordering::AcqRel);
+        if output.send_blocking(batch.changes).is_err() {
+            return;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    changes: Changes,
+    renamed_from: Option<PathBuf>,
+}
+
+impl Batch {
+    fn add(&mut self, event: Event) {
+        self.changes.rescan |= event.need_rescan();
+        match (event.kind, event.paths.as_slice()) {
+            (EventKind::Access(_), _) => return,
+            (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, to]) => {
+                self.changes.renames.push((from.clone(), to.clone()));
+            }
+            // Windows 把一次重命名报告为相邻的两个事件。
+            (EventKind::Modify(ModifyKind::Name(RenameMode::From)), [from]) => {
+                self.renamed_from = Some(from.clone());
+            }
+            (EventKind::Modify(ModifyKind::Name(RenameMode::To)), [to]) => {
+                if let Some(from) = self.renamed_from.take() {
+                    self.changes.renames.push((from, to.clone()));
+                }
+            }
+            _ => {}
+        }
+        self.changes.paths.extend(event.paths);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn collect(
+        receiver: &async_channel::Receiver<Changes>,
+        done: impl Fn(&Changes) -> bool,
+    ) -> Changes {
+        let mut all = Changes::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(&all) && Instant::now() < deadline {
+            if let Ok(changes) = receiver.try_recv() {
+                all.paths.extend(changes.paths);
+                all.renames.extend(changes.renames);
+                all.rescan |= changes.rescan;
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(done(&all), "{all:?}");
+        all
+    }
+
+    #[test]
+    fn reports_create_modify_rename_and_delete() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (watcher, receiver) = WorkspaceWatcher::start(root).unwrap();
+        let (old, new) = (root.join("旧 名.md"), root.join("新 名.md"));
+
+        fs::write(&old, "a").unwrap();
+        collect(&receiver, |all| all.paths.contains(&old));
+        fs::write(&old, "b").unwrap();
+        collect(&receiver, |all| all.paths.contains(&old));
+        fs::rename(&old, &new).unwrap();
+        collect(&receiver, |all| {
+            all.renames.contains(&(old.clone(), new.clone()))
+        });
+        fs::remove_file(&new).unwrap();
+        collect(&receiver, |all| all.paths.contains(&new));
+
+        drop(watcher);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !receiver.is_closed() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(receiver.is_closed());
+    }
+
+    #[test]
+    fn reports_atomic_replacement_of_the_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("note.md");
+        fs::write(&target, "old").unwrap();
+        let (_watcher, receiver) = WorkspaceWatcher::start(directory.path()).unwrap();
+        let temporary = directory.path().join("note.tmp");
+        fs::write(&temporary, "new").unwrap();
+        fs::rename(&temporary, &target).unwrap();
+        collect(&receiver, |all| all.paths.contains(&target));
+    }
+}

@@ -1,0 +1,10 @@
+//! 与界面无关的工作区、文件系统与设置逻辑。对工作区只读。
+
+pub mod document;
+pub mod error;
+pub mod file_tree;
+pub mod settings;
+pub mod watcher;
+pub mod workspace;
+
+pub use error::{Error, Result};

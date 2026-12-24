@@ -1,0 +1,11 @@
+[package]
+name = "tenon-ui"
+description = "GPUI 组件与阅读视图"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+tenon-core.workspace = true
