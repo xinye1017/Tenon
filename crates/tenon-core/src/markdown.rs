@@ -11,7 +11,7 @@ use crate::{
     Result,
     anchor::{DocumentId, Revision},
     document::read_document,
-    interactive::display_limit,
+    interactive::display_limit_in,
     links::{WIKI_SCHEME, is_image, resolve_image},
     workspace::Workspace,
 };
@@ -154,7 +154,10 @@ impl Document {
             id: DocumentId::default(),
             revision: Revision::of(&source),
             headings: outline(titles),
-            interactive_limit: Some(display_limit(&display)).filter(|limit| *limit < display.len()),
+            interactive_limit: tree
+                .as_ref()
+                .and_then(display_limit_in)
+                .map(|limit| display_offset(&edits, limit)),
             source,
             display,
             images,
