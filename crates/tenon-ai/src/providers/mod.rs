@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::provider::AgentProvider;
 
+pub mod codex;
 pub mod mock;
 
 /// 界面可选的提供方。Mock 只在 debug 构建且设置 `TENON_MOCK_AGENT=1` 时出现。
