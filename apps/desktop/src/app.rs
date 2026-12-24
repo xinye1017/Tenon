@@ -36,6 +36,7 @@ use tenon_ui::{
     assistant::{Assistant, AssistantEvent},
     blocks::{self, BlockRenderers},
     file_tree::{FileTreeEvent, FileTreeView},
+    playground::{Playground, PlaygroundEvent},
     quote::Quote,
     reader::{self, Place, Reader, ReaderEvent},
 };
@@ -73,6 +74,8 @@ pub struct Tenon {
     settings: Settings,
     themes: Entity<Themes>,
     assistant: Entity<Assistant>,
+    playground: Option<Entity<Playground>>,
+    playground_visible: bool,
     session: Option<Session>,
     notice: Option<SharedString>,
     choices: Option<Choices>,
@@ -250,11 +253,19 @@ impl Tenon {
                 AssistantEvent::OpenReference(anchor) => {
                     this.open_reference((**anchor).clone(), window, cx);
                 }
+                AssistantEvent::OpenPlayground(source) => {
+                    this.open_playground(Some(source.clone()), window, cx);
+                }
             },
         )
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |this, cx| this.can_quit(cx))
+                .unwrap_or(true)
+        });
         cx.observe_window_bounds(window, |this, window, cx| this.resize(window, cx))
             .detach();
         let mut this = Self {
@@ -262,6 +273,8 @@ impl Tenon {
             settings,
             themes,
             assistant,
+            playground: None,
+            playground_visible: false,
             session: None,
             notice,
             choices: None,
@@ -389,6 +402,7 @@ impl Tenon {
     ) {
         self.notice = None;
         self.choices = None;
+        self.playground_visible = false;
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned().into());
@@ -536,6 +550,93 @@ impl Tenon {
             .as_ref()
             .and_then(|session| session.document.as_ref())
             .is_some_and(|document| document.path == path)
+    }
+
+    /// 正在显示的阅读器：试验区打开时为它的预览。
+    fn active_reader(&self, cx: &App) -> Option<Entity<Reader>> {
+        match self.shown_playground() {
+            Some(playground) => playground.read(cx).preview().cloned(),
+            None => self.reader(),
+        }
+    }
+
+    fn shown_playground(&self) -> Option<&Entity<Playground>> {
+        self.playground.as_ref().filter(|_| self.playground_visible)
+    }
+
+    /// 打开试验区。`source` 为 `None` 时保留已有的草稿。
+    fn open_playground(
+        &mut self,
+        source: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let interactive = self.settings.interactive_blocks;
+        let playground = self.playground.get_or_insert_with(|| {
+            let playground = cx.new(|cx| Playground::new(interactive, window, cx));
+            cx.subscribe_in(&playground, window, |this, _, event, window, cx| {
+                match event {
+                    PlaygroundEvent::Closed => {
+                        this.playground = None;
+                        this.hide_playground(window, cx);
+                    }
+                    PlaygroundEvent::Quit => window.remove_window(),
+                    PlaygroundEvent::AskAi(quote) => this.ask_about_draft((**quote).clone(), cx),
+                    PlaygroundEvent::OpenLink(url) => {
+                        // 草稿没有所在位置，只能打开网页。
+                        if url.starts_with("https://") || url.starts_with("http://") {
+                            cx.open_url(url);
+                        } else {
+                            this.show_notice("试验区只能打开网页链接".into(), cx);
+                        }
+                    }
+                }
+            })
+            .detach();
+            cx.observe(&playground, |_, _, cx| cx.notify()).detach();
+            playground
+        });
+        playground.update(cx, |playground, cx| {
+            if let Some(source) = source {
+                playground.open(source, window, cx);
+            }
+            playground.focus_input(window, cx);
+        });
+        self.playground_visible = true;
+        self.return_focus = None;
+        self.layout.focused_reading = false;
+        self.close_cover(window, cx);
+        cx.notify();
+    }
+
+    /// 试验区有未保留的改动时，先让用户决定。
+    fn can_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(playground) = &self.playground else {
+            return true;
+        };
+        if !playground.read(cx).is_changed(cx) {
+            return true;
+        }
+        playground.update(cx, |playground, cx| playground.request_close(true, cx));
+        self.playground_visible = true;
+        cx.notify();
+        false
+    }
+
+    /// 回到正文；草稿仍保留在内存中。
+    fn hide_playground(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.playground_visible = false;
+        window.focus(&self.reading_focus(cx), cx);
+        cx.notify();
+    }
+
+    fn ask_about_draft(&mut self, quote: Quote, cx: &mut Context<Self>) {
+        if self.session.is_none() {
+            return self.show_notice("打开文件夹后才能询问 AI".into(), cx);
+        }
+        let mut document = markdown::Document::prepare(quote.text().to_owned(), |_| Err("图片"));
+        document.id.path = "试验区（临时草稿）".into();
+        self.attach(Arc::new(document), Some(quote), cx);
     }
 
     fn reader(&self) -> Option<Entity<Reader>> {
@@ -761,7 +862,7 @@ impl Tenon {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.layout.focused_reading && self.reader().is_none() {
+        if !self.layout.focused_reading && (self.reader().is_none() || self.playground_visible) {
             return;
         }
         self.layout.focused_reading = !self.layout.focused_reading;
@@ -779,9 +880,11 @@ impl Tenon {
         } else if self.choices.take().is_some() {
             cx.notify();
         } else if self
-            .reader()
+            .active_reader(cx)
             .is_some_and(|reader| reader.update(cx, |reader, cx| reader.dismiss(window, cx)))
         {
+        } else if self.shown_playground().is_some() {
+            self.hide_playground(window, cx);
         } else if self.layout.focused_reading {
             self.toggle_focused_reading(&ToggleFocusedReading, window, cx);
         } else {
@@ -792,6 +895,15 @@ impl Tenon {
     fn ask_ai(&mut self, quote: Option<Quote>, cx: &mut Context<Self>) {
         let Some(reader) = self.reader() else { return };
         let document = reader.read(cx).document().clone();
+        self.attach(document, quote, cx);
+    }
+
+    fn attach(
+        &mut self,
+        document: Arc<markdown::Document>,
+        quote: Option<Quote>,
+        cx: &mut Context<Self>,
+    ) {
         self.assistant
             .update(cx, |assistant, cx| assistant.attach(document, quote, cx));
         if self
@@ -812,6 +924,7 @@ impl Tenon {
         if anchor.document.workspace != root || session.workspace.ensure_inside(&path).is_err() {
             return self.show_notice("引用的文件不在当前工作区中".into(), cx);
         }
+        self.playground_visible = false;
         match self.reader() {
             Some(reader) if self.is_showing(&path) => {
                 reader.update(cx, |reader, cx| reader.reveal_reference(anchor, true, cx));
@@ -932,56 +1045,74 @@ impl Tenon {
                     .child(self.breadcrumb()),
             )
             .children(
-                self.reader()
+                self.active_reader(cx)
                     .and_then(|reader| reader::selection_bar(&reader, cx)),
             )
             .children(
-                self.reader()
+                self.active_reader(cx)
                     .map(|reader| reader::outline_button(&reader, cx)),
             )
-            .when(self.reader().is_some(), |this| {
+            .when(
+                self.reader().is_some() && !self.playground_visible,
+                |this| {
+                    this.child(
+                        Button::new("focused-reading")
+                            .ghost()
+                            .icon(if reading {
+                                IconName::Minimize
+                            } else {
+                                IconName::Maximize
+                            })
+                            .tooltip(if reading {
+                                "退出专注阅读（Esc）"
+                            } else {
+                                "专注阅读（F11）"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_focused_reading(&ToggleFocusedReading, window, cx);
+                            })),
+                    )
+                },
+            )
+            .when(!reading, |this| {
                 this.child(
-                    Button::new("focused-reading")
+                    Button::new("toggle-playground")
                         .ghost()
-                        .icon(if reading {
-                            IconName::Minimize
-                        } else {
-                            IconName::Maximize
-                        })
-                        .tooltip(if reading {
-                            "退出专注阅读（Esc）"
-                        } else {
-                            "专注阅读（F11）"
-                        })
+                        .debug_selector(|| "toggle-playground".into())
+                        .label("试验区")
+                        .tooltip("在本机修改并预览 Markdown，不保存文件")
+                        .selected(self.playground_visible)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_focused_reading(&ToggleFocusedReading, window, cx);
+                            if this.playground_visible {
+                                this.hide_playground(window, cx);
+                            } else {
+                                this.open_playground(None, window, cx);
+                            }
                         })),
                 )
-            })
-            .when(!reading, |this| {
-                this.child(themes::menu_button(&self.themes))
-                    .child(
-                        Button::new("open-folder")
-                            .ghost()
-                            .icon(IconName::FolderOpen)
-                            .when(self.width >= READING_MIN + TREE_RANGE.end, |this| {
-                                this.label("打开文件夹")
-                            })
-                            .tooltip("打开文件夹（Ctrl+O）")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.prompt_for_folder(&OpenFolder, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("toggle-assistant")
-                            .ghost()
-                            .icon(IconName::PanelRight)
-                            .tooltip("AI 侧栏（Ctrl+J）")
-                            .selected(shown.assistant != Display::Hidden)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_assistant(&ToggleAssistant, window, cx);
-                            })),
-                    )
+                .child(themes::menu_button(&self.themes))
+                .child(
+                    Button::new("open-folder")
+                        .ghost()
+                        .icon(IconName::FolderOpen)
+                        .when(self.width >= READING_MIN + TREE_RANGE.end, |this| {
+                            this.label("打开文件夹")
+                        })
+                        .tooltip("打开文件夹（Ctrl+O）")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.prompt_for_folder(&OpenFolder, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("toggle-assistant")
+                        .ghost()
+                        .icon(IconName::PanelRight)
+                        .tooltip("AI 侧栏（Ctrl+J）")
+                        .selected(shown.assistant != Display::Hidden)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_assistant(&ToggleAssistant, window, cx);
+                        })),
+                )
             })
     }
 
@@ -1201,7 +1332,7 @@ impl Tenon {
         cx: &mut Context<Self>,
         update: impl FnOnce(&mut Reader, &mut Context<Reader>),
     ) {
-        if let Some(reader) = self.reader() {
+        if let Some(reader) = self.active_reader(cx) {
             reader.update(cx, update);
         }
     }
@@ -1271,7 +1402,21 @@ impl Render for Tenon {
             let width = shown.reading_width(self.width, &self.settings);
             reader.update(cx, |reader, _| reader.set_available_width(width));
         }
+        if let Some(playground) = self.shown_playground().cloned() {
+            let width = match self.session {
+                Some(_) => shown.reading_width(self.width, &self.settings),
+                None => self.width,
+            };
+            playground.update(cx, |playground, cx| {
+                playground.set_available_width(width, cx)
+            });
+        }
         let body = match &self.session {
+            None if self.playground_visible => div()
+                .flex_1()
+                .min_h_0()
+                .children(self.playground.clone())
+                .into_any_element(),
             None => self.render_welcome(cx).into_any_element(),
             Some(session) => {
                 let view = cx.weak_entity();
@@ -1295,7 +1440,10 @@ impl Render for Tenon {
                                 // 拖动分隔线时不把正文压到需要收栏的宽度。
                                 this.size_range(READING_MIN.min(self.width)..Pixels::MAX)
                             })
-                            .child(self.render_document(session, cx)),
+                            .child(match self.shown_playground() {
+                                Some(playground) => playground.clone().into_any_element(),
+                                None => self.render_document(session, cx),
+                            }),
                     )
                     .child(
                         resizable_panel()

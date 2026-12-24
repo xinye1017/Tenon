@@ -21,6 +21,7 @@
 | P3-1 对照 | 完成 | 通过 |
 | P3-2 参数图解 | 完成 | 通过 |
 | P3-3 自测 | 完成 | 通过 |
+| P3-4 生成入口与试验区 | 完成 | 自动项通过；真实 Provider NOT RUN |
 
 用户决定：
 
@@ -635,3 +636,36 @@ E 节四项全部 NOT RUN：需要 Windows 真机、150% 缩放、中文输入�
 
 - 从回答提取自测源码时，使用 `interactive::contains_answers` 判断是否提示。
 - `tenon capabilities` 的组件列表取自 `interactive::SUPPORTED`。
+
+## P3-4（2026-12-25）
+
+### 交付
+
+- `crates/tenon-ui/src/playground.rs`：试验区。一份内存草稿与只读预览，复用 `Reader`，不提供保存，也没有模型入口
+- 回答下方“发送到试验区微调”；工具栏“试验区”与“粘贴并预览”
+- `interactive::diagnose`：桌面端与 CLI 共用的检查，给出块序号、源码范围、字段路径；不引用用户正文
+- `tenon ui capabilities --json`：由 `interactive::SUPPORTED` 生成
+- Skill：组件选择表、四类样例、反例、复制规则，以及交给其他 Agent 的说明
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 停止输入 280 ms 后校验；最后一次修改获胜 | PASS | GPUI 测试，使用虚拟时钟 |
+| 原文有误时保留并标明旧预览，此时不能从旧预览复制源码 | PASS | 同上 |
+| 关闭、替换、退出时不静默丢弃改动；关闭后阅读位置不变 | PASS | 同上 |
+| 裸 JSON 只在用户选择后加围栏；引用只进入草稿 | PASS | 同上；工作区快照不变 |
+| Skill 样例与 CLI 能力列表一致，全部通过校验 | PASS | `apps/cli/tests/cli.rs` |
+| 实窗：从会话记录中的回答转入、改错、关闭提示 | PASS | `docs/images/p3-4`；会话由测试数据回放 |
+| 输入法组词期间不校验 | NOT RUN | 已按 `is_composing` 推迟，需要真机输入法 |
+| 真实 Provider 回答转入，且没有第二轮请求 | NOT RUN | 需要登录 |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### 行为变化
+
+- `unsupported-block` 由提醒改为错误，`markdown check` 返回 1：本版本无法校验的块不能算作通过。`fixtures/markdown/mixed.md` 含有没有声明版本的围栏，对应的测试预期随之由 0 改为 1。
+- `issues[]` 新增可选字段 `block`，原有字段不变。
+
+### P3-5 接手入口
+
+- 混合组件长文的性能样本沿用 `scripts/bench.ps1`；A1–A5 见任务书第 7 节。

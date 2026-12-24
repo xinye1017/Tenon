@@ -426,3 +426,30 @@ fn wrapped_json_survives_backticks() {
     assert_eq!(wrap(r#"{"version":2,"type":"quiz"}"#), None);
     assert_eq!(wrap(r#"{"name":"普通 JSON"}"#), None);
 }
+
+#[test]
+fn syntax_errors_say_how_to_fix_them() {
+    let valid = r#"{"version":1,"type":"compare","title":"题","columns":["甲","乙"],"rows":[{"label":"行","cells":["1","2"]}]}"#;
+    let reason = |from: &str, to: &str| match parse(&valid.replacen(from, to, 1)) {
+        Err(Problem::Invalid(fault)) => fault.reason,
+        other => panic!("{other:?}"),
+    };
+    for (from, to, expected) in [
+        (r#""2"]}]}"#, r#""2"]"#, "JSON 不完整"),
+        (r#""甲","乙""#, r#""甲" "乙""#, "缺少逗号"),
+        (r#""甲","乙""#, r#""甲",,"乙""#, "多了一个逗号"),
+        (r#""2"]"#, r#""2",]"#, "多了一个逗号"),
+        (r#""rows""#, "rows", "双引号"),
+        (r#""rows""#, r#""row""#, "没有字段 row"),
+        (r#""title":"题","#, "", "缺少字段 title"),
+        (
+            r#""title":"题""#,
+            r#""title":"题","title":"题""#,
+            "字段 title 重复",
+        ),
+        (r#""题""#, "1", "类型不符"),
+    ] {
+        let found = reason(from, to);
+        assert!(found.contains(expected), "{found}");
+    }
+}

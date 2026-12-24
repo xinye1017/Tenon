@@ -348,18 +348,36 @@ fn read<'a, T: Deserialize<'a>>(code: &'a str) -> Result<T, Problem> {
         let reason = message
             .rsplit_once(" at line ")
             .map_or(message.as_str(), |(reason, _)| reason);
-        // serde 会引用出错的值，其中可能是正文或答案。
-        let reason = match reason.split_once(", expected ") {
-            Some((found, expected)) if found.starts_with("invalid ") => {
-                format!("类型不符，需要 {expected}")
-            }
-            _ => reason.to_owned(),
-        };
         Problem::Invalid(Fault {
             line: Some(error.line()),
-            ..Fault::whole(reason)
+            ..Fault::whole(explain(reason))
         })
     })
+}
+
+/// 说明如何修正。serde 会引用出错的值，其中可能是正文或答案，因此不照原样显示。
+fn explain(reason: &str) -> String {
+    let field = || reason.split('`').nth(1).unwrap_or_default();
+    let fixed = match reason {
+        _ if reason.starts_with("EOF") => "JSON 不完整，可能缺少引号或括号",
+        _ if reason.starts_with("expected `,`") => "缺少逗号，或引号、括号没有配对",
+        "expected value" => "多了一个逗号，或缺少值",
+        "trailing comma" => "最后一项后面不能有逗号",
+        "trailing characters" => "JSON 对象之后还有多余内容",
+        "key must be a string" => "字段名需要双引号",
+        _ if reason.starts_with("control character") => "字符串不能直接换行，请写成 \\n",
+        _ if reason.starts_with("unknown field") => return format!("没有字段 {}，请删除", field()),
+        _ if reason.starts_with("missing field") => return format!("缺少字段 {}", field()),
+        _ if reason.starts_with("duplicate field") => return format!("字段 {} 重复", field()),
+        _ if reason.starts_with("invalid ") => {
+            let expected = reason
+                .split_once(", expected ")
+                .map(|(_, expected)| expected);
+            return format!("类型不符，需要 {}", expected.unwrap_or("其他类型"));
+        }
+        _ => reason,
+    };
+    fixed.to_owned()
 }
 
 /// 只接受 JSON 对象；派生的结构体默认也接受数组。

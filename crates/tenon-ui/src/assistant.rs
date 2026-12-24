@@ -63,6 +63,8 @@ pub enum AssistantEvent {
     ProviderSelected(&'static str),
     /// 用户点击了应用生成的引用。模型输出中的路径与链接不会产生此事件。
     OpenReference(Box<TextAnchor>),
+    /// 把一条完整回复的 Markdown 放入试验区，不产生请求。
+    OpenPlayground(String),
 }
 
 /// AI 会话侧栏。首次发送消息时才启动 Agent。
@@ -694,28 +696,42 @@ impl Assistant {
                 let streaming =
                     self.conversation.is_streaming() && index + 1 == self.conversation.items.len();
                 let text = text.clone();
+                let draft = text.clone();
                 v_flex()
                     .w_full()
                     .capture_action(copy_selection)
                     .child(render_markdown(view, cx))
                     .when(!streaming, |this| {
                         this.child(
-                            h_flex().child(
-                                Button::new(("copy-reply", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Copy)
-                                    .tooltip(if view.blocks.contains_answers() {
-                                        "复制回复（含自测答案）"
-                                    } else {
-                                        "复制回复"
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            text.clone(),
-                                        ));
-                                    }),
-                            ),
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Button::new(("copy-reply", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Copy)
+                                        .tooltip(if view.blocks.contains_answers() {
+                                            "复制回复（含自测答案）"
+                                        } else {
+                                            "复制回复"
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                text.clone(),
+                                            ));
+                                        }),
+                                )
+                                .child(
+                                    Button::new(("open-playground", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .debug_selector(move || format!("open-playground-{index}"))
+                                        .label("发送到试验区微调")
+                                        .tooltip("仅在本机打开，不会再次请求模型")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(AssistantEvent::OpenPlayground(draft.clone()));
+                                        })),
+                                ),
                         )
                     })
                     .into_any_element()
