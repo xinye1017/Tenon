@@ -23,6 +23,7 @@
 | P3-3 自测 | 完成 | 通过 |
 | P3-4 生成入口与试验区 | 完成 | 自动项通过；真实 Provider NOT RUN |
 | P3-5 验收 | 自动项完成 | **未完整通过**：滚动帧间隔为 FAIL，人工体验为 NOT RUN（V6） |
+| P4-0 整理样本与权限 | 完成 | 通过 |
 
 用户决定：
 
@@ -696,3 +697,25 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 ### P4-0 接手入口
 
 - 任务书 `docs/phase-04-knowledge-organization.md`。只做只读链路：P4-0 → P4-5a、P4-6。
+
+## P4-0（2026-12-25）
+
+### 交付
+
+- `fixtures/organize`：范围隔离工作区、移动计划工作区、离线用例与四组规则
+- `docs/adr/0005-organization-permissions.md`：每个动作读什么、写什么、发送什么
+- `crates/tenon-core/tests/organize_samples.rs`：独立核对任务书第 5.1 节的结果
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| R1 为 2/5、R2 为 3/5、反例误分 H4 | PASS | 测试自带判断逻辑，不调用产品代码 |
+| 工作区中 U1、U2 在 R2 下为 net，U3、U4 待判断 | PASS | |
+| 留出样本不在工作区中 | PASS | |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### P4-1 接手入口
+
+- 产品代码放在 `crates/tenon-core/src/organize`；读取沿用 `Workspace::ensure_inside` 与 `read_document`。
+- `私人/不应读取.md` 含有标记文字，用于证明没有越界读取。
