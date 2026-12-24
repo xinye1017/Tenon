@@ -11,6 +11,7 @@
 | M4c Claude | 代码完成 | **未通过**：真实登录后的端到端验收为 NOT RUN（V3） |
 | M5 Skill 与 CLI | 完成 | 安装包中的 Skill 与 CLI 可用；真实 Agent 按 Skill 生成内容为 NOT RUN（V4） |
 | M6 性能与交付 | 代码完成 | **未通过**：A06、A07 为 NOT RUN，帧间隔为 FAIL，见 `docs/acceptance-report.md` |
+| P2-0 样本与基线 | 完成 | 通过 |
 
 用户决定：
 
@@ -334,3 +335,25 @@
 
 - 规划书在 `main` 上，需要先合入工作分支。
 - 用本版本打开合成样本，记录布局参数与截图。
+
+## P2-0（2026-12-25）
+
+### 交付
+
+- 合入 `main` 的 Phase 02–04 任务书
+- `fixtures/experience`：合成样本《滑动窗口》与双链目标
+- `scripts/open-sample.ps1`：以指定逻辑尺寸和隔离设置打开样本
+- `docs/phase-02-baseline.md`：布局参数、四种尺寸截图与场景表
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 样本通过 `tenon markdown check`，加载后文件不变 | PASS | |
+| 四种客户区尺寸的实窗截图 | PASS | 96 DPI，软件渲染 |
+| 真机与其他 DPI | NOT RUN | 留到 P2-5 人工清单 |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### P2-1 接手入口
+
+- 布局在 `apps/desktop/src/app.rs` 的 `Render`；`save_panel_sizes` 不能保存临时宽度。

@@ -18,7 +18,15 @@ fn snapshot(directory: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
 
 #[test]
 fn every_fixture_loads_without_modification() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/markdown");
+    for (name, minimum) in [("markdown", 6), ("experience", 2)] {
+        loads_without_modification(name, minimum);
+    }
+}
+
+fn loads_without_modification(name: &str, minimum: usize) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(name);
     let workspace = Workspace::open(&root, Vec::new()).unwrap();
     let mut before = BTreeMap::new();
     snapshot(workspace.root(), &mut before);
@@ -38,7 +46,7 @@ fn every_fixture_loads_without_modification() {
         }
         loaded += 1;
     }
-    assert!(loaded >= 6);
+    assert!(loaded >= minimum);
     let mut after = BTreeMap::new();
     snapshot(workspace.root(), &mut after);
     assert_eq!(before, after);
