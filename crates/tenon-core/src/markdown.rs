@@ -1,0 +1,490 @@
+use std::{
+    collections::HashMap,
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+use markdown::{ParseOptions, mdast::Node};
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+
+use crate::{
+    Result,
+    document::read_document,
+    links::{WIKI_SCHEME, is_image, resolve_image},
+    workspace::Workspace,
+};
+
+const LINK_ESCAPES: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'(')
+    .add(b')')
+    .add(b'\\')
+    .add(b'|');
+
+/// 支持的提示块类型及默认标题。
+pub const CALLOUTS: &[(&str, &str)] = &[
+    ("note", "备注"),
+    ("info", "信息"),
+    ("abstract", "摘要"),
+    ("summary", "摘要"),
+    ("todo", "待办"),
+    ("tip", "提示"),
+    ("hint", "提示"),
+    ("important", "重要"),
+    ("success", "成功"),
+    ("question", "问题"),
+    ("warning", "警告"),
+    ("caution", "注意"),
+    ("attention", "注意"),
+    ("failure", "失败"),
+    ("danger", "危险"),
+    ("error", "错误"),
+    ("bug", "缺陷"),
+    ("example", "示例"),
+    ("quote", "引用"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    pub level: u8,
+    pub title: String,
+    pub slug: String,
+    /// 在 `Document::display` 中的字节范围。
+    pub range: Range<usize>,
+}
+
+/// 一次读取得到的只读文档。`source` 与磁盘内容一致，`display` 只用于渲染。
+#[derive(Debug, Clone, Default)]
+pub struct Document {
+    pub source: String,
+    pub display: String,
+    pub headings: Vec<Heading>,
+    /// 图片地址到本地文件；被拒绝的图片已在 `display` 中替换为说明文字。
+    pub images: HashMap<String, PathBuf>,
+    edits: Vec<Edit>,
+}
+
+#[derive(Debug, Clone)]
+struct Edit {
+    source: Range<usize>,
+    display: Range<usize>,
+}
+
+type ImageResult = std::result::Result<PathBuf, &'static str>;
+
+impl Document {
+    pub fn load(workspace: &Workspace, path: &Path) -> Result<Self> {
+        workspace.ensure_inside(path)?;
+        let source = read_document(path)?;
+        Ok(Self::prepare(source, |url| {
+            resolve_image(workspace, path, url)
+        }))
+    }
+
+    /// 把 GPUI Kit 不认识的双链、提示块标题和被拒绝的图片改写为标准 Markdown。
+    pub fn prepare(source: String, resolve_image: impl Fn(&str) -> ImageResult) -> Self {
+        let mut rewriter = Rewriter {
+            source: &source,
+            resolve_image: &resolve_image,
+            definitions: HashMap::new(),
+            replacements: Vec::new(),
+            images: HashMap::new(),
+        };
+        let tree = parse(&source);
+        if let Some(tree) = &tree {
+            rewriter.collect_definitions(tree);
+            for child in tree.children().into_iter().flatten() {
+                rewriter.rewrite_callout(child);
+            }
+            rewriter.visit(tree);
+        }
+        let Rewriter {
+            mut replacements,
+            images,
+            ..
+        } = rewriter;
+        replacements.sort_by_key(|(range, _)| (range.start, range.end));
+        let mut display = String::with_capacity(source.len());
+        let mut edits = Vec::with_capacity(replacements.len());
+        let mut copied = 0;
+        for (range, text) in replacements {
+            if range.start < copied {
+                continue;
+            }
+            display.push_str(&source[copied..range.start]);
+            let start = display.len();
+            display.push_str(&text);
+            copied = range.end;
+            edits.push(Edit {
+                source: range,
+                display: start..display.len(),
+            });
+        }
+        display.push_str(&source[copied..]);
+        let tree = if edits.is_empty() {
+            tree
+        } else {
+            parse(&display)
+        };
+        Self {
+            headings: tree.as_ref().map(outline).unwrap_or_default(),
+            source,
+            display,
+            images,
+            edits,
+        }
+    }
+
+    /// 把显示文本的范围换算为原文范围；落在改写处时扩展到整个原始语法。
+    pub fn source_range(&self, display: Range<usize>) -> Range<usize> {
+        let start = self.source_offset(display.start, false);
+        let end = self.source_offset(display.end, true);
+        start..end.max(start)
+    }
+
+    fn source_offset(&self, offset: usize, end: bool) -> usize {
+        let next = self
+            .edits
+            .partition_point(|edit| edit.display.end <= offset);
+        if let Some(edit) = self.edits.get(next)
+            && edit.display.start < offset
+        {
+            return if end {
+                edit.source.end
+            } else {
+                edit.source.start
+            };
+        }
+        match next.checked_sub(1).map(|index| &self.edits[index]) {
+            Some(edit) => edit.source.end + (offset - edit.display.end),
+            None => offset,
+        }
+    }
+
+    /// 按标题文字或 GitHub 风格锚点查找标题。
+    pub fn heading(&self, fragment: &str) -> Option<&Heading> {
+        // Obsidian 的 `#一级#二级` 指向最后一级。
+        let name = fragment.rsplit('#').next()?.trim();
+        self.headings
+            .iter()
+            .find(|heading| heading.slug == name || heading.title == name)
+            .or_else(|| {
+                let slug = slugify(name);
+                self.headings.iter().find(|heading| heading.slug == slug)
+            })
+    }
+}
+
+/// 解析选项必须与阅读器一致。
+fn parse(source: &str) -> Option<Node> {
+    let mut options = ParseOptions::gfm();
+    options.constructs.frontmatter = true;
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    options.constructs.html_flow = false;
+    options.constructs.html_text = false;
+    markdown::to_mdast(source, &options).ok()
+}
+
+struct Rewriter<'a> {
+    source: &'a str,
+    resolve_image: &'a dyn Fn(&str) -> ImageResult,
+    definitions: HashMap<String, String>,
+    replacements: Vec<(Range<usize>, String)>,
+    images: HashMap<String, PathBuf>,
+}
+
+impl Rewriter<'_> {
+    fn collect_definitions(&mut self, node: &Node) {
+        if let Node::Definition(definition) = node {
+            self.definitions
+                .entry(definition.identifier.clone())
+                .or_insert_with(|| definition.url.clone());
+        }
+        for child in node.children().into_iter().flatten() {
+            self.collect_definitions(child);
+        }
+    }
+
+    fn visit(&mut self, node: &Node) {
+        match node {
+            Node::Text(_) => {
+                if let Some(range) = range(node) {
+                    self.rewrite_wiki_links(range);
+                }
+            }
+            Node::Image(image) => self.check_image(node, &image.url, &image.alt),
+            Node::ImageReference(image) => {
+                if let Some(url) = self.definitions.get(&image.identifier).cloned() {
+                    self.check_image(node, &url, &image.alt);
+                }
+            }
+            // 链接文字里不能再嵌套链接。
+            Node::Link(_) | Node::LinkReference(_) => {
+                for child in node.children().into_iter().flatten() {
+                    if !matches!(child, Node::Text(_)) {
+                        self.visit(child);
+                    }
+                }
+            }
+            _ => {
+                for child in node.children().into_iter().flatten() {
+                    self.visit(child);
+                }
+            }
+        }
+    }
+
+    fn check_image(&mut self, node: &Node, url: &str, alt: &str) {
+        let Some(range) = range(node) else { return };
+        match (self.resolve_image)(url) {
+            Ok(path) => {
+                self.images.insert(url.to_owned(), path);
+            }
+            Err(reason) => self.replacements.push((range, placeholder(reason, alt))),
+        }
+    }
+
+    fn rewrite_wiki_links(&mut self, range: Range<usize>) {
+        let text = &self.source[range.clone()];
+        let mut position = 0;
+        while let Some(open) = text[position..].find("[[").map(|index| position + index) {
+            let Some(close) = text[open..].find("]]").map(|index| open + index) else {
+                return;
+            };
+            let inner = &text[open + 2..close];
+            if inner.trim().is_empty()
+                || inner.contains(['\n', '['])
+                || text[..open].ends_with('\\')
+            {
+                position = open + 2;
+                continue;
+            }
+            position = close + 2;
+            // 表格中的分隔符写作 `\|`。
+            let (target, label) = match inner.split_once('|') {
+                Some((target, label)) => (target.trim_end_matches('\\'), Some(label)),
+                None => (inner, None),
+            };
+            let target = target.trim();
+            let url = format!("{WIKI_SCHEME}{}", utf8_percent_encode(target, LINK_ESCAPES));
+            let embedded = text[..open].ends_with('!');
+            let file = target.split('#').next().unwrap_or(target);
+            let start = open - usize::from(embedded);
+            let replacement = if embedded && is_image(Path::new(file)) {
+                match (self.resolve_image)(&url) {
+                    Ok(path) => {
+                        self.images.insert(url.clone(), path);
+                        format!("![{}]({url})", escape(file))
+                    }
+                    Err(reason) => placeholder(reason, file),
+                }
+            } else {
+                format!("[{}]({url})", escape(label.unwrap_or(target).trim()))
+            };
+            self.replacements
+                .push((range.start + start..range.start + position, replacement));
+        }
+    }
+
+    /// `> [!note]- 标题` 改写为 `> [!note]` 加一段粗体标题。
+    fn rewrite_callout(&mut self, node: &Node) {
+        let Node::Blockquote(_) = node else { return };
+        let Some(quote) = range(node) else { return };
+        let line_end = self.source[quote.clone()]
+            .find(['\r', '\n'])
+            .map_or(quote.end, |index| quote.start + index);
+        let line = &self.source[quote.start..line_end];
+        let Some(marker) = line.find("[!") else {
+            return;
+        };
+        if !line[..marker].chars().all(|c| "> \t".contains(c)) {
+            return;
+        }
+        let Some(close) = line[marker..].find(']').map(|index| marker + index) else {
+            return;
+        };
+        let name = line[marker + 2..close].to_ascii_lowercase();
+        if !CALLOUTS.iter().any(|(known, _)| *known == name) {
+            return;
+        }
+        let rest = line[close + 1..].trim_start_matches(['+', '-']);
+        let title = rest.trim();
+        let after = quote.start + close + 1;
+        if title.is_empty() {
+            if after < line_end {
+                self.replacements.push((after..line_end, String::new()));
+            }
+            return;
+        }
+        let title_start = line_end - rest.trim_start().len();
+        self.replacements
+            .push((after..title_start, "\n> **".to_owned()));
+        self.replacements
+            .push((title_start + title.len()..line_end, "**\n>".to_owned()));
+    }
+}
+
+fn range(node: &Node) -> Option<Range<usize>> {
+    let position = node.position()?;
+    Some(position.start.offset..position.end.offset)
+}
+
+fn placeholder(reason: &str, alt: &str) -> String {
+    if alt.is_empty() {
+        format!("\\[{reason}\\]")
+    } else {
+        format!("\\[{reason}：{}\\]", escape(alt))
+    }
+}
+
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '\n' | '\r') {
+            escaped.push(' ');
+            continue;
+        }
+        if "\\`*_[]<>|~!$".contains(character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+fn outline(tree: &Node) -> Vec<Heading> {
+    fn collect(node: &Node, headings: &mut Vec<Heading>, used: &mut HashMap<String, usize>) {
+        if let Node::Heading(heading) = node {
+            let title = node.to_string();
+            let base = slugify(&title);
+            let count = used.entry(base.clone()).or_default();
+            let slug = if *count == 0 {
+                base
+            } else {
+                format!("{base}-{count}")
+            };
+            *count += 1;
+            if let Some(range) = range(node) {
+                headings.push(Heading {
+                    level: heading.depth,
+                    title,
+                    slug,
+                    range,
+                });
+            }
+            return;
+        }
+        for child in node.children().into_iter().flatten() {
+            collect(child, headings, used);
+        }
+    }
+    let mut headings = Vec::new();
+    collect(tree, &mut headings, &mut HashMap::new());
+    headings
+}
+
+fn slugify(title: &str) -> String {
+    title
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|character| match character {
+            ' ' => Some('-'),
+            '-' | '_' => Some(character),
+            _ => character.is_alphanumeric().then_some(character),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepare(source: &str) -> Document {
+        Document::prepare(source.to_owned(), |url| {
+            if url.starts_with("http") {
+                Err("远程图片未加载")
+            } else {
+                Ok(PathBuf::from(url))
+            }
+        })
+    }
+
+    #[test]
+    fn rewrites_wiki_links_outside_code() {
+        let document = prepare("见 [[笔记 A#标题|别名]]，`[[代码]]`\n\n```\n[[代码块]]\n```\n");
+        assert_eq!(
+            document.display,
+            "见 [别名](tenon-wiki:%E7%AC%94%E8%AE%B0%20A#%E6%A0%87%E9%A2%98)，`[[代码]]`\n\n```\n[[代码块]]\n```\n"
+        );
+    }
+
+    #[test]
+    fn rewrites_wiki_links_in_tables_and_embeds() {
+        let document = prepare("| a |\n|---|\n| [[b\\|c]] |\n\n![[图.png]] ![[笔记]]\n");
+        assert!(document.display.contains("| [c](tenon-wiki:b) |"));
+        assert!(document.display.contains("![图.png](tenon-wiki:"));
+        assert!(document.display.contains(" [笔记](tenon-wiki:"));
+        assert_eq!(document.images.len(), 1);
+    }
+
+    #[test]
+    fn replaces_rejected_images_with_text() {
+        let document = prepare("![a*b](https://x/y.png) ![c][r]\n\n[r]: local.png\n");
+        assert!(
+            document
+                .display
+                .starts_with("\\[远程图片未加载：a\\*b\\] ![c][r]")
+        );
+        assert_eq!(document.images["local.png"], PathBuf::from("local.png"));
+    }
+
+    #[test]
+    fn moves_callout_titles_into_the_body() {
+        assert_eq!(
+            prepare("> [!Warning]- 当心\n> 正文\n").display,
+            "> [!Warning]\n> **当心**\n>\n> 正文\n"
+        );
+        assert_eq!(
+            prepare("> [!note]\n> 正文\n").display,
+            "> [!note]\n> 正文\n"
+        );
+        let unknown = "> [!自定义] 标题\n";
+        assert_eq!(prepare(unknown).display, unknown);
+    }
+
+    #[test]
+    fn maps_display_ranges_back_to_the_source() {
+        let source = "前 [[目标|别名]] 后\n";
+        let document = prepare(source);
+        let map = |text: &str| {
+            let start = document.display.find(text).unwrap();
+            &document.source[document.source_range(start..start + text.len())]
+        };
+        assert_eq!(map("前"), "前");
+        assert_eq!(map("别名"), "[[目标|别名]]");
+        assert_eq!(map("后"), "后");
+        assert_eq!(
+            document.source_range(0..document.display.len()),
+            0..source.len()
+        );
+        assert_eq!(document.source, source);
+    }
+
+    #[test]
+    fn builds_an_outline_with_unique_anchors() {
+        let document = prepare("---\ntitle: x\n---\n# 标题 `A`!\n\n## B\n\n## B\n");
+        let slugs: Vec<_> = document
+            .headings
+            .iter()
+            .map(|heading| (heading.level, heading.slug.as_str()))
+            .collect();
+        assert_eq!(slugs, [(1, "标题-a"), (2, "b"), (2, "b-1")]);
+        assert_eq!(document.heading("标题 A!").unwrap().level, 1);
+        assert_eq!(document.heading("上级#B").unwrap().slug, "b");
+    }
+}

@@ -29,6 +29,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             tenon_ui::file_tree::init(cx);
+            tenon_ui::reader::init(cx);
             app::init(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let options = WindowOptions {

@@ -1,0 +1,654 @@
+use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
+
+use gpui_kit::{
+    base::text::{
+        CodeBlock, MarkdownExtensions, MarkdownNode, RangeHighlight, TextView, TextViewState,
+        markdown_ast,
+    },
+    component::{
+        ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState, SelectAll},
+        menu::{ContextMenuExt as _, PopupMenuItem},
+        tooltip::Tooltip,
+        v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use tenon_core::{
+    markdown::{CALLOUTS, Document},
+    search::find_matches,
+};
+
+actions!(
+    reader,
+    [
+        Find,
+        FindNext,
+        FindPrevious,
+        CloseFind,
+        ToggleOutline,
+        CopyMarkdown
+    ]
+);
+
+const FIND_CONTEXT: &str = "ReaderFind";
+const MAX_MATCHES: usize = 5_000;
+const CONTENT_WIDTH: Pixels = px(820.);
+const OUTLINE_WIDTH: Pixels = px(220.);
+const FRONT_MATTER: &str = "front-matter";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-f", Find, None),
+        KeyBinding::new("f3", FindNext, None),
+        KeyBinding::new("shift-f3", FindPrevious, None),
+        KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
+        KeyBinding::new("ctrl-shift-c", CopyMarkdown, None),
+        KeyBinding::new("escape", CloseFind, Some(FIND_CONTEXT)),
+        KeyBinding::new("shift-enter", FindPrevious, Some(FIND_CONTEXT)),
+    ]);
+}
+
+pub enum ReaderEvent {
+    OpenLink(SharedString),
+}
+
+/// 交给扩展渲染器的围栏代码块。
+#[derive(Clone)]
+pub struct FencedBlock {
+    /// 块在文档中的起始位置，内容不变时保持稳定。
+    pub id: usize,
+    pub source_range: Range<usize>,
+    pub code: SharedString,
+}
+
+type BlockRenderer = dyn Fn(&FencedBlock, &mut Window, &mut App) -> AnyElement + Send + Sync;
+
+/// 按语言标识注册的原生块渲染器；未注册的语言显示为普通代码块。
+#[derive(Clone, Default)]
+pub struct BlockRenderers(HashMap<SharedString, Arc<BlockRenderer>>);
+
+impl BlockRenderers {
+    pub fn register(
+        mut self,
+        language: impl Into<SharedString>,
+        render: impl Fn(&FencedBlock, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static,
+    ) -> Self {
+        self.0.insert(language.into(), Arc::new(render));
+        self
+    }
+}
+
+/// 只读 Markdown 阅读器。
+pub struct Reader {
+    text: Entity<TextViewState>,
+    document: Arc<Document>,
+    images: Arc<HashMap<String, PathBuf>>,
+    extensions: MarkdownExtensions,
+    find: Option<FindBar>,
+    outline_visible: bool,
+    pending_heading: Option<String>,
+    _observation: Subscription,
+}
+
+struct FindBar {
+    input: Entity<InputState>,
+    matches: Vec<Range<usize>>,
+    current: usize,
+    _subscription: Subscription,
+}
+
+impl EventEmitter<ReaderEvent> for Reader {}
+
+impl Reader {
+    pub fn new(document: Document, renderers: &BlockRenderers, cx: &mut Context<Self>) -> Self {
+        let text = cx.new(|cx| TextViewState::markdown(&document.display, cx));
+        let observation = cx.observe(&text, |this, _, cx| {
+            if this.pending_heading.is_some() {
+                cx.notify();
+            }
+        });
+        Self {
+            extensions: extensions(renderers, text.downgrade()),
+            text,
+            images: Arc::new(document.images.clone()),
+            document: Arc::new(document),
+            find: None,
+            outline_visible: false,
+            pending_heading: None,
+            _observation: observation,
+        }
+    }
+
+    pub fn document(&self) -> &Arc<Document> {
+        &self.document
+    }
+
+    /// 替换内容并保留滚动位置，用于外部修改后的刷新。
+    pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
+        self.images = Arc::new(document.images.clone());
+        if document.display != self.document.display {
+            self.text
+                .update(cx, |text, cx| text.set_text(&document.display, cx));
+        }
+        self.document = Arc::new(document);
+        self.search(cx);
+        cx.notify();
+    }
+
+    /// 滚动到标题；文档仍在后台解析时，解析完成后再滚动。
+    pub fn go_to_heading(&mut self, fragment: &str, cx: &mut Context<Self>) -> bool {
+        if fragment.is_empty() {
+            self.reveal(0..0, cx);
+            return true;
+        }
+        if self.document.heading(fragment).is_none() {
+            return false;
+        }
+        self.pending_heading = Some(fragment.to_owned());
+        cx.notify();
+        true
+    }
+
+    fn reveal_pending_heading(&mut self, cx: &mut Context<Self>) {
+        let Some(range) = self
+            .pending_heading
+            .as_ref()
+            .and_then(|fragment| self.document.heading(fragment))
+            .map(|heading| heading.range.clone())
+        else {
+            return;
+        };
+        let rendered = self.text.read(cx).rendered_text();
+        if rendered.source() != self.document.display {
+            return;
+        }
+        self.pending_heading = None;
+        if let Some(range) = rendered.range_for_source(range) {
+            // 滚动只保证目标可见；从末尾往回滚才能让标题停在顶部。
+            let list = self.text.read(cx).list_state();
+            list.scroll_to(ListOffset {
+                item_ix: list.item_count(),
+                offset_in_item: Pixels::ZERO,
+            });
+            self.reveal(range.start..range.start, cx);
+        }
+    }
+
+    fn reveal(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.text.update(cx, |text, cx| {
+            // 范围来自当前文本；解析结果恰好更新时放弃这次滚动即可。
+            let _ = text.reveal_range(range, cx);
+        });
+    }
+
+    pub fn copy_markdown(&mut self, cx: &mut Context<Self>) {
+        let (_, markdown) = self.selected_content(cx);
+        if !markdown.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+        }
+    }
+
+    /// 选区的纯文本与原文。
+    fn selected_content(&self, cx: &App) -> (String, String) {
+        let markdown = self
+            .selected_source_range(cx)
+            .map(|range| self.document.source[range].to_owned());
+        (
+            self.text.read(cx).selected_text(),
+            markdown.unwrap_or_default(),
+        )
+    }
+
+    /// 当前选区对应的原文范围。
+    pub fn selected_source_range(&self, cx: &App) -> Option<Range<usize>> {
+        let text = self.text.read(cx);
+        if text.rendered_text().source() != self.document.display {
+            return None;
+        }
+        let range = self.document.source_range(text.selected_source_range()?);
+        self.document.source.get(range.clone())?;
+        (!range.is_empty()).then_some(range)
+    }
+
+    pub fn toggle_outline(&mut self, cx: &mut Context<Self>) {
+        self.outline_visible = !self.outline_visible;
+        cx.notify();
+    }
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find = self.find.get_or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("在文档中查找"));
+            let subscription =
+                cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
+                    InputEvent::Change => this.search(cx),
+                    InputEvent::PressEnter { shift: false, .. } => this.step_match(1, cx),
+                    _ => {}
+                });
+            FindBar {
+                input,
+                matches: Vec::new(),
+                current: 0,
+                _subscription: subscription,
+            }
+        });
+        find.input.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        self.text
+            .update(cx, |text, cx| text.clear_range_highlights(cx));
+        window.focus(&self.text.read(cx).focus_handle().clone(), cx);
+        cx.notify();
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        let query = find.input.read(cx).value();
+        let rendered = self.text.read(cx).rendered_text();
+        find.matches = find_matches(rendered.as_str(), &query, MAX_MATCHES);
+        find.current = 0;
+        self.show_match(cx);
+    }
+
+    pub fn step_match(&mut self, offset: isize, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        if find.matches.is_empty() {
+            return;
+        }
+        let count = find.matches.len() as isize;
+        find.current = (find.current as isize + offset).rem_euclid(count) as usize;
+        self.show_match(cx);
+    }
+
+    fn show_match(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else { return };
+        let color = cx.theme().warning;
+        let highlights: Vec<_> = find
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(index, range)| {
+                let opacity = if index == find.current { 0.65 } else { 0.25 };
+                RangeHighlight::new(range.clone(), color.opacity(opacity))
+            })
+            .collect();
+        let current = find.matches.get(find.current).cloned();
+        self.text.update(cx, |text, cx| {
+            // 解析结果刚好更新时范围可能失效，下一次输入会重新查找。
+            if text.set_range_highlights(highlights, cx).is_err() {
+                text.clear_range_highlights(cx);
+            }
+        });
+        if let Some(range) = current {
+            self.reveal(range, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_find(&self, find: &FindBar, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let none = find.matches.is_empty();
+        let status = match find.matches.len() {
+            0 if find.input.read(cx).value().is_empty() => String::new(),
+            0 => "无结果".to_owned(),
+            MAX_MATCHES => format!("{} / {MAX_MATCHES}+", find.current + 1),
+            count => format!("{} / {count}", find.current + 1),
+        };
+        h_flex()
+            .key_context(FIND_CONTEXT)
+            .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_match(-1, cx)))
+            .w_full()
+            .flex_none()
+            .px_4()
+            .py_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(Input::new(&find.input).small().max_w(px(320.)))
+            .child(
+                div()
+                    .min_w(px(72.))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(status),
+            )
+            .child(
+                Button::new("find-previous")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronUp)
+                    .tooltip("上一个（Shift+F3）")
+                    .disabled(none)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(-1, cx))),
+            )
+            .child(
+                Button::new("find-next")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronDown)
+                    .tooltip("下一个（F3）")
+                    .disabled(none)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_match(1, cx))),
+            )
+            .child(
+                Button::new("find-close")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Close)
+                    .tooltip("关闭（Esc）")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+            )
+    }
+
+    fn render_outline(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let headings = &self.document.headings;
+        v_flex()
+            .w(OUTLINE_WIDTH)
+            .h_full()
+            .flex_none()
+            .border_l_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .px_4()
+                    .pt_3()
+                    .pb_1()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(if headings.is_empty() {
+                        "没有标题"
+                    } else {
+                        "目录"
+                    }),
+            )
+            .child(
+                uniform_list(
+                    "outline",
+                    headings.len(),
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        range
+                            .map(|index| {
+                                let heading = &this.document.headings[index];
+                                div()
+                                    .id(index)
+                                    .h(px(26.))
+                                    .w_full()
+                                    .pl(px(12.) * f32::from(heading.level - 1) + px(8.))
+                                    .pr_2()
+                                    .text_sm()
+                                    .truncate()
+                                    .rounded(cx.theme().radius)
+                                    .hover(|style| style.bg(cx.theme().foreground.opacity(0.06)))
+                                    .child(SharedString::from(heading.title.clone()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let slug = this.document.headings[index].slug.clone();
+                                        this.go_to_heading(&slug, cx);
+                                    }))
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .flex_1()
+                .min_h_0()
+                .px_2(),
+            )
+    }
+
+    fn render_text(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let images = self.images.clone();
+        let reader = cx.weak_entity();
+        TextView::new(&self.text)
+            .pt_4()
+            .selectable(true)
+            .scrollable(true)
+            .markdown_extensions(self.extensions.clone())
+            .image_source(move |url| images.get(url.as_ref()).cloned().unwrap_or_default().into())
+            .code_block_actions(copy_code_button)
+            .link_tooltip(|url, window, cx| Tooltip::new(link_description(url)).build(window, cx))
+            .on_link_click(move |url, _, _, cx| {
+                let _ = reader.update(cx, |_, cx| cx.emit(ReaderEvent::OpenLink(url.clone())));
+            })
+    }
+}
+
+impl Render for Reader {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_heading.is_some() {
+            // 列表至少布局一次后才能滚动。
+            cx.on_next_frame(window, |this, _, cx| this.reveal_pending_heading(cx));
+        }
+        let focus = self.text.read(cx).focus_handle().clone();
+        let reader = cx.weak_entity();
+        v_flex()
+            .size_full()
+            .when_some(self.find.as_ref(), |this, find| {
+                this.child(self.render_find(find, cx))
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_start()
+                    .child(
+                        div()
+                            // 图片随阅读器一起释放。
+                            .image_cache(retain_all("reader-images"))
+                            .id("reader")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .justify_center()
+                            .px_6()
+                            .child(
+                                div()
+                                    .size_full()
+                                    .max_w(CONTENT_WIDTH)
+                                    .child(self.render_text(cx)),
+                            )
+                            .context_menu(move |menu, _, cx| {
+                                // 点击菜单会清除选区，因此在打开时取出内容。
+                                let (plain, markdown) = reader
+                                    .upgrade()
+                                    .map(|reader| reader.read(cx).selected_content(cx))
+                                    .unwrap_or_default();
+                                menu.item(copy_item("复制", plain))
+                                    .item(copy_item("复制为 Markdown", markdown))
+                                    .separator()
+                                    .action_context(focus.clone())
+                                    .menu("全选", Box::new(SelectAll))
+                            }),
+                    )
+                    .when(self.outline_visible, |this| {
+                        this.child(self.render_outline(cx))
+                    }),
+            )
+    }
+}
+
+fn copy_item(label: &'static str, content: String) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+        .disabled(content.is_empty())
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
+        })
+}
+
+pub fn outline_button(reader: &Entity<Reader>, cx: &App) -> Button {
+    let target = reader.downgrade();
+    Button::new("toggle-outline")
+        .ghost()
+        .icon(IconName::BookOpen)
+        .tooltip("目录（Ctrl+Shift+O）")
+        .selected(reader.read(cx).outline_visible)
+        .on_click(move |_, _, cx| {
+            let _ = target.update(cx, |reader, cx| reader.toggle_outline(cx));
+        })
+}
+
+fn copy_code_button(block: &CodeBlock, _: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    let code = block.code();
+    h_flex()
+        .gap_1()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .children(block.lang())
+        .child(
+            Button::new("copy-code")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Copy)
+                .tooltip("复制代码")
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                }),
+        )
+}
+
+fn link_description(url: &SharedString) -> SharedString {
+    use tenon_core::links::{WIKI_SCHEME, decode};
+    match url.strip_prefix(WIKI_SCHEME) {
+        Some(target) => format!("[[{}]]", decode(target)).into(),
+        None => url.clone(),
+    }
+}
+
+fn extensions(renderers: &BlockRenderers, text: WeakEntity<TextViewState>) -> MarkdownExtensions {
+    let mut extensions = MarkdownExtensions::default()
+        .frontmatter()
+        .raw_html(false)
+        .block_parser(|node, _| {
+            let markdown_ast::Node::Yaml(yaml) = node else {
+                return None;
+            };
+            let value = SharedString::from(yaml.value.clone());
+            Some(MarkdownNode::new(FRONT_MATTER, value.clone()).text(value))
+        })
+        .block_renderer(FRONT_MATTER, move |node, window, cx| {
+            render_front_matter(node.as_text().to_owned().into(), &text, window, cx)
+        });
+    for (name, title) in CALLOUTS {
+        extensions = extensions.block_surface(*name, |_, cx| render_callout(name, title, cx));
+    }
+    for (language, render) in &renderers.0 {
+        let name = SharedString::from(format!("fence:{language}"));
+        let (language, node_name) = (language.clone(), name.clone());
+        let render = render.clone();
+        extensions = extensions
+            .block_parser(move |node, context| {
+                let markdown_ast::Node::Code(code) = node else {
+                    return None;
+                };
+                let position = code.position.as_ref()?;
+                if code.lang.as_deref() != Some(language.as_ref()) {
+                    return None;
+                }
+                let start = context.offset() + position.start.offset;
+                let block = FencedBlock {
+                    id: start,
+                    source_range: start..context.offset() + position.end.offset,
+                    code: code.value.clone().into(),
+                };
+                Some(
+                    MarkdownNode::new(node_name.clone(), block)
+                        .text(code.value.clone())
+                        .markdown(context.node_source(node).unwrap_or_default().to_owned()),
+                )
+            })
+            .block_renderer(name, move |node, window, cx| {
+                match node.data::<FencedBlock>() {
+                    Some(block) => render(block, window, cx),
+                    None => Empty.into_any_element(),
+                }
+            });
+    }
+    extensions
+}
+
+fn render_front_matter(
+    value: SharedString,
+    text: &WeakEntity<TextViewState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let open = window.use_keyed_state("front-matter-open", cx, |_, _| false);
+    let expanded = *open.read(cx);
+    let text = text.clone();
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .pb_3()
+        .gap_1()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(
+            h_flex().child(
+                Button::new("front-matter")
+                    .ghost()
+                    .xsmall()
+                    .icon(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .label("文档属性")
+                    .on_click(move |_, _, cx| {
+                        open.update(cx, |open, cx| {
+                            *open = !*open;
+                            cx.notify();
+                        });
+                        let _ = text.update(cx, |text, cx| text.invalidate_inline_layout(cx));
+                    }),
+            ),
+        )
+        .when(expanded, |this| {
+            this.child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .font_family(theme.mono_font_family.clone())
+                    .child(value),
+            )
+        })
+}
+
+fn render_callout(name: &str, title: &'static str, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (color, icon) = match name {
+        "tip" | "hint" | "success" => (theme.success, IconName::CircleCheck),
+        "warning" | "caution" | "attention" | "question" => {
+            (theme.warning, IconName::TriangleAlert)
+        }
+        "danger" | "error" | "failure" | "bug" => (theme.danger, IconName::CircleX),
+        _ => (theme.info, IconName::Info),
+    };
+    v_flex()
+        .px_4()
+        .py_3()
+        .rounded(theme.radius)
+        .border_l_4()
+        .border_color(color)
+        .bg(color.opacity(0.08))
+        .child(
+            h_flex()
+                .pb_1()
+                .gap_2()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(gpui_kit::component::Icon::new(icon).small())
+                .child(title),
+        )
+}

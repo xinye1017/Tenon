@@ -3,6 +3,9 @@
 pub mod document;
 pub mod error;
 pub mod file_tree;
+pub mod links;
+pub mod markdown;
+pub mod search;
 pub mod settings;
 pub mod watcher;
 pub mod workspace;
