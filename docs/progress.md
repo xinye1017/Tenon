@@ -10,12 +10,13 @@
 | M4b Codex | 代码完成 | **未通过**：真实登录后的端到端验收为 NOT RUN（V1） |
 | M4c Claude | 代码完成 | **未通过**：真实登录后的端到端验收为 NOT RUN（V3） |
 | M5 Skill 与 CLI | 完成 | 安装包中的 Skill 与 CLI 可用；真实 Agent 按 Skill 生成内容为 NOT RUN（V4） |
-| M6 | 未开始 | — |
+| M6 性能与交付 | 代码完成 | **未通过**：A06、A07 为 NOT RUN，帧间隔为 FAIL，见 `docs/acceptance-report.md` |
 
 用户决定：
 
 - P0 Provider 为 Codex App Server，Claude Agent ACP 为 P1（M4c）。
 - 2026-12-25 授权 M0 之后连续推进到 M6，每阶段一个 PR；需要登录的验证留给用户。不合并 PR、不打标签、不发布。
+- 2026-12-25 授权在自动门禁通过后继续 Phase 02、03、04，每个工作包一个 PR；P4-5b（真实文件写入）未获授权。
 - Phase 01 只做桌面端，Windows x64 首发；Linux 与 macOS 是长期目标。
 
 ## 待用户验证
@@ -306,3 +307,30 @@
 ### M6 接手入口
 
 - 范围见任务书第 10、12、13 节。性能脚本 `scripts/m0-bench.ps1` 针对已删除的 M0 原型，需要改为测量正式应用。
+
+## M6（2026-12-25）
+
+### 交付
+
+- `scripts/bench.ps1` 与 `apps/desktop/src/app/bench.rs`：正式应用的性能测量，只在 `bench` feature 下编译
+- 打开文档不再解析四次，长文档先显示首屏（`tenon-core::markdown`、`tenon-ui::reader`）
+- `apps/desktop/src/fatal.rs`：无法创建窗口或主线程崩溃时弹出错误说明
+- `.github/workflows/ci.yml`、`README.md`、`docs/acceptance-report.md`、`docs/performance.md`
+- 修复：AI 状态说明过长时溢出侧栏（在 M4a 分支修复并合入上层）
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 内存、启动、打开、空闲 CPU、流式、内存趋势预算 | PASS | 数值见 `docs/performance.md` |
+| 滚动帧间隔 P95 ≤ 16.7 ms | FAIL | 18.8 ms，软件渲染；CPU 时间 2.6 ms；真机待确认（V2） |
+| 大图片、损坏图片、长代码块与超长行 | PASS | 界面 |
+| 文件被其他程序锁定 | PASS | 自动测试 |
+| 显卡驱动不可用时的错误说明 | NOT RUN | 虚拟机总能回退到软件渲染 |
+| GPU 显存、冷缓存启动 | NOT RUN | |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | 62 项测试通过，8 项需要真实 Agent 的测试默认忽略 |
+
+### P2-0 接手入口
+
+- 规划书在 `main` 上，需要先合入工作分支。
+- 用本版本打开合成样本，记录布局参数与截图。

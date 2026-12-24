@@ -124,13 +124,22 @@ impl Document {
             });
         }
         display.push_str(&source[copied..]);
-        let tree = if edits.is_empty() {
-            tree
-        } else {
-            parse(&display)
-        };
+        let mut titles = Vec::new();
+        if let Some(tree) = &tree {
+            collect_headings(tree, &mut titles);
+        }
+        for (_, title, range) in &mut titles {
+            let shown = display_offset(&edits, range.start)..display_offset(&edits, range.end);
+            // 只重新解析被改写过的标题；整篇再解析一次会让打开时间加倍。
+            if display[shown.clone()] != source[range.clone()]
+                && let Some(tree) = parse(&display[shown.clone()])
+            {
+                *title = tree.to_string();
+            }
+            *range = shown;
+        }
         Self {
-            headings: tree.as_ref().map(outline).unwrap_or_default(),
+            headings: outline(titles),
             source,
             display,
             images,
@@ -139,6 +148,21 @@ impl Document {
     }
 
     /// 把显示文本的范围换算为原文范围；落在改写处时扩展到整个原始语法。
+    /// 可以先单独显示的开头部分，在顶层标题前截断；没有合适位置时返回 `None`。
+    pub fn opening(&self, limit: usize) -> Option<&str> {
+        if self.display.len() <= limit {
+            return None;
+        }
+        self.headings
+            .iter()
+            .map(|heading| heading.range.start)
+            .take_while(|start| *start <= limit)
+            // 引用与列表中的标题不在行首。
+            .filter(|start| self.display[..*start].ends_with('\n'))
+            .last()
+            .map(|start| &self.display[..start])
+    }
+
     pub fn source_range(&self, display: Range<usize>) -> Range<usize> {
         let start = self.source_offset(display.start, false);
         let end = self.source_offset(display.end, true);
@@ -356,10 +380,32 @@ fn escape(text: &str) -> String {
     escaped
 }
 
-fn outline(tree: &Node) -> Vec<Heading> {
-    fn collect(node: &Node, headings: &mut Vec<Heading>, used: &mut HashMap<String, usize>) {
-        if let Node::Heading(heading) = node {
-            let title = node.to_string();
+/// 改写内容之外的原文位置在显示文本中的位置。
+fn display_offset(edits: &[Edit], offset: usize) -> usize {
+    let next = edits.partition_point(|edit| edit.source.end <= offset);
+    match next.checked_sub(1).map(|index| &edits[index]) {
+        Some(edit) => edit.display.end + (offset - edit.source.end),
+        None => offset,
+    }
+}
+
+fn collect_headings(node: &Node, titles: &mut Vec<(u8, String, Range<usize>)>) {
+    if let Node::Heading(heading) = node {
+        if let Some(range) = range(node) {
+            titles.push((heading.depth, node.to_string(), range));
+        }
+        return;
+    }
+    for child in node.children().into_iter().flatten() {
+        collect_headings(child, titles);
+    }
+}
+
+fn outline(titles: Vec<(u8, String, Range<usize>)>) -> Vec<Heading> {
+    let mut used: HashMap<String, usize> = HashMap::new();
+    titles
+        .into_iter()
+        .map(|(level, title, range)| {
             let base = slugify(&title);
             let count = used.entry(base.clone()).or_default();
             let slug = if *count == 0 {
@@ -368,23 +414,14 @@ fn outline(tree: &Node) -> Vec<Heading> {
                 format!("{base}-{count}")
             };
             *count += 1;
-            if let Some(range) = range(node) {
-                headings.push(Heading {
-                    level: heading.depth,
-                    title,
-                    slug,
-                    range,
-                });
+            Heading {
+                level,
+                title,
+                slug,
+                range,
             }
-            return;
-        }
-        for child in node.children().into_iter().flatten() {
-            collect(child, headings, used);
-        }
-    }
-    let mut headings = Vec::new();
-    collect(tree, &mut headings, &mut HashMap::new());
-    headings
+        })
+        .collect()
 }
 
 fn slugify(title: &str) -> String {
@@ -473,6 +510,32 @@ mod tests {
             0..source.len()
         );
         assert_eq!(document.source, source);
+    }
+
+    #[test]
+    fn the_opening_ends_before_a_top_level_heading() {
+        let document = prepare("# 甲\n\n正文\n\n> ## 引用\n\n# 乙\n\n正文\n");
+        assert_eq!(document.opening(40), Some("# 甲\n\n正文\n\n> ## 引用\n\n"));
+        assert_eq!(document.opening(3), None);
+        assert_eq!(document.opening(1_000), None);
+    }
+
+    #[test]
+    fn headings_follow_rewritten_text() {
+        let document = prepare("[[甲]]\n\n# 见 [[乙|别名]]\n\n[[丙]]\n\n## 末尾\n");
+        let headings: Vec<_> = document
+            .headings
+            .iter()
+            .map(|heading| {
+                (
+                    heading.title.as_str(),
+                    &document.display[heading.range.clone()],
+                )
+            })
+            .collect();
+        assert_eq!(headings[0].0, "见 别名");
+        assert!(headings[0].1.starts_with("# 见 ["));
+        assert_eq!(headings[1], ("末尾", "## 末尾"));
     }
 
     #[test]

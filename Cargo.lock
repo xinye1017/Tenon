@@ -6673,6 +6673,7 @@ dependencies = [
  "tenon-ai",
  "tenon-core",
  "tenon-ui",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

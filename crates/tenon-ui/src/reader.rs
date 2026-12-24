@@ -38,6 +38,8 @@ actions!(
 
 const FIND_CONTEXT: &str = "ReaderFind";
 const MAX_MATCHES: usize = 5_000;
+/// 约一屏正文；GPUI Kit 对不超过 4 KiB 的文字同步解析，不必等待后台任务。
+const OPENING_BYTES: usize = 4 * 1024;
 const OUTLINE_WIDTH: Pixels = px(220.);
 const FRONT_MATTER: &str = "front-matter";
 
@@ -97,6 +99,9 @@ pub struct Reader {
     find: Option<FindBar>,
     outline_visible: bool,
     pending_heading: Option<String>,
+    /// 正文已交给 `text`。
+    filled: bool,
+    opening_requested: bool,
     _observation: Subscription,
 }
 
@@ -111,7 +116,8 @@ impl EventEmitter<ReaderEvent> for Reader {}
 
 impl Reader {
     pub fn new(document: Document, renderers: &BlockRenderers, cx: &mut Context<Self>) -> Self {
-        let text = cx.new(|cx| TextViewState::markdown(&document.display, cx));
+        // 扩展在首次渲染时才生效并触发重新解析；届时再填入正文，避免解析两次。
+        let text = cx.new(|cx| TextViewState::markdown("", cx));
         let observation = cx.observe(&text, |this, _, cx| {
             if this.pending_heading.is_some() {
                 cx.notify();
@@ -125,6 +131,8 @@ impl Reader {
             find: None,
             outline_visible: false,
             pending_heading: None,
+            filled: false,
+            opening_requested: false,
             _observation: observation,
         }
     }
@@ -133,10 +141,49 @@ impl Reader {
         &self.document
     }
 
+    /// 长文档先显示开头，再在后台解析全文。
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self.document.clone();
+        let shown = self.text.read(cx).rendered_text().source().len();
+        match document.opening(OPENING_BYTES) {
+            Some(opening) if shown == 0 && self.pending_heading.is_none() => {
+                if !self.opening_requested {
+                    self.opening_requested = true;
+                    self.text.update(cx, |text, cx| text.set_text(opening, cx));
+                }
+                // 等开头显示后再替换为全文。
+                cx.on_next_frame(window, Self::fill);
+            }
+            _ if !self.filled => {
+                self.filled = true;
+                self.text
+                    .update(cx, |text, cx| text.set_text(&document.display, cx));
+            }
+            _ => {}
+        }
+    }
+
+    /// 至少已显示文档的开头。
+    pub fn has_content(&self, cx: &App) -> bool {
+        self.document.display.is_empty() || !self.text.read(cx).rendered_text().source().is_empty()
+    }
+
+    pub fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
+        self.text.update(cx, |text, cx| {
+            text.list_state().scroll_by(distance);
+            cx.notify();
+        });
+    }
+
+    /// 后台解析完成，当前内容可以显示。
+    pub fn is_ready(&self, cx: &App) -> bool {
+        self.text.read(cx).rendered_text().source() == self.document.display
+    }
+
     /// 替换内容并保留滚动位置，用于外部修改后的刷新。
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
         self.images = Arc::new(document.images.clone());
-        if document.display != self.document.display {
+        if self.filled && document.display != self.document.display {
             self.text
                 .update(cx, |text, cx| text.set_text(&document.display, cx));
         }
@@ -437,6 +484,9 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.filled {
+            cx.on_next_frame(window, Self::fill);
+        }
         if self.pending_heading.is_some() {
             // 列表至少布局一次后才能滚动。
             cx.on_next_frame(window, |this, _, cx| this.reveal_pending_heading(cx));
