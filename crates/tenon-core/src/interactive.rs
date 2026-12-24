@@ -171,6 +171,15 @@ pub struct Fence {
 
 /// 按出现顺序列出全部 `tenon-ui` 围栏，包括不能显示的。
 pub fn fences(source: &str) -> Vec<Fence> {
+    source
+        .contains(LANGUAGE)
+        .then(|| parse_markdown(source))
+        .flatten()
+        .map(|tree| fences_in(&tree))
+        .unwrap_or_default()
+}
+
+fn fences_in(tree: &Node) -> Vec<Fence> {
     fn collect(node: &Node, found: &mut Vec<Fence>) {
         if let Node::Code(code) = node
             && code.lang.as_deref() == Some(LANGUAGE)
@@ -186,24 +195,30 @@ pub fn fences(source: &str) -> Vec<Fence> {
         }
     }
     let mut found = Vec::new();
-    if source.contains(LANGUAGE)
-        && let Some(tree) = parse_markdown(source)
-    {
-        collect(&tree, &mut found);
-    }
+    collect(tree, &mut found);
     found
 }
 
 /// 从此偏移开始的围栏超出显示上限，保持源码。
 pub fn display_limit(source: &str) -> usize {
+    first_beyond_limit(&fences(source)).unwrap_or(usize::MAX)
+}
+
+/// 与 `display_limit` 相同，使用已有的解析结果。
+pub(crate) fn display_limit_in(tree: &Node) -> Option<usize> {
+    first_beyond_limit(&fences_in(tree))
+}
+
+fn first_beyond_limit(fences: &[Fence]) -> Option<usize> {
     let mut bytes = 0;
-    for (index, fence) in fences(source).into_iter().enumerate() {
-        bytes += fence.code.len();
-        if index == MAX_BLOCKS || bytes > MAX_TOTAL_BYTES {
-            return fence.range.start;
-        }
-    }
-    usize::MAX
+    fences
+        .iter()
+        .enumerate()
+        .find(|(index, fence)| {
+            bytes += fence.code.len();
+            *index == MAX_BLOCKS || bytes > MAX_TOTAL_BYTES
+        })
+        .map(|(_, fence)| fence.range.start)
 }
 
 /// `range` 内的原文，其中的组件换成可见文字。`visible` 返回 `None` 时使用未操作的状态。
