@@ -3,7 +3,7 @@ use std::{fmt, ops::Range};
 use serde::{Deserialize, Deserializer, de::Visitor};
 
 use super::{
-    Object, check_count, check_length, check_name, check_range, check_title, present,
+    Fault, Object, check_count, check_length, check_name, check_range, check_title, present,
     stepper::check_items,
 };
 
@@ -148,7 +148,7 @@ impl<'de> Deserialize<'de> for Position {
 }
 
 impl Raw {
-    pub(super) fn check(self) -> Result<Explorer, String> {
+    pub(super) fn check(self) -> Result<Explorer, Fault> {
         check_title(&self.title)?;
         check_length("parameter", &self.parameter, 1..=40)?;
         check_length("metric", &self.metric, 1..=40)?;
@@ -165,15 +165,17 @@ impl Raw {
             let name = format!("samples[{index}]");
             check_position(&name, &raw.at, &samples)?;
             if !raw.value.is_finite() || raw.value < 0. {
-                return Err(format!("{name}.value 需要非负的有限数"));
+                return Err(Fault::new(format!("{name}.value"), "需要非负的有限数"));
             }
             check_length(&format!("{name}.note"), &raw.note, 1..=300)?;
             let range = match (&self.items, raw.range) {
                 (Some(items), Some(range)) => {
                     Some(check_range(range, &format!("{name}.range"), items.len())?)
                 }
-                (Some(_), None) => return Err(format!("{name} 缺少 range")),
-                (None, Some(_)) => return Err(format!("{name}.range 需要与 items 一起使用")),
+                (Some(_), None) => return Err(Fault::new(name, "缺少 range")),
+                (None, Some(_)) => {
+                    return Err(Fault::new(format!("{name}.range"), "需要与 items 一起使用"));
+                }
                 (None, None) => None,
             };
             samples.push(Sample {
@@ -194,13 +196,18 @@ impl Raw {
     }
 }
 
-fn check_position(name: &str, at: &Position, earlier: &[Sample]) -> Result<(), String> {
-    let mixed = || Err(format!("{name}.at 应与前面同为数字或同为文字"));
+fn check_position(name: &str, at: &Position, earlier: &[Sample]) -> Result<(), Fault> {
+    let mixed = || {
+        Err(Fault::new(
+            format!("{name}.at"),
+            "应与前面同为数字或同为文字",
+        ))
+    };
     match at {
         Position::Number(value) => match earlier.last().map(|sample| &sample.at) {
-            _ if !value.is_finite() => Err(format!("{name}.at 需要有限数")),
+            _ if !value.is_finite() => Err(Fault::new(format!("{name}.at"), "需要有限数")),
             Some(Position::Number(previous)) if value <= previous => {
-                Err(format!("{name}.at 需要大于前一项"))
+                Err(Fault::new(format!("{name}.at"), "需要大于前一项"))
             }
             Some(Position::Label(_)) => mixed(),
             _ => Ok(()),

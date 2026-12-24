@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use super::{Object, check_count, check_length, check_name, check_title};
+use super::{Fault, Object, check_count, check_length, check_name, check_title};
 
 /// 单选自测。`answer` 与各项的 `feedback` 只能在提交后显示。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +57,7 @@ struct RawChoice {
 }
 
 impl Raw {
-    pub(super) fn check(self) -> Result<Quiz, String> {
+    pub(super) fn check(self) -> Result<Quiz, Fault> {
         check_title(&self.title)?;
         check_length("question", &self.question, 1..=400)?;
         check_count("options", self.options.len(), 2..=6)?;
@@ -73,7 +73,10 @@ impl Raw {
             )?;
         }
         if self.answer >= self.options.len() {
-            return Err(format!("answer 需要小于 {}", self.options.len()));
+            return Err(Fault::new(
+                "answer",
+                format!("需要小于 {}", self.options.len()),
+            ));
         }
         Ok(Quiz {
             title: self.title,

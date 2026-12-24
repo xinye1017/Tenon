@@ -10,6 +10,7 @@ use tenon_ai::provider::Availability;
 use tenon_core::{
     check::{Issue, Severity, check_document},
     document::read_document,
+    interactive,
     resources::skill_directory,
     settings::{Settings, data_directory},
     theme::Theme,
@@ -37,6 +38,9 @@ enum Command {
     /// 主题文件
     #[command(subcommand)]
     Theme(ThemeCommand),
+    /// `tenon-ui` 交互组件
+    #[command(subcommand)]
+    Ui(Ui),
     /// 随程序分发的 Skill
     #[command(subcommand)]
     Skills(Skills),
@@ -69,6 +73,12 @@ enum ThemeCommand {
         #[command(flatten)]
         output: Output,
     },
+}
+
+#[derive(Subcommand)]
+enum Ui {
+    /// 列出本版本支持的组件与大小限制
+    Capabilities(Output),
 }
 
 #[derive(Subcommand)]
@@ -121,6 +131,77 @@ impl fmt::Display for MarkdownReport {
             formatter,
             "{file}：{}",
             if self.valid { "通过" } else { "未通过" }
+        )
+    }
+}
+
+#[derive(Serialize)]
+struct CapabilitiesReport {
+    version: &'static str,
+    language: &'static str,
+    limits: Limits,
+    components: Vec<ComponentReport>,
+}
+
+#[derive(Serialize)]
+struct Limits {
+    block_bytes: usize,
+    blocks_per_document: usize,
+    total_bytes_per_document: usize,
+}
+
+#[derive(Serialize)]
+struct ComponentReport {
+    #[serde(rename = "type")]
+    name: &'static str,
+    version: u64,
+    purpose: &'static str,
+    /// 安装不完整时为 `None`。
+    example: Option<PathBuf>,
+}
+
+fn capabilities() -> CapabilitiesReport {
+    let examples = skill_directory().map(|skill| skill.join("examples"));
+    CapabilitiesReport {
+        version: env!("CARGO_PKG_VERSION"),
+        language: interactive::LANGUAGE,
+        limits: Limits {
+            block_bytes: interactive::MAX_BYTES,
+            blocks_per_document: interactive::MAX_BLOCKS,
+            total_bytes_per_document: interactive::MAX_TOTAL_BYTES,
+        },
+        components: interactive::SUPPORTED
+            .iter()
+            .map(|kind| ComponentReport {
+                name: kind.name,
+                version: kind.version,
+                purpose: kind.purpose,
+                example: examples
+                    .as_ref()
+                    .map(|directory| directory.join(format!("{}.md", kind.name)))
+                    .filter(|example| example.is_file()),
+            })
+            .collect(),
+    }
+}
+
+impl fmt::Display for CapabilitiesReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for component in &self.components {
+            let ComponentReport {
+                name,
+                version,
+                purpose,
+                ..
+            } = component;
+            writeln!(formatter, "{name} / {version}：{purpose}")?;
+        }
+        write!(
+            formatter,
+            "每块最多 {} 字节；每篇最多 {} 块、合计 {} 字节",
+            self.limits.block_bytes,
+            self.limits.blocks_per_document,
+            self.limits.total_bytes_per_document
         )
     }
 }
@@ -221,6 +302,10 @@ fn run(command: Command) -> Result<bool, String> {
             let report = doctor();
             output.print(&report)?;
             Ok(report.healthy)
+        }
+        Command::Ui(Ui::Capabilities(output)) => {
+            output.print(&capabilities())?;
+            Ok(true)
         }
         Command::Agents(Agents::List(output)) => {
             let settings = Settings::load(&data_directory()).map_err(|error| error.to_string())?;

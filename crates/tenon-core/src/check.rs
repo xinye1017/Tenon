@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::{
     Result,
     document::read_document,
-    interactive,
+    interactive::{self, Fault, Problem},
     links::{LinkTarget, resolve_image, resolve_link},
     markdown::{CALLOUTS, Document, parse, range},
     workspace::Workspace,
@@ -33,6 +33,22 @@ pub struct Issue {
     /// 从 1 开始；列按 Unicode 字符计。
     pub line: usize,
     pub column: usize,
+    /// 问题出在 `tenon-ui` 围栏中时，说明具体位置。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<Block>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Block {
+    /// 第几个 `tenon-ui` 围栏，从 1 开始。
+    pub number: usize,
+    /// 围栏在文件中的 UTF-8 字节范围，左闭右开。
+    pub start: usize,
+    pub end: usize,
+    /// 出错的字段，例如 `steps[0].range`。
+    pub path: Option<String>,
+    /// 出错的行；JSON 语法与类型错误才有。
+    pub line: Option<usize>,
 }
 
 /// 按阅读器的规则检查文档，不修改文件。
@@ -51,6 +67,7 @@ pub fn check_document(workspace: &Workspace, path: &Path) -> Result<Vec<Issue>> 
         checker.collect_definitions(&tree);
         checker.visit(&tree);
     }
+    checker.check_interactive();
     checker.check_html();
     let mut issues = checker.issues;
     issues.sort_by_key(|issue| (issue.line, issue.column));
@@ -94,9 +111,6 @@ impl Checker<'_> {
                     }
                 }
                 Node::Blockquote(_) => self.check_callout(source),
-                Node::Code(code) if code.lang.as_deref() == Some(interactive::LANGUAGE) => {
-                    self.check_interactive(source, &code.value);
-                }
                 _ => {}
             }
         }
@@ -197,26 +211,41 @@ impl Checker<'_> {
         }
     }
 
-    fn check_interactive(&mut self, source: Range<usize>, code: &str) {
-        let (severity, name, message) = match interactive::parse(code) {
-            Err(problem @ interactive::Problem::Unsupported(_)) => (
-                Severity::Warning,
-                "unsupported-block",
-                format!("{problem}，按代码块显示"),
-            ),
-            Err(problem) => (
-                Severity::Error,
-                "invalid-block",
-                format!("演示格式有误：{problem}"),
-            ),
-            Ok(_) if !interactive::is_closed(&self.document.source[source.clone()]) => (
-                Severity::Error,
-                "invalid-block",
-                "演示的围栏没有闭合".into(),
-            ),
-            Ok(_) => return,
-        };
-        self.report(source, severity, name, message);
+    fn check_interactive(&mut self) {
+        for diagnosis in interactive::diagnose(&self.document.source) {
+            let (severity, code, message, fault) = match diagnosis.problem {
+                // 本版本无法校验，因此不能算作通过。
+                Some(problem @ Problem::Unsupported(_)) => (
+                    Severity::Error,
+                    "unsupported-block",
+                    format!("{problem}，按代码块显示"),
+                    Fault::default(),
+                ),
+                Some(Problem::Invalid(fault)) => (
+                    Severity::Error,
+                    "invalid-block",
+                    format!("组件格式有误：{fault}"),
+                    fault,
+                ),
+                None => (
+                    Severity::Warning,
+                    "block-limit",
+                    "组件数量或总大小超出上限，按代码块显示".into(),
+                    Fault::default(),
+                ),
+            };
+            let range = diagnosis.range;
+            self.report(range.clone(), severity, code, message);
+            if let Some(issue) = self.issues.last_mut() {
+                issue.block = Some(Block {
+                    number: diagnosis.number,
+                    start: range.start,
+                    end: range.end,
+                    path: fault.path,
+                    line: fault.line.map(|line| issue.line + line),
+                });
+            }
+        }
     }
 
     /// 阅读器关闭了 HTML 语法，因此用启用 HTML 的选项另行解析。
@@ -262,6 +291,7 @@ impl Checker<'_> {
             message,
             line: before.matches('\n').count() + 1,
             column: before[line_start..].chars().count() + 1,
+            block: None,
         });
     }
 }

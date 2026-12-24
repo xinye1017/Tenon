@@ -31,21 +31,25 @@ pub const MAX_TOTAL_BYTES: usize = 512 * 1024;
 pub const SUPPORTED: [Kind; 4] = [
     Kind {
         name: "stepper",
+        purpose: "逐步回放一个过程",
         version: 1,
         read: |code| read_as(code, stepper::Raw::check).map(Component::Stepper),
     },
     Kind {
         name: "compare",
+        purpose: "按相同维度对照二到四个对象",
         version: 1,
         read: |code| read_as(code, compare::Raw::check).map(Component::Compare),
     },
     Kind {
         name: "explorer",
+        purpose: "改变一个参数，观察给定样本的结果",
         version: 1,
         read: |code| read_as(code, explorer::Raw::check).map(Component::Explorer),
     },
     Kind {
         name: "quiz",
+        purpose: "先作答，再看理由",
         version: 1,
         read: |code| read_as(code, quiz::Raw::check).map(Component::Quiz),
     },
@@ -53,6 +57,8 @@ pub const SUPPORTED: [Kind; 4] = [
 
 pub struct Kind {
     pub name: &'static str,
+    /// 适合表达的内容。
+    pub purpose: &'static str,
     pub version: u64,
     read: fn(&str) -> Result<Component, Problem>,
 }
@@ -112,13 +118,54 @@ fn joined<'a>(title: &'a str, lines: impl Iterator<Item = &'a str>) -> String {
 pub enum Problem {
     /// 本版本不认识的类型或版本，内容不一定有误。
     Unsupported(String),
-    Invalid(String),
+    Invalid(Fault),
+}
+
+/// 一处不符合约束的内容。`reason` 不包含用户写入的文字。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fault {
+    /// 出错的字段，例如 `steps[0].range`；JSON 语法错误没有字段。
+    pub path: Option<String>,
+    /// 围栏内容中的行号，从 1 开始。
+    pub line: Option<usize>,
+    pub reason: String,
+}
+
+impl Fault {
+    fn new(path: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            path: Some(path.into()),
+            line: None,
+            reason: reason.into(),
+        }
+    }
+
+    fn whole(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(line) = self.line {
+            write!(formatter, "第 {line} 行：")?;
+        }
+        if let Some(path) = &self.path {
+            write!(formatter, "{path} ")?;
+        }
+        formatter.write_str(&self.reason)
+    }
 }
 
 impl fmt::Display for Problem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Unsupported(message) | Self::Invalid(message)) = self;
-        message.fmt(formatter)
+        match self {
+            Self::Unsupported(message) => message.fmt(formatter),
+            Self::Invalid(fault) => fault.fmt(formatter),
+        }
     }
 }
 
@@ -142,7 +189,7 @@ pub fn is_closed(source: &str) -> bool {
 /// 解析围栏中的 JSON，任何一项不符合约束都会拒绝整块。
 pub fn parse(code: &str) -> Result<Component, Problem> {
     if code.len() > MAX_BYTES {
-        return Err(Problem::Invalid("内容超过 64 KiB".into()));
+        return Err(Problem::Invalid(Fault::whole("内容超过 64 KiB")));
     }
     let Object(Header {
         version: Some(version),
@@ -201,6 +248,50 @@ pub fn fences(source: &str) -> Vec<Fence> {
     found
 }
 
+/// 不能显示为组件的围栏。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnosis {
+    /// 第几个围栏，从 1 开始。
+    pub number: usize,
+    pub range: Range<usize>,
+    /// 为 `None` 时内容正确，但超出了显示上限。
+    pub problem: Option<Problem>,
+}
+
+/// 检查全部围栏；与显示时使用同一套规则。
+pub fn diagnose(source: &str) -> Vec<Diagnosis> {
+    let limit = display_limit(source);
+    fences(source)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, fence)| {
+            let problem = match parse(&fence.code) {
+                Err(problem) => Some(problem),
+                Ok(_) if !is_closed(&source[fence.range.clone()]) => {
+                    Some(Problem::Invalid(Fault::whole("围栏没有闭合")))
+                }
+                Ok(_) if fence.range.start >= limit => None,
+                Ok(_) => return None,
+            };
+            Some(Diagnosis {
+                number: index + 1,
+                range: fence.range,
+                problem,
+            })
+        })
+        .collect()
+}
+
+/// 把组件的 JSON 放入围栏。`code` 不是受支持的单个组件时返回 `None`。
+pub fn wrap(code: &str) -> Option<String> {
+    let code = code.trim();
+    parse(code).ok()?;
+    // 围栏必须长于内容中最长的一串反引号。
+    let longest = code.split(|next| next != '`').map(str::len).max();
+    let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
+    Some(format!("{fence}{LANGUAGE}\n{code}\n{fence}\n"))
+}
+
 /// 从此偏移开始的围栏超出显示上限，保持源码。
 pub fn display_limit(source: &str) -> usize {
     let mut bytes = 0;
@@ -245,7 +336,7 @@ pub fn visible_text(
 
 fn read_as<'a, Raw: Deserialize<'a>, T>(
     code: &'a str,
-    check: fn(Raw) -> Result<T, String>,
+    check: fn(Raw) -> Result<T, Fault>,
 ) -> Result<T, Problem> {
     let Object(raw) = read(code)?;
     check(raw).map_err(Problem::Invalid)
@@ -257,7 +348,17 @@ fn read<'a, T: Deserialize<'a>>(code: &'a str) -> Result<T, Problem> {
         let reason = message
             .rsplit_once(" at line ")
             .map_or(message.as_str(), |(reason, _)| reason);
-        Problem::Invalid(format!("第 {} 行：{reason}", error.line()))
+        // serde 会引用出错的值，其中可能是正文或答案。
+        let reason = match reason.split_once(", expected ") {
+            Some((found, expected)) if found.starts_with("invalid ") => {
+                format!("类型不符，需要 {expected}")
+            }
+            _ => reason.to_owned(),
+        };
+        Problem::Invalid(Fault {
+            line: Some(error.line()),
+            ..Fault::whole(reason)
+        })
     })
 }
 
@@ -300,49 +401,52 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
-fn check_title(title: &str) -> Result<(), String> {
+fn check_title(title: &str) -> Result<(), Fault> {
     check_length("title", title, 1..=80)
 }
 
-fn check_count(name: &str, count: usize, allowed: RangeInclusive<usize>) -> Result<(), String> {
+fn check_count(name: &str, count: usize, allowed: RangeInclusive<usize>) -> Result<(), Fault> {
     if allowed.contains(&count) {
         return Ok(());
     }
-    Err(format!(
-        "{name} 需要 {} 到 {} 项，现有 {count} 项",
-        allowed.start(),
-        allowed.end()
+    Err(Fault::new(
+        name,
+        format!(
+            "需要 {} 到 {} 项，现有 {count} 项",
+            allowed.start(),
+            allowed.end()
+        ),
     ))
 }
 
-fn check_length(name: &str, text: &str, allowed: RangeInclusive<usize>) -> Result<(), String> {
+fn check_length(name: &str, text: &str, allowed: RangeInclusive<usize>) -> Result<(), Fault> {
     if allowed.contains(&text.chars().count()) {
         return Ok(());
     }
-    Err(format!(
-        "{name} 需要 {} 到 {} 个字符",
-        allowed.start(),
-        allowed.end()
+    Err(Fault::new(
+        name,
+        format!("需要 {} 到 {} 个字符", allowed.start(), allowed.end()),
     ))
 }
 
 /// 有内容且互不相同的名称。
-fn check_name(name: &str, text: &str, earlier: &[&str], limit: usize) -> Result<(), String> {
+fn check_name(name: &str, text: &str, earlier: &[&str], limit: usize) -> Result<(), Fault> {
     check_length(name, text, 1..=limit)?;
     if text.trim().is_empty() {
-        return Err(format!("{name} 不能只有空白"));
+        return Err(Fault::new(name, "不能只有空白"));
     }
     if earlier.contains(&text) {
-        return Err(format!("{name} 与前面重复"));
+        return Err(Fault::new(name, "与前面重复"));
     }
     Ok(())
 }
 
 /// 下标范围为左闭右开；相等表示空范围。
-fn check_range([start, end]: [usize; 2], name: &str, count: usize) -> Result<Range<usize>, String> {
+fn check_range([start, end]: [usize; 2], name: &str, count: usize) -> Result<Range<usize>, Fault> {
     if start > end || end > count {
-        return Err(format!(
-            "{name} 的范围 [{start}, {end}] 不在 0 到 {count} 之间"
+        return Err(Fault::new(
+            name,
+            format!("的范围 [{start}, {end}] 不在 0 到 {count} 之间"),
         ));
     }
     Ok(start..end)
