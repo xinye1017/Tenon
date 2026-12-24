@@ -1335,8 +1335,8 @@ impl Render for Tenon {
             .on_action(cx.listener(|this, _: &reader::ToggleOutline, _, cx| {
                 this.with_reader(cx, Reader::toggle_outline);
             }))
-            .on_action(cx.listener(|this, _: &reader::CopyMarkdown, _, cx| {
-                this.with_reader(cx, Reader::copy_markdown);
+            .on_action(cx.listener(|this, _: &reader::CopyMarkdown, window, cx| {
+                this.with_reader(cx, |reader, cx| reader.copy_markdown(window, cx));
             }))
             .on_action(cx.listener(|this, _: &reader::AskAi, _, cx| {
                 this.with_reader(cx, Reader::ask_ai);

@@ -3,6 +3,7 @@
 mod compare;
 mod explorer;
 mod frame;
+mod quiz;
 mod stepper;
 
 use std::{
@@ -47,6 +48,13 @@ impl BlockRenderers {
             limit: Arc::new(AtomicUsize::new(usize::MAX)),
             blocks: Arc::default(),
         }
+    }
+
+    /// 复制原文是否会带出自测答案。
+    pub fn contains_answers(&self) -> bool {
+        lock(&self.blocks)
+            .values()
+            .any(|block| matches!(block.component, Some(Component::Quiz(_))))
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -123,6 +131,27 @@ struct Progress {
     index: usize,
     /// Compare 只显示各列不同的行。
     differences: bool,
+    /// Quiz 选中的选项。
+    chosen: Option<usize>,
+    /// Quiz 已提交，选择不再改变。
+    locked: bool,
+}
+
+impl Progress {
+    fn choose(&mut self, index: usize) {
+        if !self.locked {
+            self.chosen = Some(index);
+        }
+    }
+
+    fn submit(&mut self) {
+        self.locked = self.chosen.is_some();
+    }
+
+    /// 已提交的选项；此前不能显示答案与反馈。
+    fn submitted(&self) -> Option<usize> {
+        self.chosen.filter(|_| self.locked)
+    }
 }
 
 /// 组件的内容与当前进度。
@@ -176,7 +205,7 @@ impl Block {
             Component::Stepper(stepper) => stepper.text(progress.index),
             Component::Compare(compare) => compare.text(progress.differences),
             Component::Explorer(explorer) => explorer.text(progress.index),
-            component => component.initial_text(),
+            Component::Quiz(quiz) => quiz.text(progress.submitted()),
         })
     }
 }

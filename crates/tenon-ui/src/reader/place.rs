@@ -301,7 +301,12 @@ impl Reader {
         cx.notify();
     }
 
-    fn report(&self, message: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn report(
+        &self,
+        message: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.push_notification(Notification::info(message), cx);
     }
 

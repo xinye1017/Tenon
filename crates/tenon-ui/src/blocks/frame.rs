@@ -14,9 +14,9 @@ use gpui_kit::{
 };
 use tenon_core::interactive::Component;
 
-use super::{Block, Progress, compare, explorer, lock, stepper};
+use super::{Block, Progress, compare, explorer, lock, quiz, stepper};
 
-actions!(interactive_block, [Previous, Next]);
+actions!(interactive_block, [Previous, Next, Submit]);
 
 const CONTEXT: &str = "InteractiveBlock";
 
@@ -26,11 +26,11 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("up", Previous, Some(CONTEXT)),
         KeyBinding::new("right", Next, Some(CONTEXT)),
         KeyBinding::new("down", Next, Some(CONTEXT)),
+        KeyBinding::new("enter", Submit, Some(CONTEXT)),
     ]);
 }
 
 /// 各类组件自己的部分，由外框统一排版。
-#[derive(Default)]
 pub(super) struct Content {
     /// 标题右侧的简短状态。
     pub status: Option<SharedString>,
@@ -104,6 +104,20 @@ impl Handle {
         let count = match &self.block.component {
             Some(Component::Stepper(stepper)) => stepper.steps.len(),
             Some(Component::Explorer(explorer)) => explorer.samples.len(),
+            Some(Component::Quiz(quiz)) => {
+                let last = quiz.options.len() - 1;
+                return self.update(
+                    |progress| {
+                        progress.choose(match progress.chosen {
+                            Some(index) => index.saturating_add_signed(offset).min(last),
+                            None if offset < 0 => last,
+                            None => 0,
+                        });
+                    },
+                    window,
+                    cx,
+                );
+            }
             _ => return cx.propagate(),
         };
         self.update(
@@ -113,6 +127,16 @@ impl Handle {
             window,
             cx,
         );
+    }
+
+    /// 焦点在内部的按钮上时，Enter 仍归按钮。
+    fn submit(&self, window: &mut Window, cx: &mut App) {
+        if matches!(self.block.component, Some(Component::Quiz(_))) && self.focus.is_focused(window)
+        {
+            self.update(Progress::submit, window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 }
 
@@ -142,21 +166,7 @@ pub(super) fn render(
         Component::Stepper(stepper) => stepper::render(stepper, progress, &handle, cx),
         Component::Compare(compare) => compare::render(compare, progress, &handle, cx),
         Component::Explorer(explorer) => explorer::render(explorer, progress, &handle, window, cx),
-        _ => Content {
-            body: component
-                .initial_text()
-                .lines()
-                .skip(1)
-                .map(|line| {
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .child(line.to_owned())
-                        .into_any_element()
-                })
-                .collect(),
-            ..Default::default()
-        },
+        Component::Quiz(quiz) => quiz::render(quiz, progress, &handle, cx),
     };
     let has_answer = matches!(component, Component::Quiz(_));
     let source_visible = block.source_visible.load(Ordering::Relaxed);
@@ -173,6 +183,19 @@ pub(super) fn render(
         .on_action({
             let handle = handle.clone();
             move |_: &Next, window, cx| handle.step(1, window, cx)
+        })
+        .on_action({
+            let handle = handle.clone();
+            move |_: &Submit, window, cx| handle.submit(window, cx)
+        })
+        // 正文会取走焦点；点击组件任意位置后，按键应操作这个组件。
+        .on_click({
+            let focus = focus.clone();
+            move |_, window, cx| {
+                if !focus.contains_focused(window, cx) {
+                    window.focus(&focus, cx);
+                }
+            }
         })
         .relative()
         // 从组件内按下时只操作组件，不改变外部选区。

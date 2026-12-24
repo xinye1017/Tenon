@@ -30,7 +30,7 @@ use gpui_kit::{
 pub use place::Place;
 use place::{LayoutKey, Pending, Restore};
 use tenon_core::{
-    interactive::LANGUAGE,
+    interactive::{LANGUAGE, contains_answers},
     markdown::{CALLOUTS, Document},
     search::find_matches,
 };
@@ -87,6 +87,8 @@ pub struct Reader {
     extensions: MarkdownExtensions,
     renderers: BlockRenderers,
     find: Option<FindBar>,
+    /// 已提示含有答案的原文；再次复制同样内容时才写入剪贴板。
+    warned: Option<String>,
     outline_visible: bool,
     available_width: Pixels,
     pending_heading: Option<String>,
@@ -133,6 +135,7 @@ impl Reader {
             images: Arc::new(document.images.clone()),
             document: Arc::new(document),
             find: None,
+            warned: None,
             outline_visible: false,
             available_width: Pixels::MAX,
             pending_heading: None,
@@ -277,11 +280,22 @@ impl Reader {
         });
     }
 
-    pub fn copy_markdown(&mut self, cx: &mut Context<Self>) {
+    pub fn copy_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (_, markdown) = self.selected_content(cx);
-        if !markdown.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+        if markdown.is_empty() {
+            return;
         }
+        if contains_answers(&markdown) && self.warned.as_ref() != Some(&markdown) {
+            self.warned = Some(markdown);
+            self.report(
+                "选区原文含有自测答案，尚未复制。再按一次 Ctrl+Shift+C 复制。",
+                window,
+                cx,
+            );
+            return;
+        }
+        self.warned = None;
+        cx.write_to_clipboard(ClipboardItem::new_string(markdown));
     }
 
     pub fn ask_ai(&mut self, cx: &mut Context<Self>) {
@@ -658,6 +672,11 @@ impl Render for Reader {
                                 } else {
                                     "就当前文档询问 AI"
                                 };
+                                let copy_markdown = if contains_answers(&markdown) {
+                                    "复制为 Markdown（含自测答案）"
+                                } else {
+                                    "复制为 Markdown"
+                                };
                                 menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                                     let quote = quote.clone();
                                     let _ = target.update(cx, |_, cx| {
@@ -666,7 +685,7 @@ impl Render for Reader {
                                 }))
                                 .separator()
                                 .item(copy_item("复制", plain))
-                                .item(copy_item("复制为 Markdown", markdown))
+                                .item(copy_item(copy_markdown, markdown))
                                 .separator()
                                 .action_context(focus.clone())
                                 .menu("全选", Box::new(SelectAll))
