@@ -1,0 +1,16 @@
+[package]
+name = "tenon-ai"
+description = "Agent Provider 抽象、会话与外部进程托管"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
