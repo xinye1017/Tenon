@@ -446,6 +446,8 @@ fn thread_params(config: &SessionConfig) -> Value {
             "features.view_image": config.workspace_access,
             "features.browser_use": false,
             "features.image_generation": false,
+            "features.multi_agent": false,
+            "features.goals": false,
             "web_search": "disabled",
         },
     })
