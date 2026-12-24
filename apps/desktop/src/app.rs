@@ -6,8 +6,12 @@ use std::{
     sync::Arc,
 };
 
-use crate::themes::{self, Themes, ThemesEvent};
+use crate::{
+    layout::{ASSISTANT_RANGE, Arrangement, Display, Layout, Panel, READING_MIN, TREE_RANGE},
+    themes::{self, Themes, ThemesEvent},
+};
 use gpui_kit::{
+    base::FocusTrapElement as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -35,17 +39,27 @@ use tenon_ui::{
 
 actions!(
     tenon,
-    [OpenFolder, ToggleTree, ToggleAssistant, GoBack, GoForward]
+    [
+        OpenFolder,
+        ToggleTree,
+        ToggleAssistant,
+        ToggleFocusedReading,
+        Dismiss,
+        GoBack,
+        GoForward
+    ]
 );
 
-const TREE_RANGE: std::ops::Range<Pixels> = px(180.)..px(520.);
-const ASSISTANT_RANGE: std::ops::Range<Pixels> = px(260.)..px(640.);
+/// 覆盖面板至少让出的正文宽度，提示用户正文仍在下面。
+const COVER_MARGIN: Pixels = px(48.);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-o", OpenFolder, None),
         KeyBinding::new("ctrl-b", ToggleTree, None),
         KeyBinding::new("ctrl-j", ToggleAssistant, None),
+        KeyBinding::new("f11", ToggleFocusedReading, None),
+        KeyBinding::new("escape", Dismiss, None),
         KeyBinding::new("alt-left", GoBack, None),
         KeyBinding::new("alt-right", GoForward, None),
     ]);
@@ -60,6 +74,12 @@ pub struct Tenon {
     notice: Option<SharedString>,
     choices: Option<Choices>,
     focus: FocusHandle,
+    layout: Layout,
+    /// 上次布局时的窗口宽度。
+    width: Pixels,
+    cover_focus: FocusHandle,
+    /// 打开覆盖面板之前的焦点。
+    return_focus: Option<FocusHandle>,
 }
 
 /// 双链有多个匹配时等待用户选择。
@@ -194,6 +214,8 @@ impl Tenon {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_window_bounds(window, |this, window, cx| this.resize(window, cx))
+            .detach();
         let mut this = Self {
             data_directory,
             settings,
@@ -203,6 +225,10 @@ impl Tenon {
             notice,
             choices: None,
             focus,
+            layout: Layout::default(),
+            width: window.viewport_size().width,
+            cover_focus: cx.focus_handle(),
+            return_focus: None,
         };
         if let Some(path) = workspace {
             this.open_workspace(&path, window, cx);
@@ -222,13 +248,19 @@ impl Tenon {
             assistant.set_workspace(workspace.root().to_owned(), cx);
         });
         let tree = cx.new(|cx| FileTreeView::new(workspace.clone(), cx));
-        let subscription = cx.subscribe(&tree, |this, _, event, cx| match event {
-            FileTreeEvent::Open(entry) if entry.kind == EntryKind::Link => {
-                this.show_notice("Tenon 不跟随符号链接或目录联接".into(), cx);
-            }
-            FileTreeEvent::Open(entry) => this.navigate(entry.path.clone(), None, cx),
-            FileTreeEvent::Failed(message) => this.show_notice(message.to_string(), cx),
-        });
+        let subscription =
+            cx.subscribe_in(&tree, window, |this, _, event, window, cx| match event {
+                FileTreeEvent::Open(entry) if entry.kind == EntryKind::Link => {
+                    this.show_notice("Tenon 不跟随符号链接或目录联接".into(), cx);
+                }
+                FileTreeEvent::Open(entry) => {
+                    this.navigate(entry.path.clone(), None, cx);
+                    // 原来的阅读器已被替换。
+                    this.return_focus = None;
+                    this.close_cover(window, cx);
+                }
+                FileTreeEvent::Failed(message) => this.show_notice(message.to_string(), cx),
+            });
         let mut tasks = Vec::new();
         let watcher = match WorkspaceWatcher::start(workspace.root()) {
             Ok((watcher, changes)) => {
@@ -465,12 +497,13 @@ impl Tenon {
 
     fn save_panel_sizes(&mut self, state: &Entity<ResizableState>, cx: &mut Context<Self>) {
         let sizes = state.read(cx).sizes().clone();
-        if self.settings.tree_visible
+        let shown = self.layout.arrange(self.width, &self.settings);
+        if shown.tree == Display::Docked
             && let Some(width) = sizes.first()
         {
             self.settings.tree_width = f32::from(*width);
         }
-        if self.settings.assistant_visible
+        if shown.assistant == Display::Docked
             && let Some(width) = sizes.last()
         {
             self.settings.assistant_width = f32::from(*width);
@@ -502,10 +535,8 @@ impl Tenon {
         .detach();
     }
 
-    fn toggle_tree(&mut self, _: &ToggleTree, _: &mut Window, cx: &mut Context<Self>) {
-        self.settings.tree_visible = !self.settings.tree_visible;
-        self.save_settings(cx);
-        cx.notify();
+    fn toggle_tree(&mut self, _: &ToggleTree, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_panel(Panel::Tree, window, cx);
     }
 
     fn toggle_assistant(
@@ -514,13 +545,156 @@ impl Tenon {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings.assistant_visible = !self.settings.assistant_visible;
-        if self.settings.assistant_visible {
+        self.toggle_panel(Panel::Assistant, window, cx);
+    }
+
+    fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.layout.arrange(self.width, &self.settings);
+        let changed = self.layout.toggle(panel, self.width, &mut self.settings);
+        self.panels_changed(before, changed, window, cx);
+        if panel == Panel::Assistant
+            && self.layout.arrange(self.width, &self.settings).assistant != Display::Hidden
+        {
             self.assistant
                 .update(cx, |assistant, cx| assistant.focus_input(window, cx));
         }
-        self.save_settings(cx);
+    }
+
+    /// 保存偏好，并让焦点进入覆盖面板或回到触发位置。
+    fn panels_changed(
+        &mut self,
+        before: Arrangement,
+        preference_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if preference_changed {
+            self.save_settings(cx);
+        }
+        let cover = self.layout.arrange(self.width, &self.settings).covering();
+        match (before.covering(), cover) {
+            (previous, Some(panel)) if previous != cover => {
+                if previous.is_none() {
+                    self.return_focus = window.focused(cx);
+                }
+                self.focus_panel(panel, window, cx);
+            }
+            (Some(_), None) => {
+                let focus = self.return_focus.take().unwrap_or(self.focus.clone());
+                window.focus(&focus, cx);
+            }
+            _ => {}
+        }
+        self.release_hidden_focus(before, window, cx);
         cx.notify();
+    }
+
+    /// 面板收起后不再参与按键分发，焦点留在其中会让快捷键失效。
+    fn release_hidden_focus(
+        &self,
+        before: Arrangement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let after = self.layout.arrange(self.width, &self.settings);
+        let hidden = [Panel::Tree, Panel::Assistant].into_iter().any(|panel| {
+            before.get(panel) != Display::Hidden
+                && after.get(panel) == Display::Hidden
+                && self.in_use(panel, window, cx)
+        });
+        if hidden {
+            window.focus(&self.reading_focus(cx), cx);
+        }
+    }
+
+    fn in_use(&self, panel: Panel, window: &Window, cx: &App) -> bool {
+        match (panel, &self.session) {
+            (Panel::Tree, Some(session)) => {
+                session.tree.focus_handle(cx).contains_focused(window, cx)
+            }
+            (Panel::Tree, None) => false,
+            (Panel::Assistant, _) => self.assistant.focus_handle(cx).contains_focused(window, cx),
+        }
+    }
+
+    fn focus_panel(&self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        match (panel, &self.session) {
+            (Panel::Tree, Some(session)) => {
+                window.focus(&session.tree.focus_handle(cx), cx);
+            }
+            (Panel::Assistant, _) => self
+                .assistant
+                .update(cx, |assistant, cx| assistant.focus_input(window, cx)),
+            _ => {}
+        }
+    }
+
+    fn close_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.layout.arrange(self.width, &self.settings);
+        self.layout.close_cover();
+        self.panels_changed(before, false, window, cx);
+    }
+
+    fn resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = window.viewport_size().width;
+        if width == self.width {
+            return;
+        }
+        let before = self.layout.arrange(self.width, &self.settings);
+        let [tree, assistant] =
+            [Panel::Tree, Panel::Assistant].map(|panel| self.in_use(panel, window, cx));
+        self.layout
+            .resize(self.width, width, &self.settings, |panel| match panel {
+                Panel::Tree => tree,
+                Panel::Assistant => assistant,
+            });
+        self.width = width;
+        let cover = self.layout.arrange(width, &self.settings).covering();
+        if before.covering().is_none() && cover.is_some() {
+            // 焦点本来就在面板内，关闭后回到正文。
+            self.return_focus = Some(self.reading_focus(cx));
+        }
+        self.release_hidden_focus(before, window, cx);
+        cx.notify();
+    }
+
+    fn reading_focus(&self, cx: &App) -> FocusHandle {
+        self.reader()
+            .map_or(self.focus.clone(), |reader| reader.focus_handle(cx))
+    }
+
+    fn toggle_focused_reading(
+        &mut self,
+        _: &ToggleFocusedReading,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.layout.focused_reading && self.reader().is_none() {
+            return;
+        }
+        self.layout.focused_reading = !self.layout.focused_reading;
+        self.layout.close_cover();
+        self.return_focus = None;
+        window.focus(&self.reading_focus(cx), cx);
+        cx.notify();
+    }
+
+    /// 每次只关闭最上层的界面。
+    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.layout.arrange(self.width, &self.settings);
+        if shown.covering().is_some() {
+            self.close_cover(window, cx);
+        } else if self.choices.take().is_some() {
+            cx.notify();
+        } else if self
+            .reader()
+            .is_some_and(|reader| reader.update(cx, |reader, cx| reader.dismiss(window, cx)))
+        {
+        } else if self.layout.focused_reading {
+            self.toggle_focused_reading(&ToggleFocusedReading, window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     fn ask_ai(&mut self, selection: Option<String>, cx: &mut Context<Self>) {
@@ -539,12 +713,18 @@ impl Tenon {
         let attachment = Attachment::new(path, selection, reader.read(cx).document().clone());
         self.assistant
             .update(cx, |assistant, cx| assistant.attach(attachment, cx));
-        self.settings.assistant_visible = true;
-        self.save_settings(cx);
+        if self
+            .layout
+            .show(Panel::Assistant, self.width, &mut self.settings)
+        {
+            self.save_settings(cx);
+        }
+        self.return_focus = Some(self.reading_focus(cx));
         cx.notify();
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, shown: Arrangement, cx: &mut Context<Self>) -> impl IntoElement {
+        let reading = self.layout.focused_reading;
         let theme = cx.theme();
         let can_step = |offset| {
             self.session
@@ -560,16 +740,18 @@ impl Tenon {
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                Button::new("toggle-tree")
-                    .ghost()
-                    .icon(IconName::PanelLeft)
-                    .tooltip("文件树（Ctrl+B）")
-                    .selected(self.settings.tree_visible)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_tree(&ToggleTree, window, cx);
-                    })),
-            )
+            .when(!reading, |this| {
+                this.child(
+                    Button::new("toggle-tree")
+                        .ghost()
+                        .icon(IconName::PanelLeft)
+                        .tooltip("文件树（Ctrl+B）")
+                        .selected(shown.tree != Display::Hidden)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_tree(&ToggleTree, window, cx);
+                        })),
+                )
+            })
             .child(
                 Button::new("back")
                     .ghost()
@@ -600,27 +782,103 @@ impl Tenon {
                 self.reader()
                     .map(|reader| reader::outline_button(&reader, cx)),
             )
-            .child(themes::menu_button(&self.themes))
+            .when(self.reader().is_some(), |this| {
+                this.child(
+                    Button::new("focused-reading")
+                        .ghost()
+                        .icon(if reading {
+                            IconName::Minimize
+                        } else {
+                            IconName::Maximize
+                        })
+                        .tooltip(if reading {
+                            "退出专注阅读（Esc）"
+                        } else {
+                            "专注阅读（F11）"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_focused_reading(&ToggleFocusedReading, window, cx);
+                        })),
+                )
+            })
+            .when(!reading, |this| {
+                this.child(themes::menu_button(&self.themes))
+                    .child(
+                        Button::new("open-folder")
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .when(self.width >= READING_MIN + TREE_RANGE.end, |this| {
+                                this.label("打开文件夹")
+                            })
+                            .tooltip("打开文件夹（Ctrl+O）")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_for_folder(&OpenFolder, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("toggle-assistant")
+                            .ghost()
+                            .icon(IconName::PanelRight)
+                            .tooltip("AI 侧栏（Ctrl+J）")
+                            .selected(shown.assistant != Display::Hidden)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_assistant(&ToggleAssistant, window, cx);
+                            })),
+                    )
+            })
+    }
+
+    fn render_cover(&self, panel: Panel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (title, content) = match panel {
+            Panel::Tree => (
+                "文件",
+                self.session
+                    .as_ref()
+                    .map(|session| tree_panel(session, cx).into_any_element()),
+            ),
+            Panel::Assistant => ("AI 对话", Some(self.assistant.clone().into_any_element())),
+        };
+        let width = panel.width(&self.settings).min(self.width - COVER_MARGIN);
+        v_flex()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .map(|this| match panel {
+                Panel::Tree => this.left_0().border_r_1(),
+                Panel::Assistant => this.right_0().border_l_1(),
+            })
+            .w(width)
+            .occlude()
+            .bg(theme.title_bar)
+            .border_color(theme.border)
+            .shadow_lg()
             .child(
-                Button::new("open-folder")
-                    .ghost()
-                    .icon(IconName::FolderOpen)
-                    .label("打开文件夹")
-                    .tooltip("Ctrl+O")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.prompt_for_folder(&OpenFolder, window, cx);
-                    })),
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .justify_between()
+                    .pl_4()
+                    .pr_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(title)
+                    .child(
+                        Button::new("close-cover")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Close)
+                            .tooltip("返回正文（Esc）")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_cover(window, cx);
+                            })),
+                    ),
             )
-            .child(
-                Button::new("toggle-assistant")
-                    .ghost()
-                    .icon(IconName::PanelRight)
-                    .tooltip("AI 侧栏（Ctrl+J）")
-                    .selected(self.settings.assistant_visible)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_assistant(&ToggleAssistant, window, cx);
-                    })),
-            )
+            .child(div().flex_1().min_h_0().w_full().children(content))
+            .focus_trap("cover", &self.cover_focus)
     }
 
     fn breadcrumb(&self) -> SharedString {
@@ -810,6 +1068,14 @@ fn load_document(workspace: Workspace, path: PathBuf, cx: &mut Context<Tenon>) -
     })
 }
 
+fn tree_panel(session: &Session, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .size_full()
+        .py_2()
+        .bg(cx.theme().title_bar)
+        .child(session.tree.clone())
+}
+
 fn message(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     div()
         .size_full()
@@ -843,6 +1109,11 @@ impl Render for Tenon {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
+        let shown = self.layout.arrange(self.width, &self.settings);
+        if let Some(reader) = self.reader() {
+            let width = shown.reading_width(self.width, &self.settings);
+            reader.update(cx, |reader, _| reader.set_available_width(width));
+        }
         let body = match &self.session {
             None => self.render_welcome(cx).into_any_element(),
             Some(session) => {
@@ -856,23 +1127,28 @@ impl Render for Tenon {
                             .size(px(self.settings.tree_width))
                             .size_range(TREE_RANGE)
                             .fixed()
-                            .visible(self.settings.tree_visible)
-                            .child(
-                                div()
-                                    .size_full()
-                                    .py_2()
-                                    .bg(cx.theme().title_bar)
-                                    .child(session.tree.clone()),
-                            ),
+                            .visible(shown.tree == Display::Docked)
+                            .when(shown.tree == Display::Docked, |this| {
+                                this.child(tree_panel(session, cx))
+                            }),
                     )
-                    .child(resizable_panel().child(self.render_document(session, cx)))
+                    .child(
+                        resizable_panel()
+                            .when(shown != Arrangement::default(), |this| {
+                                // 拖动分隔线时不把正文压到需要收栏的宽度。
+                                this.size_range(READING_MIN.min(self.width)..Pixels::MAX)
+                            })
+                            .child(self.render_document(session, cx)),
+                    )
                     .child(
                         resizable_panel()
                             .size(px(self.settings.assistant_width))
                             .size_range(ASSISTANT_RANGE)
                             .fixed()
-                            .visible(self.settings.assistant_visible)
-                            .child(self.assistant.clone()),
+                            .visible(shown.assistant == Display::Docked)
+                            .when(shown.assistant == Display::Docked, |this| {
+                                this.child(self.assistant.clone())
+                            }),
                     )
                     .into_any_element()
             }
@@ -885,6 +1161,8 @@ impl Render for Tenon {
             .on_action(cx.listener(Self::prompt_for_folder))
             .on_action(cx.listener(Self::toggle_tree))
             .on_action(cx.listener(Self::toggle_assistant))
+            .on_action(cx.listener(Self::toggle_focused_reading))
+            .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.step_history(-1, cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.step_history(1, cx)))
             .on_action(cx.listener(|this, _: &reader::Find, window, cx| {
@@ -905,14 +1183,22 @@ impl Render for Tenon {
             .on_action(cx.listener(|this, _: &reader::AskAi, _, cx| {
                 this.with_reader(cx, Reader::ask_ai);
             }))
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(shown, cx))
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(banner(notice, cx))
             })
             .when_some(self.choices.as_ref(), |this, choices| {
                 this.child(self.render_choices(choices, cx))
             })
-            .child(div().flex_1().min_h_0().w_full().child(body));
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(body)
+                    .children(shown.covering().map(|panel| self.render_cover(panel, cx))),
+            );
         #[cfg(feature = "bench")]
         let root = root.child(bench::paint_probe());
         root
@@ -920,33 +1206,4 @@ impl Render for Tenon {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-
-    use super::{History, rename_path};
-
-    #[test]
-    fn history_discards_the_forward_branch() {
-        let mut history = History::default();
-        for name in ["a", "b", "c"] {
-            history.visit(name.into());
-        }
-        assert_eq!(history.step(-1), Some("b".into()));
-        history.visit("d".into());
-        assert!(!history.can_step(1));
-        assert_eq!(history.step(-1), Some("b".into()));
-        assert_eq!(history.step(-1), Some("a".into()));
-        assert_eq!(history.step(-1), None);
-        assert_eq!(history.step(1), Some("b".into()));
-    }
-
-    #[test]
-    fn renames_files_and_parent_directories() {
-        let renamed = |from: &str, to: &str| {
-            rename_path(Path::new("v/a/n.md"), Path::new(from), Path::new(to))
-        };
-        assert_eq!(renamed("v/a/n.md", "v/m.md"), Some(PathBuf::from("v/m.md")));
-        assert_eq!(renamed("v/a", "v/b"), Some(PathBuf::from("v/b/n.md")));
-        assert_eq!(renamed("v/other", "v/b"), None);
-    }
-}
+mod tests;

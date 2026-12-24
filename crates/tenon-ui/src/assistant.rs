@@ -99,6 +99,7 @@ pub struct Assistant {
     workspace: Option<PathBuf>,
     /// 用户允许 Agent 读取工作区；对新会话生效，切换工作区后收回。
     workspace_access: bool,
+    focus: FocusHandle,
     focus_requested: bool,
     input: Entity<TextareaState>,
     list: ListState,
@@ -162,6 +163,7 @@ impl Assistant {
             attachment: None,
             workspace: None,
             workspace_access: false,
+            focus: cx.focus_handle(),
             focus_requested: false,
             input,
             list,
@@ -866,6 +868,12 @@ impl Assistant {
     }
 }
 
+impl Focusable for Assistant {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for Assistant {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_requested) {
@@ -883,6 +891,7 @@ impl Render for Assistant {
         };
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
             .bg(cx.theme().title_bar)
             .child(self.render_header(cx))
             .child(div().flex_1().min_h_0().w_full().child(messages))

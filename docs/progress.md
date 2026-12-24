@@ -12,6 +12,7 @@
 | M5 Skill 与 CLI | 完成 | 安装包中的 Skill 与 CLI 可用；真实 Agent 按 Skill 生成内容为 NOT RUN（V4） |
 | M6 性能与交付 | 代码完成 | **未通过**：A06、A07 为 NOT RUN，帧间隔为 FAIL，见 `docs/acceptance-report.md` |
 | P2-0 样本与基线 | 完成 | 通过 |
+| P2-1 响应式布局与专注阅读 | 完成 | 通过 |
 
 用户决定：
 
@@ -357,3 +358,32 @@
 ### P2-1 接手入口
 
 - 布局在 `apps/desktop/src/app.rs` 的 `Render`；`save_panel_sizes` 不能保存临时宽度。
+
+## P2-1（2026-12-25）
+
+### 交付
+
+- `apps/desktop/src/layout.rs`：由窗口宽度、栏宽偏好与最近请求计算并排、收栏或覆盖；临时状态不写入设置
+- 覆盖面板：标题、关闭按钮、焦点陷阱，Esc 关闭后焦点回到触发位置
+- 专注阅读：F11 或工具栏按钮
+- 正文不足 560 像素时边距减为 16；目录会把正文挤到 560 以下时改为浮层
+- `apps/desktop/src/app/tests.rs`：用 `gpui-kit` 的 `test-support` 驱动完整应用视图
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 1162/1161、921/920 阈值，及自定义栏宽 | PASS | `layout::tests` |
+| 覆盖、焦点、Esc 层级、缩放窗口后偏好不变 | PASS | GPUI 测试，发送真实按键与尺寸事件 |
+| 四种尺寸实窗 | PASS | `docs/images/p2-1` |
+| 中文输入法组词时按 Esc | NOT RUN | 留到 P2-5 人工清单 |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### 说明
+
+- 缩窄窗口时，只有焦点在面板内才转为覆盖；否则收起面板，避免遮住正在读的内容。
+- `test-support` 只用于 dev-dependencies。`Cargo.lock` 新增测试依赖，原有依赖的版本不变。
+
+### P2-2 接手入口
+
+- 重排发生在 `Reader` 可用宽度、主题或目录改变时；`text.list_state()` 提供首个可见块与偏移。
