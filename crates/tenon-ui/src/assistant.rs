@@ -593,7 +593,7 @@ impl Assistant {
             .text_sm()
             .text_center()
             .text_color(cx.theme().muted_foreground)
-            .child(text)
+            .child(div().w_full().child(text))
     }
 
     fn render_item(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
