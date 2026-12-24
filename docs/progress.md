@@ -8,7 +8,8 @@
 | M3 主题 | 完成 | 通过 |
 | M4a Agent 基础 | 完成 | 通过 |
 | M4b Codex | 代码完成 | **未通过**：真实登录后的端到端验收为 NOT RUN（V1） |
-| M4c–M6 | 未开始 | — |
+| M4c Claude | 代码完成 | **未通过**：真实登录后的端到端验收为 NOT RUN（V3） |
+| M5–M6 | 未开始 | — |
 
 用户决定：
 
@@ -21,6 +22,7 @@
 | 编号 | 项目 | 步骤 |
 |---|---|---|
 | V1 | Codex 流式、两轮会话、取消、拒绝权限、选区提问 | `docs/manual-checklist.md` A 节 |
+| V3 | Claude 流式、两轮会话、取消、拒绝权限、与 Codex 切换 | `docs/manual-checklist.md` C 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
 ## M0（2026-12-25）
@@ -236,3 +238,40 @@
 
 - ACP 使用 `Dialect::JsonRpc2`；参照 `providers/codex.rs` 新增 `providers/claude.rs` 并加入 `providers::all()`。
 - Claude 无法可靠限制读取时，按任务书 8.6 不启用工作区工具。
+
+## M4c（2026-12-25）
+
+### 交付
+
+- `tenon-ai::providers::claude`：Claude Agent ACP 的检测、会话、流式、工具事件、用量、审批、取消
+- Codex 与 Claude 共用检测逻辑、侧栏与审批卡片；切换后开始新会话并记住选择
+- `[executables]` 支持 `claude`；真实验收入口 `crates/tenon-ai/tests/claude.rs`
+- `docs/adr/0004-claude-agent-acp.md`：协议版本与安全边界
+
+### 结果
+
+“本地假模型”指真实的 claude-agent-acp 0.119.2 连接本机一个返回固定内容的 HTTP 服务，**不等于**登录后的真实模型验收。
+
+| 验证项 | 真实账号 | 本地假模型 |
+|---|---|---|
+| 流式、两轮会话 | NOT RUN | PASS |
+| 停止生成 | NOT RUN | PASS |
+| 拒绝后没有读取文件 | NOT RUN | PASS（自动测试与界面） |
+| 界面中从 Codex 切换到 Claude 并提问 | NOT RUN | PASS |
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 未登录时检测状态正确，会话给出登录提示 | PASS | 真实 Claude Agent ACP |
+| 未授权工作区时请求中没有工具 | PASS | 检查实际发出的请求 |
+| 切换后旧 Agent 退出，关闭窗口后没有残留进程 | PASS | |
+| 工作区文件未改变 | PASS | |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### 限制
+
+- 授权工作区后，Claude 只能读取和搜索文件，不能运行命令。
+- 使用默认模型，界面不能选择。
+
+### M5 接手入口
+
+- 范围见任务书第 9 节。CLI 复用 `tenon-core` 的 Markdown 与主题校验，以及 `providers::all()` 的检测结果。

@@ -454,8 +454,8 @@ impl Assistant {
     }
 
     fn confirm_workspace_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let detail = "Agent 将可以在只读沙箱中运行命令来读取文件。\
-            沙箱阻止写入，但不限制读取范围：工作区以外的文件也可能被读取并发送给提供方。\n\n\
+        let detail = "Agent 将可以读取文件，但不能写入。\
+            读取范围不限于工作区：其他位置的文件也可能被读取并发送给提供方。\n\n\
             此选择会新建会话，切换工作区后自动收回。";
         let answer = window.prompt(
             PromptLevel::Warning,

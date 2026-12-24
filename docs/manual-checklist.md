@@ -19,6 +19,18 @@ cargo test -p tenon-ai --test codex -- --ignored --skip signed_out --test-thread
 3. 提一个需要长回答的问题，点击“停止”。
 4. 回答期间关闭窗口，任务管理器中不应留下由 Tenon 启动的 `codex.exe` 或 `node.exe`。
 
+## C. Claude（需要登录，消耗少量额度）
+
+```powershell
+npm install -g @agentclientprotocol/claude-agent-acp@0.119.2
+claude-agent-acp --cli auth login
+cargo test -p tenon-ai --test claude -- --ignored --skip signed_out --test-threads=1
+```
+
+3 项测试应全部通过：流式与两轮会话、停止生成、拒绝后没有读到文件。不在 PATH 中时，用环境变量 `TENON_CLAUDE` 指定完整路径。
+
+然后在 Tenon 侧栏顶部从 Codex 切换到 Claude，重复 A 节的界面步骤 1–4；切换后应是新会话，再切回 Codex 也能正常提问。
+
 ## B. 界面
 
 以下步骤需要 M0 的提交（`git switch --detach 5bba692` 后重新构建），界面原型已在 M3 删除。
