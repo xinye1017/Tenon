@@ -1087,6 +1087,12 @@ impl App<'_> {
         self.click("toggle-organizer");
     }
 
+    fn type_into(&mut self, selector: &'static str, text: &str) {
+        self.click(selector);
+        self.cx.simulate_input(text);
+        self.settle();
+    }
+
     fn organize_files(&self) -> Vec<PathBuf> {
         fn visit(path: &Path, found: &mut Vec<PathBuf>) {
             for entry in fs::read_dir(path).into_iter().flatten() {
@@ -1139,4 +1145,15 @@ fn organizing_stays_within_the_chosen_scope_and_off_the_disk(cx: &mut TestAppCon
     }));
     app.click("toggle-organizer");
     assert!(app.has("organizer/withdraw/收件箱\\T1.md"));
+
+    // 集合只保存条件与成员关系。
+    app.click("organizer/collections");
+    app.type_into("organizer/collection-name", "滑动窗口");
+    app.type_into("organizer/collection-heading", "窗口");
+    app.click("organizer/create-collection");
+    assert!(app.has("organizer/remove/收件箱\\U3.md"));
+    assert!(!app.has("organizer/remove/收件箱\\T1.md"));
+    app.click("organizer/remove/收件箱\\U3.md");
+    assert!(!app.has("organizer/remove/收件箱\\U3.md"));
+    assert_eq!(snapshot(&vault), before);
 }

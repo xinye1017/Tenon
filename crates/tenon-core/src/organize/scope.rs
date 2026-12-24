@@ -80,6 +80,15 @@ impl Scope {
         self.revision += 1;
     }
 
+    /// 排除或重新包含来源中的一个文件夹。
+    pub fn set_excluded(&mut self, path: &Path, excluded: bool) {
+        self.excluded.retain(|closed| closed != path);
+        if excluded {
+            self.excluded.push(path.to_owned());
+        }
+        self.revision += 1;
+    }
+
     /// 是否可以读取这篇笔记。目标文件夹不作为来源，避免反复整理。
     pub fn allows(&self, note: &Path) -> bool {
         is_plain(note)

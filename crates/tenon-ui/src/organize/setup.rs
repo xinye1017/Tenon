@@ -21,6 +21,13 @@ pub(super) struct Choice {
     is_directory: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Source,
+    Excluded,
+    Target,
+}
+
 /// 只列出名称，不读取内容。
 fn list_choices(workspace: &Workspace) -> Vec<Choice> {
     fn visit(workspace: &Workspace, directory: &Path, depth: usize, found: &mut Vec<Choice>) {
@@ -66,15 +73,29 @@ impl Organizer {
 
     pub(super) fn render_setup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let recursive = self.scope.sources.iter().any(|source| source.recursive);
-        let list = |targets: bool, cx: &mut Context<Self>| {
+        let list = |role: Role, cx: &mut Context<Self>| {
             self.choices
                 .iter()
-                .filter(|choice| !targets || choice.is_directory)
-                .map(|choice| self.render_choice(choice, targets, cx).into_any_element())
+                .filter(|choice| match role {
+                    Role::Source => true,
+                    Role::Target => choice.is_directory,
+                    Role::Excluded => {
+                        choice.is_directory
+                            && self.scope.sources.iter().any(|source| {
+                                source.path != choice.path && choice.path.starts_with(&source.path)
+                            })
+                    }
+                })
+                .map(|choice| self.render_choice(choice, role, cx).into_any_element())
                 .collect::<Vec<_>>()
         };
-        let sources = list(false, cx);
-        let targets = list(true, cx);
+        let sources = list(Role::Source, cx);
+        let targets = list(Role::Target, cx);
+        let excluded = if recursive {
+            list(Role::Excluded, cx)
+        } else {
+            Vec::new()
+        };
         let muted = cx.theme().muted_foreground;
         v_flex()
             .w_full()
@@ -96,6 +117,9 @@ impl Organizer {
                         this.save_scope(cx);
                     })),
             )
+            .when(!excluded.is_empty(), |this| {
+                this.child(section("排除")).children(excluded)
+            })
             .child(section("目标"))
             .children(targets)
             .when(self.choices.len() == MAX_CHOICES, |this| {
@@ -123,22 +147,26 @@ impl Organizer {
     fn render_choice(
         &self,
         choice: &Choice,
-        as_target: bool,
+        role: Role,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let path = choice.path.clone();
         let text = path.display().to_string();
-        let kind = if as_target { "target" } else { "source" };
+        let kind = match role {
+            Role::Source => "source",
+            Role::Excluded => "excluded",
+            Role::Target => "target",
+        };
         let target = self
             .scope
             .targets
             .iter()
             .find(|target| target.path == path)
             .map(|target| target.id.clone());
-        let checked = if as_target {
-            target.is_some()
-        } else {
-            self.scope.sources.iter().any(|source| source.path == path)
+        let checked = match role {
+            Role::Source => self.scope.sources.iter().any(|source| source.path == path),
+            Role::Excluded => self.scope.excluded.contains(&path),
+            Role::Target => target.is_some(),
         };
         let selector = format!("organizer/{kind}/{text}");
         div().debug_selector(move || selector.clone()).child(
@@ -152,17 +180,18 @@ impl Organizer {
                 .checked(checked)
                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                     let recursive = this.scope.sources.iter().any(|source| source.recursive);
-                    match (as_target, *checked) {
-                        (true, true) => {
+                    match (role, *checked) {
+                        (Role::Target, true) => {
                             this.scope.add_target(&path);
                         }
-                        (true, false) => {
+                        (Role::Target, false) => {
                             if let Some(id) = &target {
                                 this.scope.remove_target(id);
                             }
                         }
-                        (false, true) => this.scope.set_source(&path, recursive),
-                        (false, false) => this.scope.remove_source(&path),
+                        (Role::Source, true) => this.scope.set_source(&path, recursive),
+                        (Role::Source, false) => this.scope.remove_source(&path),
+                        (Role::Excluded, excluded) => this.scope.set_excluded(&path, excluded),
                     }
                     this.save_scope(cx);
                 })),

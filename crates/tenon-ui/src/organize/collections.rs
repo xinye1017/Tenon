@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use gpui_kit::{
     component::{
@@ -77,8 +77,18 @@ impl Organizer {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.name).small()))
-                    .child(div().flex_1().child(Input::new(&self.heading).small()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "organizer/collection-name".into())
+                            .child(Input::new(&self.name).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "organizer/collection-heading".into())
+                            .child(Input::new(&self.heading).small()),
+                    )
                     .child(
                         action("create-collection", "新建集合")
                             .disabled(self.name.read(cx).value().trim().is_empty())
@@ -133,6 +143,15 @@ impl Organizer {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.edit_filter(
                                 |filter| {
+                                    if kind == "filter-directory" {
+                                        let path = PathBuf::from(&value);
+                                        if !filter.directories.contains(&path) {
+                                            filter.directories.push(path);
+                                        } else {
+                                            filter.directories.retain(|known| *known != path);
+                                        }
+                                        return;
+                                    }
                                     let list = match kind {
                                         "filter-tag" => &mut filter.tags,
                                         _ => &mut filter.targets,
@@ -159,6 +178,26 @@ impl Organizer {
                     target.id.clone(),
                     target.name.clone(),
                     filter.targets.contains(&target.id),
+                )
+            })
+            .collect();
+        let directories: BTreeSet<_> = self
+            .index
+            .notes
+            .keys()
+            .filter_map(|path| path.parent())
+            .filter(|path| !path.as_os_str().is_empty())
+            .chain(filter.directories.iter().map(PathBuf::as_path))
+            .collect();
+        let directories = directories
+            .into_iter()
+            .take(40)
+            .map(|path| {
+                let text = path.display().to_string();
+                (
+                    text.clone(),
+                    format!("{text}\\"),
+                    filter.directories.iter().any(|known| known == path),
                 )
             })
             .collect();
@@ -189,6 +228,7 @@ impl Organizer {
                     .child(status("unconfirmed", "待判断", Some(false)))
                     .child(status("confirmed", "已确认", Some(true))),
             )
+            .child(line().children(toggles("filter-directory", directories)))
             .child(line().children(toggles("filter-target", targets)))
             .child(line().children(toggles("filter-tag", tags)))
             .child(section(format!("{} 篇", members.len())))
