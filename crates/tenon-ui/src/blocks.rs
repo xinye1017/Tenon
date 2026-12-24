@@ -1,6 +1,7 @@
 //! 把正文与回复中的 `tenon-ui` 围栏显示为原生组件。
 
 mod compare;
+mod explorer;
 mod frame;
 mod stepper;
 
@@ -118,7 +119,7 @@ impl BlockRenderers {
 /// 用户在组件中的操作结果，不写入工作区。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Progress {
-    /// Stepper 的当前步骤。
+    /// Stepper 的当前步骤，或 Explorer 的当前样本。
     index: usize,
     /// Compare 只显示各列不同的行。
     differences: bool,
@@ -174,6 +175,7 @@ impl Block {
         Some(match self.component.as_ref()? {
             Component::Stepper(stepper) => stepper.text(progress.index),
             Component::Compare(compare) => compare.text(progress.differences),
+            Component::Explorer(explorer) => explorer.text(progress.index),
             component => component.initial_text(),
         })
     }

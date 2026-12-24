@@ -1,0 +1,203 @@
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, h_flex,
+        slider::{Slider, SliderEvent, SliderState},
+        v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use tenon_core::interactive::Explorer;
+
+use super::{
+    Progress,
+    frame::{Content, Handle},
+    stepper::{render_items, render_range},
+};
+
+const CHART_HEIGHT: Pixels = px(96.);
+const BAR_WIDTH: Pixels = px(44.);
+
+/// 滑块与柱形图的界面状态；所选样本只保存在 `Progress` 中。
+struct Controls {
+    slider: Entity<SliderState>,
+    bars: ScrollHandle,
+    /// 上次绘制时的样本，改变后让它滚动到可见处。
+    shown: usize,
+    _subscription: Subscription,
+}
+
+pub(super) fn render(
+    explorer: &Explorer,
+    progress: Progress,
+    handle: &Handle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Content {
+    let last = explorer.samples.len() - 1;
+    let current = progress.index.min(last);
+    let sample = &explorer.samples[current];
+    let controls = window.use_keyed_state(("explorer", handle.id()), cx, |_, cx| {
+        let slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(last as f32)
+                .step(1.)
+                .default_value(current as f32)
+        });
+        let handle = handle.clone();
+        let subscription = cx.subscribe(&slider, move |_, _, event: &SliderEvent, cx| {
+            // 按下即跟随拖动；松开时的值与最后一次改变相同。
+            if let SliderEvent::Change(value) = event {
+                handle.select(value.start().round() as usize, cx);
+            }
+        });
+        Controls {
+            slider,
+            bars: ScrollHandle::new(),
+            shown: current,
+            _subscription: subscription,
+        }
+    });
+    let (slider, bars) = {
+        let controls = controls.read(cx);
+        (controls.slider.clone(), controls.bars.clone())
+    };
+    if slider.read(cx).value().start().round() as usize != current {
+        slider.update(cx, |slider, cx| {
+            slider.set_value(current as f32, window, cx);
+        });
+    }
+    if controls.read(cx).shown != current {
+        controls.update(cx, |controls, _| controls.shown = current);
+        bars.scroll_to_item(current);
+    }
+
+    let chart = render_chart(explorer, current, handle, &bars, cx).into_any_element();
+    let title = explorer.title.clone();
+    let mut body = vec![
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_x_4()
+            .gap_y_1()
+            .child(pair(&explorer.parameter, sample.at.to_string(), cx))
+            .child(pair(&explorer.metric, explorer.value_text(sample), cx))
+            .into_any_element(),
+        chart,
+        div()
+            .w_full()
+            .px_2()
+            .debug_selector(move || format!("{title}/slider"))
+            .child(Slider::new(&slider).accessibility_label(explorer.parameter.clone()))
+            .into_any_element(),
+    ];
+    if let Some(range) = &sample.range {
+        body.push(render_items(&explorer.items, range, cx).into_any_element());
+        body.push(
+            div()
+                .text_sm()
+                .child(render_range(range, cx))
+                .into_any_element(),
+        );
+    }
+    body.push(
+        div()
+            .w_full()
+            .min_w_0()
+            .child(sample.note.clone())
+            .into_any_element(),
+    );
+    Content {
+        status: Some(format!("给定样本 {} / {}", current + 1, last + 1).into()),
+        body,
+        controls: Vec::new(),
+    }
+}
+
+fn pair(name: &str, value: String, cx: &App) -> impl IntoElement + use<> {
+    h_flex()
+        .min_w_0()
+        .gap_2()
+        .child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(name.to_owned()),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value),
+        )
+}
+
+fn render_chart(
+    explorer: &Explorer,
+    current: usize,
+    handle: &Handle,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let largest = explorer
+        .samples
+        .iter()
+        .fold(0_f64, |largest, sample| largest.max(sample.value));
+    h_flex()
+        .id("bars")
+        .w_full()
+        .items_end()
+        .gap_1()
+        .pb_2()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .track_scroll(scroll)
+        .children(explorer.samples.iter().enumerate().map(|(index, sample)| {
+            let active = index == current;
+            // 先按 f64 求比例；全为零时只留基线。
+            let ratio = if largest > 0. {
+                (sample.value / largest) as f32
+            } else {
+                0.
+            };
+            let (handle, title) = (handle.clone(), explorer.title.clone());
+            v_flex()
+                .id(("bar", index))
+                .debug_selector(move || format!("{title}/bar-{index}"))
+                .flex_1()
+                .min_w(BAR_WIDTH)
+                .gap_1()
+                .on_click(move |_, window, cx| {
+                    handle.update(|progress| progress.index = index, window, cx);
+                })
+                .child(
+                    v_flex()
+                        .w_full()
+                        .h(CHART_HEIGHT)
+                        .justify_end()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .w_full()
+                                .h(CHART_HEIGHT * ratio)
+                                .bg(theme.primary.opacity(if active { 1. } else { 0.3 })),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .text_xs()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .when(active, |this| {
+                            this.text_color(theme.foreground)
+                                .font_weight(FontWeight::BOLD)
+                                .underline()
+                        })
+                        .child(sample.at.to_string()),
+                )
+        }))
+}
