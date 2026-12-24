@@ -6,7 +6,8 @@
 | M1 工作台与文件树 | 完成 | 通过 |
 | M2 Markdown 阅读 | 完成 | 通过 |
 | M3 主题 | 完成 | 通过 |
-| M4a–M6 | 未开始 | — |
+| M4a Agent 基础 | 完成 | 通过 |
+| M4b–M6 | 未开始 | — |
 
 用户决定：
 
@@ -163,3 +164,34 @@
 
 - `spikes/agent-transport` 的 Job Object 与 stdio 传输移入 `crates/tenon-ai` 后删除。
 - 右侧栏是 `apps/desktop/src/app.rs` 的 `render_assistant`；消息用 `ReadingStyle` 渲染。
+
+## M4a（2026-12-25）
+
+### 交付
+
+- `crates/tenon-ai`：`AgentProvider` 与统一事件、逐行 JSON 连接、Job Object 进程托管、会话状态与 JSONL 记录
+- `tenon-ui::assistant`：AI 侧栏。首次发送消息才启动 Agent；流式增量每 33 ms 合并一次；停止、审批、复制、最近会话
+- Mock Provider：只用于测试；界面中仅 debug 构建且设置 `TENON_MOCK_AGENT=1` 时出现
+- 会话记录保存在应用数据目录的 `sessions/`；重新打开只能查看，不会重发
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| Mock：流式、多轮、取消、错误、拒绝审批、崩溃 | PASS | 自动测试与界面 |
+| 正常关闭、超时强制终止后整棵进程树退出 | PASS | 自动测试，cmd 包装的进程树 |
+| 终止一棵树不影响其他进程树 | PASS | 自动测试 |
+| 重启后查看会话记录 | PASS | |
+| 回复中的 HTML 不执行、图片不加载 | PASS | 由渲染选项保证，仅代码检查 |
+| 中文输入法候选框 | NOT RUN | 需要真机 |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### 踩坑
+
+- `TerminateJobObject` 是异步的，返回后进程可能仍短暂存在，释放时需要等待。
+
+### M4b 接手入口
+
+- 在 `crates/tenon-ai/src/providers/` 新增 `codex.rs`，加入 `providers::all()`，协议见 ADR 0003。
+- 完成后删除 `spikes/agent-transport`；真实验收改为带 `#[ignore]` 的集成测试。
+- 选区来自 `Reader::selected_source_range`。

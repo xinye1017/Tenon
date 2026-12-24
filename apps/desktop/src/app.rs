@@ -21,6 +21,7 @@ use tenon_core::{
     workspace::{EntryKind, Workspace, is_markdown},
 };
 use tenon_ui::{
+    assistant::{Assistant, AssistantEvent},
     file_tree::{FileTreeEvent, FileTreeView},
     reader::{self, BlockRenderers, Reader, ReaderEvent},
 };
@@ -47,6 +48,7 @@ pub struct Tenon {
     data_directory: PathBuf,
     settings: Settings,
     themes: Entity<Themes>,
+    assistant: Entity<Assistant>,
     session: Option<Session>,
     notice: Option<SharedString>,
     choices: Option<Choices>,
@@ -167,12 +169,29 @@ impl Tenon {
             ThemesEvent::Failed(message) => this.show_notice(message.to_string(), cx),
         })
         .detach();
+        let assistant = cx.new(|cx| {
+            Assistant::new(
+                tenon_ai::providers::all(),
+                &settings.provider,
+                data_directory.clone(),
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(&assistant, |this, _, event, cx| match event {
+            AssistantEvent::ProviderSelected(id) => {
+                this.settings.provider = (*id).to_owned();
+                this.save_settings(cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut this = Self {
             data_directory,
             settings,
             themes,
+            assistant,
             session: None,
             notice,
             choices: None,
@@ -190,6 +209,8 @@ impl Tenon {
             Err(error) => return self.show_notice(error.to_string(), cx),
         };
         self.notice = None;
+        self.assistant
+            .update(cx, |assistant, cx| assistant.set_document(None, cx));
         let tree = cx.new(|cx| FileTreeView::new(workspace.clone(), cx));
         let subscription = cx.subscribe(&tree, |this, _, event, cx| match event {
             FileTreeEvent::Open(entry) if entry.kind == EntryKind::Link => {
@@ -253,6 +274,11 @@ impl Tenon {
     fn show_document(&mut self, path: PathBuf, fragment: Option<String>, cx: &mut Context<Self>) {
         self.notice = None;
         self.choices = None;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned().into());
+        self.assistant
+            .update(cx, |assistant, cx| assistant.set_document(name, cx));
         let Some(session) = &mut self.session else {
             return;
         };
@@ -471,8 +497,17 @@ impl Tenon {
         cx.notify();
     }
 
-    fn toggle_assistant(&mut self, _: &ToggleAssistant, _: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_assistant(
+        &mut self,
+        _: &ToggleAssistant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings.assistant_visible = !self.settings.assistant_visible;
+        if self.settings.assistant_visible {
+            self.assistant
+                .update(cx, |assistant, cx| assistant.focus_input(window, cx));
+        }
         self.save_settings(cx);
         cx.notify();
     }
@@ -723,13 +758,6 @@ impl Tenon {
             reader.update(cx, update);
         }
     }
-
-    fn render_assistant(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .bg(cx.theme().title_bar)
-            .child(message("尚未连接 AI 提供方", cx))
-    }
 }
 
 fn load_document(workspace: Workspace, path: PathBuf, cx: &mut Context<Tenon>) -> Task<()> {
@@ -804,7 +832,7 @@ impl Render for Tenon {
                             .size_range(ASSISTANT_RANGE)
                             .fixed()
                             .visible(self.settings.assistant_visible)
-                            .child(self.render_assistant(cx)),
+                            .child(self.assistant.clone()),
                     )
                     .into_any_element()
             }

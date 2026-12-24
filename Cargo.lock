@@ -6559,6 +6559,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "gpui-kit",
+ "tenon-ai",
  "tenon-core",
  "tenon-ui",
 ]
@@ -6568,6 +6569,7 @@ name = "tenon-ui"
 version = "0.1.0-alpha"
 dependencies = [
  "gpui-kit",
+ "tenon-ai",
  "tenon-core",
 ]
 

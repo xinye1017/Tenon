@@ -71,6 +71,15 @@ impl Default for Conversation {
 }
 
 impl Conversation {
+    /// 只读的历史会话。
+    pub fn closed(items: Vec<Item>) -> Self {
+        Self {
+            items,
+            status: Status::Disconnected,
+            ..Default::default()
+        }
+    }
+
     pub fn is_streaming(&self) -> bool {
         self.streaming
     }
@@ -180,9 +189,9 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    pub fn create(directory: &Path, provider: &str, seconds: u64) -> Self {
+    pub fn create(directory: &Path, provider: &str, millis: u128) -> Self {
         Self {
-            path: directory.join(format!("{seconds}-{provider}.jsonl")),
+            path: directory.join(format!("{millis}-{provider}.jsonl")),
             written: 0,
         }
     }

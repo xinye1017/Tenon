@@ -8,4 +8,5 @@ publish.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
+tenon-ai.workspace = true
 tenon-core.workspace = true

@@ -21,6 +21,8 @@ pub struct Settings {
     pub tree_width: f32,
     pub assistant_visible: bool,
     pub assistant_width: f32,
+    /// 所选 AI 提供方；空值表示第一个。
+    pub provider: String,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             tree_width: 260.,
             assistant_visible: true,
             assistant_width: 340.,
+            provider: String::new(),
         }
     }
 }

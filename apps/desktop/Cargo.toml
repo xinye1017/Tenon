@@ -14,5 +14,6 @@ path = "src/main.rs"
 anyhow.workspace = true
 async-channel.workspace = true
 gpui-kit.workspace = true
+tenon-ai.workspace = true
 tenon-core.workspace = true
 tenon-ui.workspace = true
