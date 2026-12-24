@@ -34,7 +34,7 @@ use tenon_core::{
 use tenon_ui::{
     assistant::{Assistant, AssistantEvent, Attachment},
     file_tree::{FileTreeEvent, FileTreeView},
-    reader::{self, BlockRenderers, Reader, ReaderEvent},
+    reader::{self, BlockRenderers, Place, Reader, ReaderEvent},
 };
 
 actions!(
@@ -104,6 +104,8 @@ struct Document {
     content: Content,
     /// 读取完成后要滚动到的标题。
     fragment: Option<String>,
+    /// 读取完成后要恢复的阅读位置。
+    place: Option<Place>,
     _link: Task<()>,
     _load: Task<()>,
 }
@@ -119,37 +121,61 @@ enum Content {
 
 #[derive(Default)]
 struct History {
-    paths: Vec<PathBuf>,
+    entries: Vec<Visit>,
     index: usize,
+}
+
+struct Visit {
+    path: PathBuf,
+    /// 离开时的阅读位置。
+    place: Option<Place>,
 }
 
 impl History {
     fn visit(&mut self, path: PathBuf) {
-        if self.paths.get(self.index) == Some(&path) {
-            return;
+        if self.current().is_none_or(|visit| visit.path != path) {
+            self.push(path);
         }
-        self.paths.truncate(self.index + 1);
-        self.paths.push(path);
-        self.index = self.paths.len() - 1;
     }
 
-    fn step(&mut self, offset: isize) -> Option<PathBuf> {
+    fn push(&mut self, path: PathBuf) {
+        self.entries.truncate(self.index + 1);
+        self.entries.push(Visit { path, place: None });
+        self.index = self.entries.len() - 1;
+    }
+
+    fn current(&self) -> Option<&Visit> {
+        self.entries.get(self.index)
+    }
+
+    fn leave(&mut self, place: Option<Place>) {
+        if let Some(visit) = self.entries.get_mut(self.index)
+            && place.is_some()
+        {
+            visit.place = place;
+        }
+    }
+
+    fn step(&mut self, offset: isize) -> Option<&Visit> {
         let index = self.index.checked_add_signed(offset)?;
-        let path = self.paths.get(index)?.clone();
+        self.entries.get(index)?;
         self.index = index;
-        Some(path)
+        self.current()
     }
 
     fn can_step(&self, offset: isize) -> bool {
         self.index
             .checked_add_signed(offset)
-            .is_some_and(|index| index < self.paths.len())
+            .is_some_and(|index| index < self.entries.len())
     }
 
-    fn rename(&mut self, from: &Path, to: &Path) {
-        for path in &mut self.paths {
-            if let Some(renamed) = rename_path(path, from, to) {
-                *path = renamed;
+    fn rename(&mut self, from: &Path, to: &Path, root: &Path) {
+        for visit in &mut self.entries {
+            if let Some(renamed) = rename_path(&visit.path, from, to) {
+                if let Some(place) = &mut visit.place {
+                    place.rename(renamed.strip_prefix(root).unwrap_or(&renamed));
+                }
+                visit.path = renamed;
             }
         }
     }
@@ -262,7 +288,7 @@ impl Tenon {
                 FileTreeEvent::Failed(message) => this.show_notice(message.to_string(), cx),
             });
         let mut tasks = Vec::new();
-        let watcher = match WorkspaceWatcher::start(workspace.root()) {
+        let watcher = match crate::watch(workspace.root()) {
             Ok((watcher, changes)) => {
                 tasks.push(cx.spawn(async move |this, cx| {
                     while let Ok(changes) = changes.recv().await {
@@ -274,7 +300,7 @@ impl Tenon {
                         }
                     }
                 }));
-                Some(watcher)
+                watcher
             }
             Err(error) => {
                 self.notice = Some(format!("{error}；外部修改不会自动刷新").into());
@@ -297,23 +323,55 @@ impl Tenon {
     }
 
     fn navigate(&mut self, path: PathBuf, fragment: Option<String>, cx: &mut Context<Self>) {
+        self.leave_place(cx);
         if let Some(session) = &mut self.session {
             session.history.visit(path.clone());
-            self.show_document(path, fragment, cx);
+            self.show_document(path, fragment, None, cx);
+        }
+    }
+
+    fn leave_place(&mut self, cx: &App) {
+        let place = self.reader().and_then(|reader| reader.read(cx).place(cx));
+        if let Some(session) = &mut self.session {
+            session.history.leave(place);
+        }
+    }
+
+    fn record_jump(&mut self, from: Place) {
+        if let Some(session) = &mut self.session
+            && let Some(document) = &session.document
+        {
+            session.history.leave(Some(from));
+            session.history.push(document.path.clone());
         }
     }
 
     fn step_history(&mut self, offset: isize, cx: &mut Context<Self>) {
-        if let Some(path) = self
+        self.leave_place(cx);
+        let Some((path, place)) = self
             .session
             .as_mut()
             .and_then(|session| session.history.step(offset))
-        {
-            self.show_document(path, None, cx);
+            .map(|visit| (visit.path.clone(), visit.place.clone()))
+        else {
+            return;
+        };
+        match (self.reader(), place) {
+            (Some(reader), Some(place)) if self.is_showing(&path) => {
+                reader.update(cx, |reader, cx| reader.restore(place, cx));
+                cx.notify();
+            }
+            (_, place) => self.show_document(path, None, place, cx),
         }
     }
 
-    fn show_document(&mut self, path: PathBuf, fragment: Option<String>, cx: &mut Context<Self>) {
+    fn show_document(
+        &mut self,
+        path: PathBuf,
+        fragment: Option<String>,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) {
         self.notice = None;
         self.choices = None;
         let name = path
@@ -339,6 +397,7 @@ impl Tenon {
             path,
             content,
             fragment,
+            place,
             _link: Task::ready(()),
             _load: load,
         });
@@ -376,6 +435,10 @@ impl Tenon {
                         cx.subscribe(&reader, |this, _, event, cx| match event {
                             ReaderEvent::OpenLink(url) => this.open_link(url.clone(), cx),
                             ReaderEvent::AskAi { selection } => this.ask_ai(selection.clone(), cx),
+                            ReaderEvent::Jumped(from) => {
+                                this.record_jump((**from).clone());
+                                cx.notify();
+                            }
                         })
                         .detach();
                         reader
@@ -385,6 +448,9 @@ impl Tenon {
                     && !reader.update(cx, |reader, cx| reader.go_to_heading(&fragment, cx))
                 {
                     self.notice = Some(format!("找不到标题“{fragment}”").into());
+                }
+                if let Some(place) = document.place.take() {
+                    reader.update(cx, |reader, cx| reader.restore(place, cx));
                 }
                 Content::Markdown(reader)
             }
@@ -422,7 +488,7 @@ impl Tenon {
             }
             LinkTarget::Heading(fragment) => {
                 let found = self.reader().is_some_and(|reader| {
-                    reader.update(cx, |reader, cx| reader.go_to_heading(&fragment, cx))
+                    reader.update(cx, |reader, cx| reader.jump_to_heading(&fragment, cx))
                 });
                 if !found {
                     self.show_notice(format!("找不到标题“{fragment}”"), cx);
@@ -462,7 +528,7 @@ impl Tenon {
             .tree
             .update(cx, |tree, cx| tree.apply_changes(changes, cx));
         for (from, to) in &changes.renames {
-            session.history.rename(from, to);
+            session.history.rename(from, to, session.workspace.root());
         }
         let Some(document) = &mut session.document else {
             return;

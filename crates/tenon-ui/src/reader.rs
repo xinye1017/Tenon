@@ -1,3 +1,5 @@
+mod place;
+
 use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
 use crate::theme::ReadingStyle;
@@ -18,6 +20,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+pub use place::Place;
+use place::{LayoutKey, Restore};
 use tenon_core::{
     markdown::{CALLOUTS, Document},
     search::find_matches,
@@ -64,6 +68,8 @@ pub enum ReaderEvent {
     AskAi {
         selection: Option<String>,
     },
+    /// 用户在文档内跳转，附带跳转前的位置。
+    Jumped(Box<Place>),
 }
 
 /// 交给扩展渲染器的围栏代码块。
@@ -102,6 +108,12 @@ pub struct Reader {
     outline_visible: bool,
     available_width: Pixels,
     pending_heading: Option<String>,
+    pending_place: Option<Place>,
+    /// 最近一次跳转的目标，为 `Document::display` 中的偏移；可见时优先保持它的位置。
+    target: Option<usize>,
+    layout: Option<LayoutKey>,
+    restoring: Option<Restore>,
+    locating: Task<()>,
     /// 正文已交给 `text`。
     filled: bool,
     opening_requested: bool,
@@ -112,6 +124,8 @@ struct FindBar {
     input: Entity<InputState>,
     matches: Vec<Range<usize>>,
     current: usize,
+    /// 打开查找时的位置，首次跳到匹配后交给历史记录。
+    origin: Option<Place>,
     _subscription: Subscription,
 }
 
@@ -120,9 +134,9 @@ impl EventEmitter<ReaderEvent> for Reader {}
 impl Reader {
     pub fn new(document: Document, renderers: &BlockRenderers, cx: &mut Context<Self>) -> Self {
         // 扩展在首次渲染时才生效并触发重新解析；届时再填入正文，避免解析两次。
-        let text = cx.new(|cx| TextViewState::markdown("", cx));
+        let text = cx.new(|cx| TextViewState::markdown("", cx).hit_testable(true));
         let observation = cx.observe(&text, |this, _, cx| {
-            if this.pending_heading.is_some() {
+            if this.pending_heading.is_some() || this.pending_place.is_some() {
                 cx.notify();
             }
         });
@@ -135,6 +149,11 @@ impl Reader {
             outline_visible: false,
             available_width: Pixels::MAX,
             pending_heading: None,
+            pending_place: None,
+            target: None,
+            layout: None,
+            restoring: None,
+            locating: Task::ready(()),
             filled: false,
             opening_requested: false,
             _observation: observation,
@@ -150,7 +169,9 @@ impl Reader {
         let document = self.document.clone();
         let shown = self.text.read(cx).rendered_text().source().len();
         match document.opening(OPENING_BYTES) {
-            Some(opening) if shown == 0 && self.pending_heading.is_none() => {
+            Some(opening)
+                if shown == 0 && self.pending_heading.is_none() && self.pending_place.is_none() =>
+            {
                 if !self.opening_requested {
                     self.opening_requested = true;
                     self.text.update(cx, |text, cx| text.set_text(opening, cx));
@@ -184,10 +205,17 @@ impl Reader {
         self.text.read(cx).rendered_text().source() == self.document.display
     }
 
-    /// 替换内容并保留滚动位置，用于外部修改后的刷新。
+    /// 替换内容并保留阅读位置，用于外部修改或重命名后的刷新。
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
         self.images = Arc::new(document.images.clone());
         if self.filled && document.display != self.document.display {
+            let mut place = self.pending_place.take().or_else(|| self.place(cx));
+            if let Some(place) = &mut place {
+                place.rename(&document.id.path);
+            }
+            self.target = None;
+            self.restoring = None;
+            self.pending_place = place;
             self.text
                 .update(cx, |text, cx| text.set_text(&document.display, cx));
         }
@@ -196,10 +224,22 @@ impl Reader {
         cx.notify();
     }
 
+    /// 用户主动跳到标题；跳转前的位置进入历史记录。
+    pub fn jump_to_heading(&mut self, fragment: &str, cx: &mut Context<Self>) -> bool {
+        let place = self.place(cx);
+        let found = self.go_to_heading(fragment, cx);
+        if let Some(place) = place.filter(|_| found) {
+            cx.emit(ReaderEvent::Jumped(place.into()));
+        }
+        found
+    }
+
     /// 滚动到标题；文档仍在后台解析时，解析完成后再滚动。
     pub fn go_to_heading(&mut self, fragment: &str, cx: &mut Context<Self>) -> bool {
+        self.cancel_scroll();
         if fragment.is_empty() {
-            self.reveal(0..0, cx);
+            self.target = Some(0);
+            self.scroll_into_view(0..0, cx);
             return true;
         }
         if self.document.heading(fragment).is_none() {
@@ -224,6 +264,7 @@ impl Reader {
             return;
         }
         self.pending_heading = None;
+        self.target = Some(range.start);
         if let Some(range) = rendered.range_for_source(range) {
             // 滚动只保证目标可见；从末尾往回滚才能让标题停在顶部。
             let list = self.text.read(cx).list_state();
@@ -231,11 +272,11 @@ impl Reader {
                 item_ix: list.item_count(),
                 offset_in_item: Pixels::ZERO,
             });
-            self.reveal(range.start..range.start, cx);
+            self.scroll_into_view(range.start..range.start, cx);
         }
     }
 
-    fn reveal(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+    fn scroll_into_view(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.text.update(cx, |text, cx| {
             // 范围来自当前文本；解析结果恰好更新时放弃这次滚动即可。
             let _ = text.reveal_range(range, cx);
@@ -304,6 +345,7 @@ impl Reader {
     }
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = self.place(cx);
         let find = self.find.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("在文档中查找"));
             let subscription =
@@ -316,6 +358,7 @@ impl Reader {
                 input,
                 matches: Vec::new(),
                 current: 0,
+                origin,
                 _subscription: subscription,
             }
         });
@@ -351,7 +394,7 @@ impl Reader {
     }
 
     fn show_match(&mut self, cx: &mut Context<Self>) {
-        let Some(find) = &self.find else { return };
+        let Some(find) = &mut self.find else { return };
         let color = cx.theme().warning;
         let highlights: Vec<_> = find
             .matches
@@ -363,14 +406,20 @@ impl Reader {
             })
             .collect();
         let current = find.matches.get(find.current).cloned();
+        let origin = current.as_ref().and_then(|_| find.origin.take());
         self.text.update(cx, |text, cx| {
             // 解析结果刚好更新时范围可能失效，下一次输入会重新查找。
             if text.set_range_highlights(highlights, cx).is_err() {
                 text.clear_range_highlights(cx);
             }
         });
+        if let Some(origin) = origin {
+            cx.emit(ReaderEvent::Jumped(origin.into()));
+        }
         if let Some(range) = current {
-            self.reveal(range, cx);
+            self.cancel_scroll();
+            self.target = place::source_offset(&self.text.read(cx).rendered_text(), range.start);
+            self.scroll_into_view(range, cx);
         }
         cx.notify();
     }
@@ -482,7 +531,7 @@ impl Reader {
                                     .child(SharedString::from(heading.title.clone()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let slug = this.document.headings[index].slug.clone();
-                                        this.go_to_heading(&slug, cx);
+                                        this.jump_to_heading(&slug, cx);
                                         if this.outline_floats() {
                                             this.outline_visible = false;
                                         }
@@ -530,6 +579,7 @@ impl Render for Reader {
         if !self.filled {
             cx.on_next_frame(window, Self::fill);
         }
+        self.keep_place(window, cx);
         if self.pending_heading.is_some() {
             // 列表至少布局一次后才能滚动。
             cx.on_next_frame(window, |this, _, cx| this.reveal_pending_heading(cx));
@@ -553,6 +603,7 @@ impl Render for Reader {
                             // 图片随阅读器一起释放。
                             .image_cache(retain_all("reader-images"))
                             .id("reader")
+                            .relative()
                             .flex()
                             .flex_1()
                             .min_w_0()
@@ -565,6 +616,7 @@ impl Render for Reader {
                                     this.px_6()
                                 }
                             })
+                            .child(self.scroll_monitor(cx))
                             .child(
                                 div()
                                     .size_full()

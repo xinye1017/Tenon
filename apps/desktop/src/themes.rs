@@ -60,8 +60,8 @@ impl Themes {
 
     fn watch(&mut self, cx: &mut Context<Self>) -> tenon_core::Result<()> {
         self.store.ensure_directory()?;
-        let (watcher, changes) = WorkspaceWatcher::start(self.store.directory())?;
-        self._watcher = Some(watcher);
+        let (watcher, changes) = crate::watch(self.store.directory())?;
+        self._watcher = watcher;
         self._task = cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {
                 if this.update(cx, |this, cx| this.reload(cx)).is_err() {
