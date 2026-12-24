@@ -54,6 +54,7 @@ pub fn start(window: &mut Window, cx: &mut Context<Tenon>) {
                 })?;
                 scroll(&this, cx).await
             }
+            "operate" => operate(&this, cx).await,
             "stream" => stream(&this, cx).await,
             "cycle" => cycle(&this, cx).await,
             _ => {
@@ -134,14 +135,60 @@ async fn open(this: &WeakEntity<Tenon>, cx: &mut AsyncWindowContext) -> anyhow::
 
 async fn scroll(this: &WeakEntity<Tenon>, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     show(this, documents()?.remove(0), cx).await?;
+    measure_frames(this, cx, |_, this, _, cx| {
+        this.with_reader(cx, |reader, cx| reader.scroll_by(SCROLL_STEP, cx));
+    })
+    .await
+}
+
+/// 每帧切换一次参数图解的样本，与按住方向键相同。文档须以参数图解开头。
+async fn operate(this: &WeakEntity<Tenon>, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    show(this, documents()?.remove(0), cx).await?;
+    this.update_in(cx, |this, window, cx| {
+        // 方向键作用于最近点击的组件。
+        let position = point(px(this.settings.tree_width + 200.), px(170.));
+        window.defer(cx, move |window, cx| {
+            let down = MouseDownEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            let up = MouseUpEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+    })?;
+    next_frame(cx).await?;
+    next_frame(cx).await?;
+    let focused = cx.update(|window, _| format!("{:?}", window.context_stack()))?;
+    anyhow::ensure!(focused.contains("InteractiveBlock"), "没有点中组件");
+    println!("{{\"before_private_mib\":{:.1}}}", private_mib());
+    measure_frames(this, cx, |index, _, window, cx| {
+        let key = if index % 4 < 2 { "right" } else { "left" };
+        window.defer(cx, move |window, cx| {
+            window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+        });
+    })
+    .await?;
+    println!("{{\"after_private_mib\":{:.1}}}", private_mib());
+    Ok(())
+}
+
+async fn measure_frames(
+    this: &WeakEntity<Tenon>,
+    cx: &mut AsyncWindowContext,
+    step: impl Fn(usize, &mut Tenon, &mut Window, &mut Context<Tenon>),
+) -> anyhow::Result<()> {
     let mut intervals = Vec::new();
     let mut costs = Vec::new();
     next_frame(cx).await?;
     let mut last = Instant::now();
-    for _ in 0..SCROLL_FRAMES {
-        this.update_in(cx, |this, _, cx| {
-            this.with_reader(cx, |reader, cx| reader.scroll_by(SCROLL_STEP, cx));
-        })?;
+    for index in 0..SCROLL_FRAMES {
+        this.update_in(cx, |this, window, cx| step(index, this, window, cx))?;
         // 布局与绘制在回调之后、下一次回调之前完成。
         next_frame(cx).await?;
         let now = Instant::now();

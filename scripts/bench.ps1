@@ -28,6 +28,13 @@ $long = Join-Path $small "long.md"
 $demo = [IO.File]::ReadAllText((Resolve-Path "skills/tenon-markdown/examples/stepper.md"))
 $demos = Join-Path $small "demos.md"
 [IO.File]::WriteAllText($demos, (($plain + "`n" + $demo + "`n") * 30))
+$components = foreach ($kind in "explorer", "compare", "stepper", "quiz") {
+    [IO.File]::ReadAllText((Resolve-Path "skills/tenon-markdown/examples/$kind.md"))
+}
+$mixed = Join-Path $small "components.md"
+# 每篇最多显示 32 个组件。以围栏开头，便于测量时点中。
+$group = $components -join "`n$plain`n"
+[IO.File]::WriteAllText($mixed, ($group.Substring($group.IndexOf('```tenon-ui')) + (("`n" + $group) * 7)))
 foreach ($folder in 1..100) {
     $directory = Join-Path $large "folder-$folder"
     $null = New-Item $directory -ItemType Directory
@@ -95,6 +102,8 @@ Measure-Scenario "打开 90 KiB 文档" "open" $ordinary
 Measure-Scenario "滚动典型文档" "scroll" @($ordinary[0])
 Measure-Scenario ("滚动长文档 {0:n0} KiB" -f ((Get-Item $long).Length / 1KB)) "scroll" @($long)
 Measure-Scenario "滚动含 30 个演示的文档" "scroll" @($demos)
+Measure-Scenario ("滚动含 32 个混合组件的文档 {0:n0} KiB" -f ((Get-Item $mixed).Length / 1KB)) "scroll" @($mixed)
+Measure-Scenario "连续切换参数图解的样本，600 帧" "operate" @($mixed)
 Measure-Scenario "回复流式输出时滚动典型文档" "scroll-stream" @($ordinary[0])
 Measure-Scenario "回复流式输出时滚动含演示的文档" "scroll-stream" @($demos)
 Measure-Scenario "流式回复" "stream"
