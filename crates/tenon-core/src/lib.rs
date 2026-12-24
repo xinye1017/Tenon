@@ -8,6 +8,7 @@ pub mod file_tree;
 pub mod interactive;
 pub mod links;
 pub mod markdown;
+pub mod organize;
 pub mod resources;
 pub mod search;
 pub mod settings;

@@ -3,6 +3,7 @@
 pub mod assistant;
 pub mod blocks;
 pub mod file_tree;
+pub mod organize;
 pub mod playground;
 pub mod quote;
 pub mod reader;

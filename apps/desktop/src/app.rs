@@ -2,6 +2,7 @@
 mod bench;
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -36,6 +37,7 @@ use tenon_ui::{
     assistant::{Assistant, AssistantEvent},
     blocks::{self, BlockRenderers},
     file_tree::{FileTreeEvent, FileTreeView},
+    organize::{Organizer, OrganizerEvent},
     playground::{Playground, PlaygroundEvent},
     quote::Quote,
     reader::{self, Place, Reader, ReaderEvent},
@@ -76,6 +78,7 @@ pub struct Tenon {
     assistant: Entity<Assistant>,
     playground: Option<Entity<Playground>>,
     playground_visible: bool,
+    organizing: bool,
     session: Option<Session>,
     notice: Option<SharedString>,
     choices: Option<Choices>,
@@ -98,6 +101,8 @@ struct Choices {
 struct Session {
     workspace: Workspace,
     tree: Entity<FileTreeView>,
+    /// 用户首次打开整理页时才创建。
+    organizer: Option<Entity<Organizer>>,
     document: Option<Document>,
     history: History,
     _watcher: Option<WorkspaceWatcher>,
@@ -114,6 +119,8 @@ struct Document {
     place: Option<Place>,
     /// 读取完成后要回跳到的引用。
     reference: Option<TextAnchor>,
+    /// 读取完成后要显示的原文位置。
+    source_offset: Option<usize>,
     _link: Task<()>,
     _load: Task<()>,
 }
@@ -275,6 +282,7 @@ impl Tenon {
             assistant,
             playground: None,
             playground_visible: false,
+            organizing: false,
             session: None,
             notice,
             choices: None,
@@ -340,6 +348,7 @@ impl Tenon {
         self.session = Some(Session {
             workspace,
             tree,
+            organizer: None,
             document: None,
             history: History::default(),
             _watcher: watcher,
@@ -403,6 +412,7 @@ impl Tenon {
         self.notice = None;
         self.choices = None;
         self.playground_visible = false;
+        self.organizing = false;
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned().into());
@@ -428,6 +438,7 @@ impl Tenon {
             fragment,
             place,
             reference: None,
+            source_offset: None,
             _link: Task::ready(()),
             _load: load,
         });
@@ -484,6 +495,14 @@ impl Tenon {
                 }
                 if let Some(place) = document.place.take() {
                     reader.update(cx, |reader, cx| reader.restore(place, cx));
+                }
+                if let Some(offset) = document.source_offset.take() {
+                    reader.update(cx, |reader, cx| {
+                        let anchor = TextAnchor::line(reader.document(), offset);
+                        if let Some(anchor) = anchor {
+                            reader.reveal_reference(anchor, false, cx);
+                        }
+                    });
                 }
                 if let Some(anchor) = document.reference.take() {
                     reader.update(cx, |reader, cx| reader.reveal_reference(anchor, false, cx));
@@ -603,10 +622,44 @@ impl Tenon {
             playground.focus_input(window, cx);
         });
         self.playground_visible = true;
+        self.organizing = false;
         self.return_focus = None;
         self.layout.focused_reading = false;
         self.close_cover(window, cx);
         cx.notify();
+    }
+
+    fn toggle_organizer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let data_directory = self.data_directory.clone();
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        self.organizing = !self.organizing;
+        self.playground_visible = false;
+        if self.organizing && session.organizer.is_none() {
+            let workspace = session.workspace.clone();
+            let organizer = cx.new(|cx| Organizer::new(workspace, &data_directory, window, cx));
+            cx.subscribe(&organizer, |this, _, event, cx| match event {
+                OrganizerEvent::Open(path, range) => this.open_note(path, range.clone(), cx),
+                OrganizerEvent::Failed(message) => this.show_notice(message.to_string(), cx),
+            })
+            .detach();
+            session.organizer = Some(organizer);
+        }
+        window.focus(&self.reading_focus(cx), cx);
+        cx.notify();
+    }
+
+    /// 打开整理页中的笔记，并跳到标题或标签。
+    fn open_note(&mut self, path: &Path, range: Option<Range<usize>>, cx: &mut Context<Self>) {
+        self.navigate(path.to_owned(), None, cx);
+        if let Some(document) = self
+            .session
+            .as_mut()
+            .and_then(|session| session.document.as_mut())
+        {
+            document.source_offset = range.map(|range| range.start);
+        }
     }
 
     /// 试验区有未保留的改动时，先让用户决定。
@@ -647,6 +700,13 @@ impl Tenon {
     }
 
     fn apply_changes(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        if let Some(organizer) = self
+            .session
+            .as_ref()
+            .and_then(|session| session.organizer.clone())
+        {
+            organizer.update(cx, |organizer, cx| organizer.apply_changes(changes, cx));
+        }
         self.refresh_attached(changes, cx);
         let Some(session) = &mut self.session else {
             return;
@@ -925,6 +985,7 @@ impl Tenon {
             return self.show_notice("引用的文件不在当前工作区中".into(), cx);
         }
         self.playground_visible = false;
+        self.organizing = false;
         match self.reader() {
             Some(reader) if self.is_showing(&path) => {
                 reader.update(cx, |reader, cx| reader.reveal_reference(anchor, true, cx));
@@ -1090,6 +1151,19 @@ impl Tenon {
                             }
                         })),
                 )
+                .when(self.session.is_some(), |this| {
+                    this.child(
+                        Button::new("toggle-organizer")
+                            .ghost()
+                            .debug_selector(|| "toggle-organizer".into())
+                            .label("整理")
+                            .tooltip("为笔记确认归类，不移动文件")
+                            .selected(self.organizing)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_organizer(window, cx);
+                            })),
+                    )
+                })
                 .child(themes::menu_button(&self.themes))
                 .child(
                     Button::new("open-folder")
@@ -1442,6 +1516,10 @@ impl Render for Tenon {
                             })
                             .child(match self.shown_playground() {
                                 Some(playground) => playground.clone().into_any_element(),
+                                None if self.organizing => div()
+                                    .size_full()
+                                    .children(session.organizer.clone())
+                                    .into_any_element(),
                                 None => self.render_document(session, cx),
                             }),
                     )

@@ -1070,3 +1070,73 @@ fn component_state_survives_everything_but_its_own_reset(cx: &mut TestAppContext
     let fresh = app.copied("ctrl-a ctrl-c");
     assert!(fresh.contains("K = 1\n") && !fresh.contains("已选："));
 }
+
+impl App<'_> {
+    /// 把整理样本放进工作区，并打开整理页。
+    fn open_organizer(&mut self) {
+        let vault = self.data.path().join("vault");
+        let samples =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/organize/workspace");
+        for name in ["收件箱", "算法", "计算机网络", "私人"] {
+            fs::create_dir(vault.join(name)).unwrap();
+            for entry in fs::read_dir(samples.join(name)).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(entry.path(), vault.join(name).join(entry.file_name())).unwrap();
+            }
+        }
+        self.click("toggle-organizer");
+    }
+
+    fn organize_files(&self) -> Vec<PathBuf> {
+        fn visit(path: &Path, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(path).into_iter().flatten() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(&self.data.path().join("organize"), &mut found);
+        found
+    }
+}
+
+#[gpui_kit::test]
+fn organizing_stays_within_the_chosen_scope_and_off_the_disk(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    let vault = app.data.path().join("vault");
+    let before = snapshot(&vault);
+    // 只打开整理页时，不读取内容，也不写入数据。
+    assert_eq!(app.organize_files(), Vec::<PathBuf>::new());
+
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/target/计算机网络");
+    app.click("organizer/start");
+    app.click("organizer/算法/收件箱\\T1.md");
+    app.click("organizer/keep/收件箱\\U3.md");
+    assert!(app.has("organizer/withdraw/收件箱\\T1.md"));
+    app.click("organizer/withdraw/收件箱\\U3.md");
+    assert!(app.has("organizer/keep/收件箱\\U3.md"));
+
+    let saved: String = app
+        .organize_files()
+        .iter()
+        .map(|file| fs::read_to_string(file).unwrap())
+        .collect();
+    assert!(saved.contains("T1.md") && !saved.contains("SENTINEL"));
+    assert_eq!(snapshot(&vault), before);
+
+    // 点击标题在阅读器中打开，返回整理页后决定仍在。
+    app.click("organizer/open/收件箱\\U1.md");
+    assert!(app.view.read_with(app.cx, |view, _| {
+        view.is_showing(&vault.join("收件箱/U1.md")) && !view.organizing
+    }));
+    app.click("toggle-organizer");
+    assert!(app.has("organizer/withdraw/收件箱\\T1.md"));
+}

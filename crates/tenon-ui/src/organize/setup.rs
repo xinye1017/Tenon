@@ -1,0 +1,171 @@
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _,
+        checkbox::Checkbox, h_flex, v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use tenon_core::workspace::{EntryKind, Workspace};
+
+use super::{Organizer, Page, action, section};
+
+/// 选择界面最多列出的条目与层数；更深的内容由“包含子文件夹”覆盖。
+const MAX_CHOICES: usize = 500;
+const MAX_DEPTH: usize = 4;
+
+pub(super) struct Choice {
+    path: PathBuf,
+    is_directory: bool,
+}
+
+/// 只列出名称，不读取内容。
+fn list_choices(workspace: &Workspace) -> Vec<Choice> {
+    fn visit(workspace: &Workspace, directory: &Path, depth: usize, found: &mut Vec<Choice>) {
+        let Ok(entries) = workspace.list(&workspace.root().join(directory)) else {
+            return;
+        };
+        for entry in entries {
+            if found.len() == MAX_CHOICES {
+                return;
+            }
+            let path = directory.join(entry.name);
+            let is_directory = entry.kind == EntryKind::Directory;
+            if is_directory || entry.kind == EntryKind::Markdown {
+                found.push(Choice {
+                    path: path.clone(),
+                    is_directory,
+                });
+            }
+            if is_directory && depth + 1 < MAX_DEPTH {
+                visit(workspace, &path, depth + 1, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(workspace, Path::new(""), 0, &mut found);
+    found
+}
+
+impl Organizer {
+    pub(super) fn load_choices(&mut self, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let choices = cx
+                .background_spawn(async move { list_choices(&workspace) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.choices = choices;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn render_setup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let recursive = self.scope.sources.iter().any(|source| source.recursive);
+        let list = |targets: bool, cx: &mut Context<Self>| {
+            self.choices
+                .iter()
+                .filter(|choice| !targets || choice.is_directory)
+                .map(|choice| self.render_choice(choice, targets, cx).into_any_element())
+                .collect::<Vec<_>>()
+        };
+        let sources = list(false, cx);
+        let targets = list(true, cx);
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child("选择要整理的文件夹或笔记，以及它们可能归入的文件夹。只读取所选范围内的文件名、标题与已有标签。")
+            .child(section("来源"))
+            .children(sources)
+            .child(
+                Checkbox::new("recursive")
+                    .small()
+                    .label("包含来源的子文件夹（目标文件夹除外）")
+                    .checked(recursive)
+                    .disabled(self.scope.sources.is_empty())
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        for source in &mut this.scope.sources {
+                            source.recursive = *checked;
+                        }
+                        this.scope.revision += 1;
+                        this.save_scope(cx);
+                    })),
+            )
+            .child(section("目标"))
+            .children(targets)
+            .when(self.choices.len() == MAX_CHOICES, |this| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(format!("只列出前 {MAX_CHOICES} 项")),
+                )
+            })
+            .child(
+                h_flex().pt_3().child(
+                    action("start", "开始")
+                        .primary()
+                        .disabled(!self.scope.is_ready())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page = Page::Notes;
+                            this.scan(cx);
+                        })),
+                ),
+            )
+            .child(self.render_data(cx))
+    }
+
+    fn render_choice(
+        &self,
+        choice: &Choice,
+        as_target: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let path = choice.path.clone();
+        let text = path.display().to_string();
+        let kind = if as_target { "target" } else { "source" };
+        let target = self
+            .scope
+            .targets
+            .iter()
+            .find(|target| target.path == path)
+            .map(|target| target.id.clone());
+        let checked = if as_target {
+            target.is_some()
+        } else {
+            self.scope.sources.iter().any(|source| source.path == path)
+        };
+        let selector = format!("organizer/{kind}/{text}");
+        div().debug_selector(move || selector.clone()).child(
+            Checkbox::new(SharedString::from(format!("{kind}-{text}")))
+                .small()
+                .label(if choice.is_directory {
+                    format!("{text}\\")
+                } else {
+                    text
+                })
+                .checked(checked)
+                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                    let recursive = this.scope.sources.iter().any(|source| source.recursive);
+                    match (as_target, *checked) {
+                        (true, true) => {
+                            this.scope.add_target(&path);
+                        }
+                        (true, false) => {
+                            if let Some(id) = &target {
+                                this.scope.remove_target(id);
+                            }
+                        }
+                        (false, true) => this.scope.set_source(&path, recursive),
+                        (false, false) => this.scope.remove_source(&path),
+                    }
+                    this.save_scope(cx);
+                })),
+        )
+    }
+}
