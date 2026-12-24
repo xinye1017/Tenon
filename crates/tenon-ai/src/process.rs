@@ -8,6 +8,8 @@ use std::{
 #[cfg(windows)]
 use crate::job::ProcessJob;
 
+const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// 由 Tenon 启动的进程树。释放时整棵树都会终止，包括 Tenon 自身崩溃的情况。
 pub struct ManagedProcess {
     child: Child,
@@ -67,6 +69,7 @@ impl Drop for ManagedProcess {
         let _ = self.job.terminate();
         #[cfg(not(windows))]
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        // 终止是异步的，等到整棵树真正退出。
+        self.wait(EXIT_TIMEOUT);
     }
 }
