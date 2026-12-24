@@ -3,14 +3,15 @@ name = "Dark"
 dark = true
 
 [app]
+font_family = "system"
 background = "#1E1F22"
-panel = "#26282C"
-foreground = "#D5D7DB"
-muted = "#8E939C"
-accent = "#8FB3E0"
-accent_foreground = "#17181A"
-border = "#383B41"
-selection = "#5B84B866"
+panel = "#26272B"
+foreground = "#D5D6DA"
+muted = "#9699A1"
+accent = "#8FB1E8"
+accent_foreground = "#16181C"
+border = "#36383E"
+selection = "#5B7FB866"
 
 [markdown.body]
 font_family = "system"
@@ -37,6 +38,32 @@ font_size = 18
 font_weight = 600
 spacing_before = 14
 spacing_after = 6
+
+[markdown.heading.h4]
+font_size = 16
+font_weight = 600
+spacing_before = 12
+spacing_after = 6
+
+[markdown.heading.h5]
+font_size = 16
+font_weight = 600
+spacing_before = 10
+spacing_after = 4
+
+[markdown.heading.h6]
+font_size = 14
+font_weight = 600
+spacing_before = 10
+spacing_after = 4
+
+[markdown.quote]
+foreground = "#A3A6AE"
+border = "#4B4E57"
+
+[markdown.table]
+border = "#36383E"
+header_background = "#26272B"
 
 [markdown.code]
 font_family = "Cascadia Code"

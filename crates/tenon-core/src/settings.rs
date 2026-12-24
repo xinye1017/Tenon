@@ -6,7 +6,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Result, theme::DEFAULT_THEME};
 
 const MAX_RECENT: usize = 8;
 
@@ -16,6 +16,7 @@ const MAX_RECENT: usize = 8;
 pub struct Settings {
     pub recent_workspaces: Vec<PathBuf>,
     pub excluded_names: Vec<String>,
+    pub theme: String,
     pub tree_visible: bool,
     pub tree_width: f32,
     pub assistant_visible: bool,
@@ -27,6 +28,7 @@ impl Default for Settings {
         Self {
             recent_workspaces: Vec::new(),
             excluded_names: vec!["node_modules".into()],
+            theme: DEFAULT_THEME.into(),
             tree_visible: true,
             tree_width: 260.,
             assistant_visible: true,
