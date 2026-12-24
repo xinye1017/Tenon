@@ -26,6 +26,7 @@ fn exit_codes_distinguish_problems_from_failures() {
     assert_eq!(run("fixtures/markdown/mixed.md"), Some(0));
     assert_eq!(run("fixtures/markdown/links.md"), Some(1));
     assert_eq!(run("fixtures/markdown/interactive.md"), Some(1));
+    assert_eq!(run("fixtures/experience/两条规则.md"), Some(0));
     assert_eq!(run("fixtures/markdown/no-such-file.md"), Some(2));
     assert_eq!(tenon(&["unknown"]).status.code(), Some(2));
 }

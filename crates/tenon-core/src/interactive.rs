@@ -1,48 +1,111 @@
-//! `tenon-ui` 围栏：以有界的 JSON 描述可交互的演示，不含任何可执行内容。
+//! `tenon-ui` 围栏：以有界的 JSON 描述可交互的组件，不含任何可执行内容。
 
-use std::{fmt, marker::PhantomData, ops::Range};
+mod compare;
+mod explorer;
+mod quiz;
+mod stepper;
 
+use std::{fmt, marker::PhantomData, ops::Range, ops::RangeInclusive};
+
+use markdown::mdast::Node;
 use serde::{
     Deserialize, Deserializer,
-    de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
+
+use crate::markdown::{Document, parse as parse_markdown, range};
+
+pub use compare::{Compare, Row};
+pub use explorer::{Explorer, Position, Sample, format_number};
+pub use quiz::{Choice, Quiz};
+pub use stepper::{Step, Stepper, Value};
 
 /// 围栏的语言标识。
 pub const LANGUAGE: &str = "tenon-ui";
-const MAX_BYTES: usize = 64 * 1024;
-const VERSION: u64 = 1;
-const STEPPER: &str = "stepper";
+pub const MAX_BYTES: usize = 64 * 1024;
+/// 每篇文档或每条回复显示为组件的上限；其余围栏保持源码。
+pub const MAX_BLOCKS: usize = 32;
+pub const MAX_TOTAL_BYTES: usize = 512 * 1024;
 
-/// 逐步演示：一个序列，以及每一步高亮的区间、变量与说明。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stepper {
-    pub title: String,
-    pub items: Vec<String>,
-    pub steps: Vec<Step>,
+/// 支持的类型与版本。各类型的版本独立，只在自身的数据结构不兼容时改变。
+pub const SUPPORTED: [Kind; 4] = [
+    Kind {
+        name: "stepper",
+        version: 1,
+        read: |code| read_as(code, stepper::Raw::check).map(Component::Stepper),
+    },
+    Kind {
+        name: "compare",
+        version: 1,
+        read: |code| read_as(code, compare::Raw::check).map(Component::Compare),
+    },
+    Kind {
+        name: "explorer",
+        version: 1,
+        read: |code| read_as(code, explorer::Raw::check).map(Component::Explorer),
+    },
+    Kind {
+        name: "quiz",
+        version: 1,
+        read: |code| read_as(code, quiz::Raw::check).map(Component::Quiz),
+    },
+];
+
+pub struct Kind {
+    pub name: &'static str,
+    pub version: u64,
+    read: fn(&str) -> Result<Component, Problem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Step {
-    /// `items` 的下标范围；空范围表示没有高亮项。
-    pub range: Range<usize>,
-    /// 按书写顺序排列。
-    pub values: Vec<(String, Value)>,
-    pub note: String,
+#[derive(Debug, Clone, PartialEq)]
+pub enum Component {
+    Stepper(Stepper),
+    Compare(Compare),
+    Explorer(Explorer),
+    Quiz(Quiz),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Value {
-    Integer(i64),
-    Text(String),
-}
-
-impl fmt::Display for Value {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Component {
+    pub fn title(&self) -> &str {
         match self {
-            Self::Integer(value) => value.fmt(formatter),
-            Self::Text(value) => value.fmt(formatter),
+            Self::Stepper(stepper) => &stepper.title,
+            Self::Compare(compare) => &compare.title,
+            Self::Explorer(explorer) => &explorer.title,
+            Self::Quiz(quiz) => &quiz.title,
         }
     }
+
+    /// 尚未操作时可见的文字，不含自测的答案。
+    pub fn initial_text(&self) -> String {
+        match self {
+            Self::Stepper(stepper) => stepper.text(0),
+            Self::Compare(compare) => compare.text(false),
+            Self::Explorer(explorer) => explorer.text(0),
+            Self::Quiz(quiz) => quiz.text(None),
+        }
+    }
+
+    /// 供查找使用的文字，包含全部可以操作到的说明，但不含自测的答案。
+    pub fn searchable_text(&self) -> String {
+        match self {
+            Self::Stepper(stepper) => {
+                let notes = stepper.steps.iter().map(|step| step.note.as_str());
+                joined(&stepper.title, notes)
+            }
+            Self::Explorer(explorer) => {
+                let notes = explorer.samples.iter().map(|sample| sample.note.as_str());
+                joined(&explorer.title, notes)
+            }
+            Self::Compare(_) | Self::Quiz(_) => self.initial_text(),
+        }
+    }
+}
+
+fn joined<'a>(title: &'a str, lines: impl Iterator<Item = &'a str>) -> String {
+    std::iter::once(title)
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,26 +140,108 @@ pub fn is_closed(source: &str) -> bool {
 }
 
 /// 解析围栏中的 JSON，任何一项不符合约束都会拒绝整块。
-pub fn parse(code: &str) -> Result<Stepper, Problem> {
+pub fn parse(code: &str) -> Result<Component, Problem> {
     if code.len() > MAX_BYTES {
         return Err(Problem::Invalid("内容超过 64 KiB".into()));
     }
-    let header: Object<Header> = read(code)?;
-    let Header {
+    let Object(Header {
         version: Some(version),
-        kind: Some(kind),
-    } = header.0
+        kind: Some(name),
+    }) = read(code)?
     else {
         return Err(Problem::Unsupported("没有声明 version 与 type".into()));
     };
-    if kind != STEPPER || version != VERSION {
-        return Err(Problem::Unsupported(format!(
+    match SUPPORTED
+        .iter()
+        .find(|kind| kind.name == name && kind.version == version)
+    {
+        Some(kind) => (kind.read)(code),
+        None => Err(Problem::Unsupported(format!(
             "不支持类型“{}”的版本 {version}",
-            kind.chars().take(32).collect::<String>()
-        )));
+            name.chars().take(32).collect::<String>()
+        ))),
     }
-    let raw: Object<RawStepper> = read(code)?;
-    raw.0.check().map_err(Problem::Invalid)
+}
+
+/// 文档中的一个 `tenon-ui` 围栏。
+pub struct Fence {
+    pub range: Range<usize>,
+    pub code: String,
+}
+
+/// 按出现顺序列出全部 `tenon-ui` 围栏，包括不能显示的。
+pub fn fences(source: &str) -> Vec<Fence> {
+    fn collect(node: &Node, found: &mut Vec<Fence>) {
+        if let Node::Code(code) = node
+            && code.lang.as_deref() == Some(LANGUAGE)
+            && let Some(range) = range(node)
+        {
+            found.push(Fence {
+                range,
+                code: code.value.clone(),
+            });
+        }
+        for child in node.children().into_iter().flatten() {
+            collect(child, found);
+        }
+    }
+    let mut found = Vec::new();
+    if source.contains(LANGUAGE)
+        && let Some(tree) = parse_markdown(source)
+    {
+        collect(&tree, &mut found);
+    }
+    found
+}
+
+/// 从此偏移开始的围栏超出显示上限，保持源码。
+pub fn display_limit(source: &str) -> usize {
+    let mut bytes = 0;
+    for (index, fence) in fences(source).into_iter().enumerate() {
+        bytes += fence.code.len();
+        if index == MAX_BLOCKS || bytes > MAX_TOTAL_BYTES {
+            return fence.range.start;
+        }
+    }
+    usize::MAX
+}
+
+/// `range` 内的原文，其中的组件换成可见文字。`visible` 返回 `None` 时使用未操作的状态。
+///
+/// 必须解析整篇文档：从围栏中间截取的片段会改变后文的含义。
+pub fn visible_text(
+    document: &Document,
+    range: Range<usize>,
+    visible: impl Fn(&Fence) -> Option<String>,
+) -> String {
+    let mut text = String::new();
+    let mut copied = range.start;
+    for fence in fences(&document.source) {
+        if fence.range.start < copied || fence.range.end > range.end {
+            continue;
+        }
+        let source = &document.source[fence.range.clone()];
+        let Some(shown) = is_closed(source)
+            .then(|| parse(&fence.code).ok())
+            .flatten()
+            .map(|component| visible(&fence).unwrap_or_else(|| component.initial_text()))
+        else {
+            continue;
+        };
+        text.push_str(&document.source[copied..fence.range.start]);
+        text.push_str(&shown);
+        copied = fence.range.end;
+    }
+    text.push_str(&document.source[copied..range.end]);
+    text
+}
+
+fn read_as<'a, Raw: Deserialize<'a>, T>(
+    code: &'a str,
+    check: fn(Raw) -> Result<T, String>,
+) -> Result<T, Problem> {
+    let Object(raw) = read(code)?;
+    check(raw).map_err(Problem::Invalid)
 }
 
 fn read<'a, T: Deserialize<'a>>(code: &'a str) -> Result<T, Problem> {
@@ -141,314 +286,60 @@ struct Header {
     kind: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawStepper {
-    #[serde(rename = "version")]
-    _version: u64,
-    #[serde(rename = "type")]
-    _kind: String,
-    title: String,
-    items: Vec<String>,
-    steps: Vec<Object<RawStep>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawStep {
-    range: [usize; 2],
-    #[serde(deserialize_with = "read_values")]
-    values: Vec<(String, Value)>,
-    note: String,
-}
-
-const MAX_VALUES: usize = 8;
-
-fn read_values<'de, D: Deserializer<'de>>(
+/// 字段可以省略，但不接受 `null`。
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> Result<Vec<(String, Value)>, D::Error> {
-    struct ValuesVisitor;
-
-    impl<'de> Visitor<'de> for ValuesVisitor {
-        type Value = Vec<(String, Value)>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            formatter.write_str("变量对象")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut values: Self::Value = Vec::new();
-            while let Some(name) = map.next_key::<String>()? {
-                if values.iter().any(|(known, _)| *known == name) {
-                    return Err(A::Error::custom("变量名重复"));
-                }
-                if values.len() == MAX_VALUES {
-                    return Err(A::Error::custom("每步最多 8 个变量"));
-                }
-                check_length("变量名", &name, 1..=24).map_err(A::Error::custom)?;
-                values.push((name, map.next_value()?));
-            }
-            Ok(values)
-        }
-    }
-
-    deserializer.deserialize_map(ValuesVisitor)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
-impl<'de> Deserialize<'de> for Value {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ValueVisitor;
-
-        impl Visitor<'_> for ValueVisitor {
-            type Value = Value;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("64 位整数或字符串")
-            }
-
-            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Value, E> {
-                Ok(Value::Integer(value))
-            }
-
-            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Value, E> {
-                i64::try_from(value)
-                    .map(Value::Integer)
-                    .map_err(|_| E::custom("整数超出 64 位有符号范围"))
-            }
-
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Value, E> {
-                check_length("变量值", value, 0..=64).map_err(E::custom)?;
-                Ok(Value::Text(value.to_owned()))
-            }
-        }
-
-        deserializer.deserialize_any(ValueVisitor)
-    }
+fn check_title(title: &str) -> Result<(), String> {
+    check_length("title", title, 1..=80)
 }
 
-impl RawStepper {
-    fn check(self) -> Result<Stepper, String> {
-        check_length("标题", &self.title, 1..=80)?;
-        if !(1..=64).contains(&self.items.len()) {
-            return Err("items 需要 1 到 64 项".into());
-        }
-        for item in &self.items {
-            check_length("items 的每一项", item, 1..=32)?;
-        }
-        if !(1..=128).contains(&self.steps.len()) {
-            return Err("steps 需要 1 到 128 步".into());
-        }
-        let mut steps = Vec::with_capacity(self.steps.len());
-        for (index, Object(step)) in self.steps.into_iter().enumerate() {
-            let [start, end] = step.range;
-            if start > end || end > self.items.len() {
-                return Err(format!(
-                    "第 {} 步的范围 [{start}, {end}] 超出 0 到 {}",
-                    index + 1,
-                    self.items.len()
-                ));
-            }
-            check_length("说明", &step.note, 1..=300)
-                .map_err(|message| format!("第 {} 步：{message}", index + 1))?;
-            steps.push(Step {
-                range: start..end,
-                values: step.values,
-                note: step.note,
-            });
-        }
-        Ok(Stepper {
-            title: self.title,
-            items: self.items,
-            steps,
-        })
-    }
-}
-
-fn check_length(
-    name: &str,
-    text: &str,
-    allowed: std::ops::RangeInclusive<usize>,
-) -> Result<(), String> {
-    if allowed.contains(&text.chars().count()) {
+fn check_count(name: &str, count: usize, allowed: RangeInclusive<usize>) -> Result<(), String> {
+    if allowed.contains(&count) {
         return Ok(());
     }
     Err(format!(
-        "{name}需要 {} 到 {} 个字符",
+        "{name} 需要 {} 到 {} 项，现有 {count} 项",
         allowed.start(),
         allowed.end()
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn stepper(items: &str, steps: &str) -> String {
-        format!(
-            r#"{{"version":1,"type":"stepper","title":"题","items":{items},"steps":[{steps}]}}"#
-        )
+fn check_length(name: &str, text: &str, allowed: RangeInclusive<usize>) -> Result<(), String> {
+    if allowed.contains(&text.chars().count()) {
+        return Ok(());
     }
-
-    fn step(range: &str, values: &str) -> String {
-        stepper(
-            r#"["a","b","b","a"]"#,
-            &format!(r#"{{"range":{range},"values":{values},"note":"说明"}}"#),
-        )
-    }
-
-    fn reason(code: &str) -> String {
-        match parse(code) {
-            Err(Problem::Invalid(message)) => message,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_sample_matches_a_known_answer() {
-        let source = include_str!("../../../fixtures/experience/滑动窗口.md");
-        let code = source
-            .split_once("```tenon-ui\n")
-            .and_then(|(_, rest)| rest.split_once("\n```"))
-            .unwrap()
-            .0;
-        let stepper = parse(code).unwrap();
-        assert_eq!(stepper.items.concat(), "abba");
-        // 独立计算最长无重复子串，与样本逐步对照。
-        let (mut left, mut best) = (0, 0);
-        for (right, step) in stepper.steps.iter().enumerate() {
-            while stepper.items[left..right].contains(&stepper.items[right]) {
-                left += 1;
-            }
-            best = best.max(right + 1 - left);
-            assert_eq!(step.range, left..right + 1);
-            assert_eq!(
-                step.values,
-                [("left", left), ("right", right), ("best", best)]
-                    .map(|(name, value)| (name.to_owned(), Value::Integer(value as i64)))
-            );
-        }
-        assert_eq!(stepper.steps.len(), 4);
-    }
-
-    #[test]
-    fn empty_windows_are_allowed_at_every_position() {
-        for (text, range) in [("[0,0]", 0..0), ("[2,2]", 2..2), ("[4,4]", 4..4)] {
-            let stepper = parse(&step(text, "{}")).unwrap();
-            assert_eq!(stepper.steps[0].range, range);
-            assert!(stepper.steps[0].values.is_empty());
-        }
-        for range in [
-            "[3,2]",
-            "[0,5]",
-            "[-1,2]",
-            "[0,1.0]",
-            "[0]",
-            "[0,1,2]",
-            "[0,18446744073709551615]",
-        ] {
-            reason(&step(range, "{}"));
-        }
-    }
-
-    #[test]
-    fn duplicate_keys_are_rejected_after_decoding() {
-        for values in [r#"{"left":1,"left":2}"#, r#"{"a":1,"\u0061":2}"#] {
-            assert!(reason(&step("[0,1]", values)).contains("变量名重复"));
-        }
-        let twice = r#""title":"一","\u0074itle":"二","#;
-        reason(&step("[0,1]", "{}").replace(r#""title":"题","#, twice));
-        reason(&step("[0,1]", "{}").replace(r#""note""#, r#""note":"一","note""#));
-        reason(&step("[0,1]", "{}").replace(r#""version":1"#, r#""version":1,"version":1"#));
-    }
-
-    #[test]
-    fn values_keep_their_order_and_limits() {
-        let values = |count: usize| {
-            let values: Vec<_> = (0..count)
-                .map(|index| format!(r#""v{index}":{index}"#))
-                .collect();
-            format!("{{{}}}", values.join(","))
-        };
-        let stepper = parse(&step("[0,1]", &values(8))).unwrap();
-        assert_eq!(stepper.steps[0].values[7], ("v7".into(), Value::Integer(7)));
-        assert!(reason(&step("[0,1]", &values(9))).contains("8 个变量"));
-        parse(&step("[0,1]", r#"{"b":-9223372036854775808,"a":"是"}"#)).unwrap();
-        for values in [
-            r#"{"a":9223372036854775808}"#,
-            r#"{"a":1.5}"#,
-            r#"{"a":null}"#,
-            r#"{"a":[1]}"#,
-            r#"{"":1}"#,
-        ] {
-            reason(&step("[0,1]", values));
-        }
-    }
-
-    #[test]
-    fn every_limit_rejects_one_past_the_end() {
-        let one = r#"{"range":[0,0],"values":{},"note":"说"}"#;
-        let list = |item: &str, count: usize| vec![item; count].join(",");
-        let items = |count| format!("[{}]", list(r#""榫""#, count));
-        parse(&stepper(&items(64), &list(one, 128))).unwrap();
-        for code in [
-            stepper(&items(0), one),
-            stepper(&items(65), one),
-            stepper(&items(1), ""),
-            stepper(&items(1), &list(one, 129)),
-            stepper(&format!(r#"["{}"]"#, "榫".repeat(33)), one),
-            stepper(&items(1), &one.replace('说', &"说".repeat(301))),
-            stepper(&items(1), one).replace('题', &"题".repeat(81)),
-            stepper(&items(1), one).replace('题', ""),
-        ] {
-            reason(&code);
-        }
-        let code = stepper(&items(1), one);
-        let padded = |length: usize| code.clone() + &" ".repeat(length - code.len());
-        parse(&padded(MAX_BYTES)).unwrap();
-        assert!(reason(&padded(MAX_BYTES + 1)).contains("64 KiB"));
-    }
-
-    #[test]
-    fn only_one_strict_object_is_accepted() {
-        let valid = step("[0,1]", "{}");
-        for code in [
-            String::new(),
-            "[]".into(),
-            format!("{valid}{valid}"),
-            valid.replace(r#""title""#, r#""extra":1,"title""#),
-            valid.replace(r#""note""#, r#""script":"","note""#),
-            valid.replace(r#""note":"说明""#, r#""none":1"#),
-            stepper(r#"["a"]"#, r#"[[0,1],{},"说明"]"#),
-            r#"[1,"stepper","题",["a"],[]]"#.into(),
-        ] {
-            reason(&code);
-        }
-        for code in [
-            valid.replace(r#""version":1"#, r#""version":2,"later":true"#),
-            valid.replace("stepper", "chart"),
-            r#"{"component":"card"}"#.into(),
-        ] {
-            assert!(matches!(parse(&code), Err(Problem::Unsupported(_))));
-        }
-    }
-
-    #[test]
-    fn fences_must_be_closed() {
-        for closed in [
-            "```tenon-ui\n{}\n```",
-            "~~~~ tenon-ui\n{}\n~~~~~ ",
-            "```tenon-ui\n> {}\n> ```",
-        ] {
-            assert!(is_closed(closed), "{closed}");
-        }
-        for open in [
-            "```tenon-ui",
-            "```tenon-ui\n{}",
-            "````tenon-ui\n{}\n```",
-            "```tenon-ui\n{} ```",
-            "    {}",
-        ] {
-            assert!(!is_closed(open), "{open}");
-        }
-    }
+    Err(format!(
+        "{name} 需要 {} 到 {} 个字符",
+        allowed.start(),
+        allowed.end()
+    ))
 }
+
+/// 有内容且互不相同的名称。
+fn check_name(name: &str, text: &str, earlier: &[&str], limit: usize) -> Result<(), String> {
+    check_length(name, text, 1..=limit)?;
+    if text.trim().is_empty() {
+        return Err(format!("{name} 不能只有空白"));
+    }
+    if earlier.contains(&text) {
+        return Err(format!("{name} 与前面重复"));
+    }
+    Ok(())
+}
+
+/// 下标范围为左闭右开；相等表示空范围。
+fn check_range([start, end]: [usize; 2], name: &str, count: usize) -> Result<Range<usize>, String> {
+    if start > end || end > count {
+        return Err(format!(
+            "{name} 的范围 [{start}, {end}] 不在 0 到 {count} 之间"
+        ));
+    }
+    Ok(start..end)
+}
+
+#[cfg(test)]
+mod tests;

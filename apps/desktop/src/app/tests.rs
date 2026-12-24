@@ -30,7 +30,7 @@ impl<'a> App<'a> {
         let sample = data.path().join("vault");
         fs::create_dir(&sample).unwrap();
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/experience");
-        for name in ["滑动窗口.md", "双指针.md"] {
+        for name in ["滑动窗口.md", "双指针.md", "两条规则.md"] {
             fs::copy(fixtures.join(name), sample.join(name)).unwrap();
         }
         cx.update(|cx| {
@@ -705,4 +705,42 @@ fn a_reading_session_leaves_the_workspace_unchanged(cx: &mut TestAppContext) {
     // 设置写在工作区之外。
     app.view.update(app.cx, |view, cx| view.save_settings(cx));
     assert_eq!(snapshot(&vault), before);
+}
+
+#[gpui_kit::test]
+fn quotes_carry_what_is_visible_and_never_the_answer(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.open_demo();
+    app.click("One/next");
+    let from = app.bounds("One").origin + point(px(1.), px(-24.));
+    let to = app.bounds("Two").bottom_left() + point(px(60.), px(24.));
+    app.drag(from, to);
+    let quote = |app: &App| {
+        app.view.read_with(app.cx, |view, cx| {
+            view.reader().unwrap().read(cx).quote(cx).unwrap()
+        })
+    };
+    let captured = quote(&app);
+    assert!(
+        captured.text().contains(
+            "
+
+One
+一之二
+"
+        ),
+        "{}",
+        captured.text()
+    );
+    assert!(!captured.text().contains("version"));
+    app.click("One/next");
+    assert!(captured.text().contains("一之二"));
+
+    app.navigate("两条规则.md");
+    app.settle();
+    app.press("f11 f11 ctrl-a");
+    let text = quote(&app).text().to_owned();
+    assert!(text.contains("aab 中至多含 2 种字符"));
+    assert!(!text.contains("三位全部合法") && !text.contains("answer"));
+    assert!(!app.copied("ctrl-c").contains("三位全部合法"));
 }

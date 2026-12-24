@@ -17,6 +17,7 @@
 | P2-3 引用草稿与可信回跳 | 完成 | 自动项通过；真实 Provider 为 NOT RUN（V5） |
 | P2-4 Stepper | 完成 | 自动项通过；真实 Agent 生成演示为 NOT RUN（V5） |
 | P2-5 验收 | 自动项完成 | **未完整通过**：滚动帧间隔为 FAIL，人工体验为 NOT RUN（V5） |
+| P3-0 组件协议 | 完成 | 通过 |
 
 用户决定：
 
@@ -519,3 +520,35 @@ E 节四项全部 NOT RUN：需要 Windows 真机、150% 缩放、中文输入�
 
 - `tenon_core::interactive::parse` 目前只认识 `stepper / 1`；`BlockRenderers` 负责挂载、进度与复制。
 - 选区提问目前引用完整围栏。加入自测后，引用与复制都不能带出未提交的答案。
+
+## P3-0（2026-12-25）
+
+### 交付
+
+- `crates/tenon-core/src/interactive.rs` 与同名目录：`stepper`、`compare`、`explorer`、`quiz` 的版本 1，由 `SUPPORTED` 统一登记，桌面端与 CLI 共用
+- `crates/tenon-ui/src/blocks/frame.rs`：各类组件共用的外框、键盘操作与源码入口
+- 选区提问、附带全文与纯文本复制使用组件当前可见的文字，不带出自测答案
+- 每篇文档或每条回复最多显示 32 个、合计 512 KiB；超出部分保持源码
+- `fixtures/experience/两条规则.md`：四种表达方式与三类档位的样本
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| Phase 02 的 Stepper 用例与样本 | PASS | 断言未改，只调整读取方式 |
+| 三类新组件的合法样本与独立枚举结果一致 | PASS | `interactive::tests` |
+| 列数不符、重复名称、混合或重复档位、溢出、空白单位、越界索引 | PASS | 同上 |
+| 未提交的答案不出现在引用、附带全文与 Ctrl+C 中 | PASS | GPUI 测试 |
+| 桌面与 CLI 对同一样本结论一致 | PASS | CLI 测试与实窗，`docs/images/p3-0` |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### 说明
+
+- 对照、参数图解与自测暂时以文字显示，交互由 P3-1 至 P3-3 加入。
+- 显示上限按全部 `tenon-ui` 围栏计数，包括格式有误的围栏。
+- 数值以可还原的最短写法显示；小于 0.0001 或不小于 10¹⁵ 时使用科学计数法。
+- “复制为 Markdown”仍是完整原文，包含自测答案；提示在 P3-3 加入。
+
+### P3-1 接手入口
+
+- 在 `blocks/frame.rs` 的 `render` 中为 `Component::Compare` 返回专用的 `Content`；筛选状态加入 `Progress`。

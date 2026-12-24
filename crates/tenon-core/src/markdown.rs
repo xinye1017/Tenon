@@ -11,6 +11,7 @@ use crate::{
     Result,
     anchor::{DocumentId, Revision},
     document::read_document,
+    interactive::display_limit,
     links::{WIKI_SCHEME, is_image, resolve_image},
     workspace::Workspace,
 };
@@ -64,6 +65,8 @@ pub struct Document {
     pub revision: Revision,
     pub source: String,
     pub display: String,
+    /// 从 `display` 的此偏移开始，`tenon-ui` 围栏保持源码；`None` 表示没有超出上限。
+    pub interactive_limit: Option<usize>,
     pub headings: Vec<Heading>,
     /// 图片地址到本地文件；被拒绝的图片已在 `display` 中替换为说明文字。
     pub images: HashMap<String, PathBuf>,
@@ -151,6 +154,7 @@ impl Document {
             id: DocumentId::default(),
             revision: Revision::of(&source),
             headings: outline(titles),
+            interactive_limit: Some(display_limit(&display)).filter(|limit| *limit < display.len()),
             source,
             display,
             images,

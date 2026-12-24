@@ -1,5 +1,6 @@
 //! 把正文与回复中的 `tenon-ui` 围栏显示为原生组件。
 
+mod frame;
 mod stepper;
 
 use std::{
@@ -18,10 +19,10 @@ use gpui_kit::{
     },
     *,
 };
-use tenon_core::interactive::{self, LANGUAGE, Stepper};
+use tenon_core::interactive::{self, Component, LANGUAGE};
 
 pub fn init(cx: &mut App) {
-    stepper::init(cx);
+    frame::init(cx);
 }
 
 /// 以起始位置与内容为键：两者都不变时保留进度。
@@ -31,6 +32,8 @@ type Blocks = HashMap<(usize, String), Arc<Block>>;
 #[derive(Clone, Default)]
 pub struct BlockRenderers {
     enabled: bool,
+    /// 从此偏移开始的围栏保持源码。
+    limit: Arc<AtomicUsize>,
     blocks: Arc<Mutex<Blocks>>,
 }
 
@@ -39,7 +42,8 @@ impl BlockRenderers {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
-            ..Default::default()
+            limit: Arc::new(AtomicUsize::new(usize::MAX)),
+            blocks: Arc::default(),
         }
     }
 
@@ -47,9 +51,22 @@ impl BlockRenderers {
         self.enabled
     }
 
-    /// 释放已不在文档中的组件。
-    pub fn prune(&self) {
+    /// 内容即将替换：更新显示上限，并释放已不在文档中的组件。
+    pub fn prepare(&self, limit: Option<usize>) {
+        self.limit
+            .store(limit.unwrap_or(usize::MAX), Ordering::Relaxed);
         lock(&self.blocks).retain(|_, block| Arc::strong_count(block) > 1);
+    }
+
+    /// 组件当前可见的文字。`start` 为围栏在显示文本中的偏移。
+    pub fn visible_text(&self, start: usize, code: &str) -> Option<String> {
+        let blocks = lock(&self.blocks);
+        // 键包含整段内容，查找不多，不值得为此再建索引。
+        let block = blocks
+            .iter()
+            .find(|((offset, known), _)| *offset == start && known == code)?
+            .1;
+        block.visible_text()
     }
 
     pub fn install(
@@ -60,7 +77,7 @@ impl BlockRenderers {
         if !self.enabled {
             return extensions;
         }
-        let blocks = self.blocks.clone();
+        let (blocks, limit) = (self.blocks.clone(), self.limit.clone());
         extensions
             .block_parser(move |node, context| {
                 let markdown_ast::Node::Code(code) = node else {
@@ -71,38 +88,46 @@ impl BlockRenderers {
                     return None;
                 }
                 let markdown = context.node_source(node)?;
+                let start = context.offset() + position.start.offset;
                 // 不能显示的块保留为普通代码块。
-                if !interactive::is_closed(markdown) {
+                if start >= limit.load(Ordering::Relaxed) || !interactive::is_closed(markdown) {
                     return None;
                 }
                 let block = lock(&blocks)
-                    .entry((context.offset() + position.start.offset, code.value.clone()))
+                    .entry((start, code.value.clone()))
                     .or_insert_with_key(|(_, code)| Block::new(code, markdown))
                     .clone();
-                let stepper = block.stepper.as_ref()?;
+                let component = block.component.as_ref()?;
                 Some(
                     MarkdownNode::new(LANGUAGE, block.clone())
-                        .text(block.placeholder(stepper))
+                        .text(block.placeholder(component))
                         .markdown(markdown.to_owned())
-                        .accessibility_label(stepper.title.clone()),
+                        .accessibility_label(component.title().to_owned()),
                 )
             })
             .block_renderer(LANGUAGE, move |node, window, cx| {
                 match node.data::<Arc<Block>>() {
-                    Some(block) => stepper::render(block, &text, window, cx).into_any_element(),
+                    Some(block) => frame::render(block, &text, window, cx).into_any_element(),
                     None => Empty.into_any_element(),
                 }
             })
     }
 }
 
+/// 用户在组件中的操作结果，不写入工作区。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Progress {
+    /// Stepper 的当前步骤。
+    index: usize,
+}
+
 /// 组件的内容与当前进度。
 struct Block {
     id: u32,
-    stepper: Option<Stepper>,
+    component: Option<Component>,
     /// 完整围栏。
     markdown: SharedString,
-    step: AtomicUsize,
+    progress: Mutex<Progress>,
     source_visible: AtomicBool,
 }
 
@@ -118,36 +143,32 @@ impl Block {
     fn new(code: &str, markdown: &str) -> Arc<Self> {
         let block = Arc::new(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed) % PRIVATE_USE_LENGTH,
-            stepper: interactive::parse(code).ok(),
+            component: interactive::parse(code).ok(),
             markdown: markdown.to_owned().into(),
-            step: AtomicUsize::new(0),
+            progress: Mutex::default(),
             source_visible: AtomicBool::new(false),
         });
         lock(&LIVE).insert(block.id, Arc::downgrade(&block));
         block
     }
 
-    fn step(&self) -> usize {
-        self.step.load(Ordering::Relaxed)
+    fn progress(&self) -> Progress {
+        *lock(&self.progress)
     }
 
-    /// GPUI Kit 在解析时固定每个块的纯文本。这里写入全部说明供查找使用，
-    /// 复制时由 `expand` 换成当前一步。
-    fn placeholder(&self, stepper: &Stepper) -> String {
+    /// GPUI Kit 在解析时固定每个块的纯文本。这里写入可供查找的全部文字，
+    /// 复制时由 `expand` 换成当前可见的内容。
+    fn placeholder(&self, component: &Component) -> String {
         let id = char::from_u32(PRIVATE_USE + self.id).unwrap_or_default();
-        let mut text = format!("{START}{id}{}", stepper.title);
-        for step in &stepper.steps {
-            text.push('\n');
-            text.push_str(&step.note);
-        }
-        text.push(END);
-        text
+        format!("{START}{id}{}{END}", component.searchable_text())
     }
 
-    fn plain_text(&self) -> Option<String> {
-        let stepper = self.stepper.as_ref()?;
-        let step = stepper.steps.get(self.step())?;
-        Some(format!("{}\n{}", stepper.title, step.note))
+    fn visible_text(&self) -> Option<String> {
+        let progress = self.progress();
+        Some(match self.component.as_ref()? {
+            Component::Stepper(stepper) => stepper.text(progress.index),
+            component => component.initial_text(),
+        })
     }
 }
 
@@ -164,7 +185,7 @@ impl Drop for Block {
     }
 }
 
-/// 把选区文字中的组件换成标题与当前一步的说明。
+/// 把选区文字中的组件换成当前可见的内容。
 pub fn expand(text: &str) -> String {
     let mut expanded = String::with_capacity(text.len());
     let mut rest = text;
@@ -179,7 +200,7 @@ pub fn expand(text: &str) -> String {
             .and_then(|id| lock(&LIVE).get(&id)?.upgrade());
         let content = characters.as_str();
         match (
-            block.and_then(|block| block.plain_text()),
+            block.and_then(|block| block.visible_text()),
             content.find(END),
         ) {
             (Some(text), Some(end)) => {
@@ -211,7 +232,7 @@ pub fn copy_selection(_: &Copy, window: &mut Window, cx: &mut App) {
 pub(crate) fn problem(code: &str) -> SharedString {
     match interactive::parse(code) {
         Err(problem) => problem.to_string().into(),
-        Ok(_) => "围栏没有闭合".into(),
+        Ok(_) => "围栏没有闭合，或这一篇中的演示超出数量上限".into(),
     }
 }
 
@@ -234,10 +255,10 @@ mod tests {
         let (first, second) = (Block::new(CODE, ""), Block::new(CODE, ""));
         let text = format!(
             "前\n{}\n{}\n后",
-            first.placeholder(first.stepper.as_ref().unwrap()),
-            second.placeholder(second.stepper.as_ref().unwrap())
+            first.placeholder(first.component.as_ref().unwrap()),
+            second.placeholder(second.component.as_ref().unwrap())
         );
-        second.step.store(1, Ordering::Relaxed);
+        lock(&second.progress).index = 1;
         assert_eq!(expand(&text), "前\n题\n一\n题\n二\n后");
         drop((first, second));
         assert_eq!(expand(&text), text);

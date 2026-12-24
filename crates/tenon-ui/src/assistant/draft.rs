@@ -13,6 +13,7 @@ use gpui_kit::{
 use tenon_ai::context::{Budget, CONFIRM_BYTES, DocumentContext, LIMIT_BYTES, preview};
 use tenon_core::{
     anchor::{DocumentId, Located, Revision, TextAnchor},
+    interactive::visible_text,
     markdown::Document,
 };
 
@@ -28,6 +29,8 @@ const EXCERPT_CHARS: usize = 40;
 pub(super) struct Attachment {
     id: DocumentId,
     document: Arc<Document>,
+    /// 附带全文时发送的内容，组件换成未操作时可见的文字。
+    full_text: Arc<str>,
     quote: Option<Quote>,
     include_document: bool,
     /// 预览展开到的字节数。
@@ -46,6 +49,7 @@ impl Attachment {
                 .as_ref()
                 .map_or(0, |quote| preview(quote.text()).len()),
             id: document.id.clone(),
+            full_text: visible_text(&document, 0..document.source.len(), |_| None).into(),
             document,
             quote,
             include_document: false,
@@ -55,11 +59,16 @@ impl Attachment {
         }
     }
 
+    #[cfg(test)]
+    pub fn include_document(&mut self) {
+        self.include_document = true;
+    }
+
     fn context(&self) -> DocumentContext {
         DocumentContext {
             path: self.path(),
             selection: self.quote.as_ref().map(|quote| quote.text().to_owned()),
-            document: self.include_document.then(|| self.document.source.clone()),
+            document: self.include_document.then(|| self.full_text.to_string()),
         }
     }
 
@@ -138,8 +147,8 @@ impl Draft {
                 volume.bytes += quote.text().len();
             }
             if attachment.include_document {
-                volume.characters += attachment.document.source.chars().count();
-                volume.bytes += attachment.document.source.len();
+                volume.characters += attachment.full_text.chars().count();
+                volume.bytes += attachment.full_text.len();
             }
         }
         volume
@@ -346,13 +355,7 @@ impl Assistant {
             return;
         };
         let length = preview(quote.text()).len();
-        let shortened = match quote.anchor() {
-            Some(anchor) => {
-                let start = anchor.range().start;
-                Quote::new(&attachment.document, start..start + length)
-            }
-            None => Some(Quote::plain(&quote.text()[..length])),
-        };
+        let shortened = quote.shortened(&attachment.document, length);
         attachment.set_quote(attachment.document.clone(), shortened);
         self.draft_changed(cx);
     }
@@ -551,7 +554,7 @@ impl Assistant {
                         .xsmall()
                         .label(format!(
                             "附带全文（{}）",
-                            kibibytes(attachment.document.source.len())
+                            kibibytes(attachment.full_text.len())
                         ))
                         .checked(attachment.include_document)
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
