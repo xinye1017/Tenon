@@ -744,3 +744,37 @@ One
     assert!(!text.contains("三位全部合法") && !text.contains("answer"));
     assert!(!app.copied("ctrl-c").contains("三位全部合法"));
 }
+
+#[gpui_kit::test]
+fn comparisons_stay_readable_when_narrow(cx: &mut TestAppContext) {
+    const TITLE: &str = "同样是 abba，窗口为什么不同？";
+    let mut app = App::open(1280., cx);
+    app.navigate("两条规则.md");
+    app.settle();
+    let shown = |app: &mut App| {
+        let table = app.cx.debug_bounds("同样是 abba，窗口为什么不同？/table");
+        let stacked = app.cx.debug_bounds("同样是 abba，窗口为什么不同？/stacked");
+        (table.is_some(), stacked.is_some())
+    };
+    assert_eq!(shown(&mut app), (true, false));
+    assert!(app.cx.debug_bounds(TITLE).is_some());
+    app.press("f11 f11");
+    assert!(app.copied("ctrl-a ctrl-c").contains("是否连续	是	是"));
+
+    app.click("同样是 abba，窗口为什么不同？/differences");
+    app.press("f11 f11");
+    let copied = app.copied("ctrl-a ctrl-c");
+    assert!(copied.contains("最大长度	2	4") && !copied.contains("是否连续	"));
+
+    // 收窄后改为堆叠，筛选不变。
+    app.resize(420.);
+    app.settle();
+    assert_eq!(shown(&mut app), (false, true));
+    assert!(!app.copied("ctrl-a ctrl-c").contains("是否连续	"));
+    app.resize(1280.);
+    app.settle();
+    assert_eq!(shown(&mut app), (true, false));
+    app.click("同样是 abba，窗口为什么不同？/differences");
+    app.press("f11 f11");
+    assert!(app.copied("ctrl-a ctrl-c").contains("是否连续	"));
+}

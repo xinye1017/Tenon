@@ -1,5 +1,6 @@
 //! 把正文与回复中的 `tenon-ui` 围栏显示为原生组件。
 
+mod compare;
 mod frame;
 mod stepper;
 
@@ -119,6 +120,8 @@ impl BlockRenderers {
 struct Progress {
     /// Stepper 的当前步骤。
     index: usize,
+    /// Compare 只显示各列不同的行。
+    differences: bool,
 }
 
 /// 组件的内容与当前进度。
@@ -129,6 +132,8 @@ struct Block {
     markdown: SharedString,
     progress: Mutex<Progress>,
     source_visible: AtomicBool,
+    /// 上一帧的内容宽度，逻辑像素；尚未绘制时视为足够宽。
+    width: AtomicU32,
 }
 
 const START: char = '\u{E0F0}';
@@ -147,6 +152,7 @@ impl Block {
             markdown: markdown.to_owned().into(),
             progress: Mutex::default(),
             source_visible: AtomicBool::new(false),
+            width: AtomicU32::new(u32::MAX),
         });
         lock(&LIVE).insert(block.id, Arc::downgrade(&block));
         block
@@ -167,6 +173,7 @@ impl Block {
         let progress = self.progress();
         Some(match self.component.as_ref()? {
             Component::Stepper(stepper) => stepper.text(progress.index),
+            Component::Compare(compare) => compare.text(progress.differences),
             component => component.initial_text(),
         })
     }
