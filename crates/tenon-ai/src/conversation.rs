@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -52,7 +53,8 @@ pub enum Status {
 pub struct Conversation {
     pub items: Vec<Item>,
     pub status: Status,
-    pub pending_approval: Option<Approval>,
+    /// 等待用户决定的请求，按到达顺序处理。
+    approvals: VecDeque<Approval>,
     pub usage: Option<Usage>,
     /// 最后一项是仍在接收增量的回复。
     streaming: bool,
@@ -63,7 +65,7 @@ impl Default for Conversation {
         Self {
             items: Vec::new(),
             status: Status::Connecting,
-            pending_approval: None,
+            approvals: VecDeque::new(),
             usage: None,
             streaming: false,
         }
@@ -80,6 +82,10 @@ impl Conversation {
         }
     }
 
+    pub fn pending_approval(&self) -> Option<&Approval> {
+        self.approvals.front()
+    }
+
     pub fn is_streaming(&self) -> bool {
         self.streaming
     }
@@ -90,7 +96,7 @@ impl Conversation {
     }
 
     pub fn resolve_approval(&mut self, decision: Decision) -> Option<Approval> {
-        let approval = self.pending_approval.take()?;
+        let approval = self.approvals.pop_front()?;
         self.items.push(Item::Approval {
             title: approval.title.clone(),
             decision,
@@ -145,7 +151,7 @@ impl Conversation {
                     }
                 }
             }
-            Event::ApprovalRequested(approval) => self.pending_approval = Some(approval),
+            Event::ApprovalRequested(approval) => self.approvals.push_back(approval),
             Event::UsageUpdated(usage) => self.usage = Some(usage),
             Event::TurnCompleted => self.finish(Status::Idle),
             Event::Cancelled => {
@@ -169,7 +175,7 @@ impl Conversation {
 
     fn finish(&mut self, status: Status) {
         self.streaming = false;
-        self.pending_approval = None;
+        self.approvals.clear();
         self.status = status;
         for item in &mut self.items {
             if let Item::Tool { state, .. } = item
@@ -286,7 +292,7 @@ mod tests {
         }));
         conversation.apply(Event::Disconnected("退出".into()));
         assert_eq!(conversation.status, Status::Disconnected);
-        assert!(conversation.pending_approval.is_none());
+        assert!(conversation.pending_approval().is_none());
         assert!(matches!(
             conversation.items[0],
             Item::Tool {

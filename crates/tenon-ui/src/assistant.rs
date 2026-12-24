@@ -588,7 +588,7 @@ impl Assistant {
         let theme = cx.theme();
         let status = match self.conversation.status {
             Status::Connecting if self.session.is_some() => "正在连接…",
-            Status::Running if self.conversation.pending_approval.is_some() => "等待批准",
+            Status::Running if self.conversation.pending_approval().is_some() => "等待批准",
             Status::Running => "正在回复…",
             Status::Disconnected => "会话已结束，新建会话后可继续提问",
             Status::Idle | Status::Connecting => "",
@@ -660,10 +660,9 @@ impl Render for Assistant {
             .bg(cx.theme().title_bar)
             .child(self.render_header(cx))
             .child(div().flex_1().min_h_0().w_full().child(messages))
-            .when_some(
-                self.conversation.pending_approval.as_ref(),
-                |this, approval| this.child(self.render_approval(approval, cx)),
-            )
+            .when_some(self.conversation.pending_approval(), |this, approval| {
+                this.child(self.render_approval(approval, cx))
+            })
             .child(self.render_composer(cx))
     }
 }
