@@ -384,6 +384,20 @@ fn only_the_first_blocks_are_displayed() {
     let large = format!("```tenon-ui\n{}\n```\n", " ".repeat(MAX_BYTES - 1) + "x");
     assert_eq!(display_limit(&large.repeat(8)), usize::MAX);
     assert_eq!(display_limit(&large.repeat(9)), large.len() * 8);
+
+    // 改写双链后，上限仍指向显示文本中的同一个围栏。
+    let source = format!(
+        "[[另一篇笔记]]
+
+{}",
+        block.repeat(MAX_BLOCKS + 1)
+    );
+    let document = Document::prepare(source, |_| Err(""));
+    assert_ne!(document.source, document.display);
+    assert_eq!(
+        document.interactive_limit,
+        Some(display_limit(&document.display))
+    );
 }
 
 #[test]
