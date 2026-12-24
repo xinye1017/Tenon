@@ -10,3 +10,8 @@ publish.workspace = true
 gpui-kit.workspace = true
 tenon-ai.workspace = true
 tenon-core.workspace = true
+
+[dev-dependencies]
+async-channel.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

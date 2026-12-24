@@ -1,3 +1,5 @@
+mod draft;
+
 use std::{
     collections::HashMap,
     fs, io,
@@ -11,7 +13,6 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
-        checkbox::Checkbox,
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -22,11 +23,13 @@ use gpui_kit::{
 };
 use tenon_ai::{
     AgentProvider, Event, Session,
-    context::{DocumentContext, compose},
+    context::{Budget, compose},
     conversation::{Conversation, Item, Status, ToolState, Transcript},
     provider::{Approval, Availability, Decision, Detection, SessionConfig},
 };
-use tenon_core::{markdown::Document, resources::skill_directory};
+use tenon_core::{anchor::TextAnchor, resources::skill_directory};
+
+use draft::{Attachment, Draft};
 
 use crate::{reader::copy_code_button, theme::ReadingStyle};
 
@@ -54,33 +57,8 @@ fn instructions(skill: Option<&Path>, can_read: bool) -> String {
 
 pub enum AssistantEvent {
     ProviderSelected(&'static str),
-}
-
-/// 等待用户确认后随下一个问题发送的文档内容。
-pub struct Attachment {
-    path: String,
-    selection: Option<String>,
-    document: Arc<Document>,
-    include_document: bool,
-}
-
-impl Attachment {
-    pub fn new(path: String, selection: Option<String>, document: Arc<Document>) -> Self {
-        Self {
-            path,
-            selection,
-            document,
-            include_document: false,
-        }
-    }
-
-    fn context(&self) -> DocumentContext {
-        DocumentContext {
-            path: self.path.clone(),
-            selection: self.selection.clone(),
-            document: self.include_document.then(|| self.document.source.clone()),
-        }
-    }
+    /// 用户点击了应用生成的引用。模型输出中的路径与链接不会产生此事件。
+    OpenReference(Box<TextAnchor>),
 }
 
 /// AI 会话侧栏。首次发送消息时才启动 Agent。
@@ -95,7 +73,9 @@ pub struct Assistant {
     session: Option<ActiveSession>,
     transcript: Option<Transcript>,
     document: Option<SharedString>,
-    attachment: Option<Attachment>,
+    draft: Draft,
+    /// 每个问题附带的引用，以 `conversation.items` 的下标为键。
+    sent: HashMap<usize, Vec<Attachment>>,
     workspace: Option<PathBuf>,
     /// 用户允许 Agent 读取工作区；对新会话生效，切换工作区后收回。
     workspace_access: bool,
@@ -106,6 +86,7 @@ pub struct Assistant {
     history: Vec<(PathBuf, SharedString)>,
     _detection: Task<()>,
     _history: Task<()>,
+    _update: Task<()>,
     _subscription: Subscription,
 }
 
@@ -140,7 +121,7 @@ impl Assistant {
             match event {
                 InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                 // 发送按钮的可用状态取决于输入内容。
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => this.draft_changed(cx),
                 _ => {}
             }
         });
@@ -160,7 +141,8 @@ impl Assistant {
             session: None,
             transcript: None,
             document: None,
-            attachment: None,
+            draft: Draft::default(),
+            sent: HashMap::new(),
             workspace: None,
             workspace_access: false,
             focus: cx.focus_handle(),
@@ -170,6 +152,7 @@ impl Assistant {
             history: Vec::new(),
             _detection: Task::ready(()),
             _history: Task::ready(()),
+            _update: Task::ready(()),
             _subscription: subscription,
         };
         this.detect(cx);
@@ -188,14 +171,8 @@ impl Assistant {
         self.workspace = Some(root);
         self.workspace_access = false;
         self.document = None;
-        self.attachment = None;
+        self.draft = Draft::default();
         self.new_conversation(cx);
-    }
-
-    pub fn attach(&mut self, attachment: Attachment, cx: &mut Context<Self>) {
-        self.attachment = Some(attachment);
-        self.focus_requested = true;
-        cx.notify();
     }
 
     fn set_workspace_access(&mut self, allowed: bool, cx: &mut Context<Self>) {
@@ -234,6 +211,7 @@ impl Assistant {
             return;
         }
         self.current = index;
+        self.draft_changed(cx);
         // 不同提供方不共享会话，切换后从新会话开始。
         self.new_conversation(cx);
         if let Some(provider) = self.provider() {
@@ -254,6 +232,7 @@ impl Assistant {
         self.transcript = None;
         self.conversation = conversation;
         self.texts.clear();
+        self.sent.clear();
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
         self.sync(cx);
@@ -322,6 +301,13 @@ impl Assistant {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = self.input.read(cx).value().trim().to_owned();
+        if !prompt.is_empty() && self.can_send() && self.check_draft(cx) {
+            self.send_now(window, cx);
+        }
+    }
+
+    fn send_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self.input.read(cx).value().trim().to_owned();
         if prompt.is_empty() || !self.can_send() {
             return;
         }
@@ -331,15 +317,17 @@ impl Assistant {
                 Err(error) => return self.fail(error, cx),
             }
         }
-        let context = self.attachment.as_ref().map(Attachment::context);
+        let contexts = self.draft.contexts();
         if let Some(active) = &self.session
-            && let Err(error) = active.session.send(compose(&prompt, context.as_ref()))
+            && let Err(error) = active.session.send(compose(&prompt, &contexts))
         {
             return self.fail(error.to_string(), cx);
         }
-        self.attachment = None;
+        let summary: Vec<_> = contexts.iter().map(|context| context.describe()).collect();
+        let attachments = std::mem::take(&mut self.draft).attachments;
+        self.sent.insert(self.conversation.items.len(), attachments);
         self.conversation
-            .push_user(prompt, context.map(|context| context.describe()));
+            .push_user(prompt, (!summary.is_empty()).then(|| summary.join("\n")));
         self.save_transcript();
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -355,6 +343,13 @@ impl Assistant {
                 Status::Connecting => self.session.is_none(),
                 Status::Running | Status::Disconnected => false,
             }
+    }
+
+    /// 草稿为空时才能放回旧问题，以免覆盖正在写的内容。
+    fn can_edit_again(&self, cx: &App) -> bool {
+        self.conversation.status != Status::Running
+            && self.draft.attachments.is_empty()
+            && self.input.read(cx).value().is_empty()
     }
 
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
@@ -629,11 +624,30 @@ impl Assistant {
                 .bg(theme.background)
                 .gap_1()
                 .child(text.clone())
-                .children(
-                    context
-                        .clone()
-                        .map(|context| div().text_xs().text_color(muted).child(context)),
-                )
+                .map(|this| match self.sent.contains_key(&index) {
+                    true => this.children(self.render_sent(index, cx)),
+                    // 重新打开的会话只保存了说明文字。
+                    false => this.children(
+                        context
+                            .clone()
+                            .map(|context| div().text_xs().text_color(muted).child(context)),
+                    ),
+                })
+                .when(self.can_edit_again(cx), |this| {
+                    let text = text.clone();
+                    this.child(
+                        h_flex().child(
+                            Button::new(("edit-again", index))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Undo2)
+                                .tooltip("放回草稿，检查后重新发送")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_again(index, &text, window, cx);
+                                })),
+                        ),
+                    )
+                })
                 .into_any_element(),
             Item::Assistant { text } => {
                 let Some(Some(view)) = self.texts.get(index) else {
@@ -738,75 +752,8 @@ impl Assistant {
             )
     }
 
-    fn render_attachment(
-        &self,
-        attachment: &Attachment,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let recipient = self.provider().map_or("AI", |item| item.name());
-        let characters = attachment.document.source.chars().count();
-        v_flex()
-            .w_full()
-            .p_2()
-            .gap_1()
-            .text_xs()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("将发送给 {recipient}：{}", attachment.path)),
-                    )
-                    .child(
-                        Button::new("remove-attachment")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip("不发送文档内容")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.attachment = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .children(attachment.selection.clone().map(|selection| {
-                div()
-                    .id("attachment-selection")
-                    .max_h(px(96.))
-                    .overflow_y_scroll()
-                    .pl_2()
-                    .border_l_2()
-                    .border_color(theme.border)
-                    .text_color(theme.muted_foreground)
-                    .child(selection)
-            }))
-            .child(
-                Checkbox::new("include-document")
-                    .xsmall()
-                    .label(format!("附带全文（{characters} 字）"))
-                    .checked(attachment.include_document)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        if let Some(attachment) = &mut this.attachment {
-                            attachment.include_document = *checked;
-                            cx.notify();
-                        }
-                    })),
-            )
-    }
-
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let attachment = self
-            .attachment
-            .as_ref()
-            .map(|attachment| self.render_attachment(attachment, cx).into_any_element());
+        let draft = self.render_draft(cx).map(IntoElement::into_any_element);
         let theme = cx.theme();
         let status = match self.conversation.status {
             Status::Connecting if self.session.is_some() => "正在连接…",
@@ -816,7 +763,8 @@ impl Assistant {
             Status::Idle | Status::Connecting => "",
         };
         let status = match (&self.document, status) {
-            (Some(name), "") if self.attachment.is_none() => {
+            (_, "") if self.draft.is_stale() => "发送前请选择保留或更新旧引用".to_owned(),
+            (Some(name), "") if self.draft.attachments.is_empty() => {
                 format!("当前文档：{name}（不会自动发送）")
             }
             _ => status.to_owned(),
@@ -829,13 +777,15 @@ impl Assistant {
                 None => format!("{} tokens", usage.total_tokens),
             });
         let running = self.conversation.status == Status::Running;
-        let empty = self.input.read(cx).value().trim().is_empty();
+        let blocked = self.input.read(cx).value().trim().is_empty()
+            || self.draft.is_stale()
+            || self.draft.budget() == Budget::Exceeded;
         v_flex()
             .w_full()
             .flex_none()
             .p_3()
             .gap_2()
-            .children(attachment)
+            .children(draft)
             .child(Textarea::new(&self.input).disabled(!self.can_send() && !running))
             .child(
                 h_flex()
@@ -861,7 +811,7 @@ impl Assistant {
                             .small()
                             .icon(IconName::ArrowUp)
                             .label("发送")
-                            .disabled(empty || !self.can_send())
+                            .disabled(blocked || !self.can_send())
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                     }),
             )
@@ -894,7 +844,34 @@ impl Render for Assistant {
             .track_focus(&self.focus)
             .bg(cx.theme().title_bar)
             .child(self.render_header(cx))
-            .child(div().flex_1().min_h_0().w_full().child(messages))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(messages)
+                    .when(
+                        !self.conversation.items.is_empty()
+                            && !self.list.is_following_tail()
+                            && self.list.is_scrolled_to_end() == Some(false),
+                        |this| {
+                            this.child(
+                                div().absolute().bottom_2().right_3().child(
+                                    Button::new("scroll-to-latest")
+                                        .small()
+                                        .icon(IconName::ArrowDown)
+                                        .label("回到最新")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.list.scroll_to_end();
+                                            this.list.set_follow_mode(FollowMode::Tail);
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                        },
+                    ),
+            )
             .when_some(self.conversation.pending_approval(), |this, approval| {
                 this.child(self.render_approval(approval, cx))
             })
@@ -965,3 +942,6 @@ fn conversation_title(items: &[Item]) -> Option<SharedString> {
     }
     Some(title.into())
 }
+
+#[cfg(test)]
+mod tests;

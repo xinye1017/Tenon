@@ -7068,7 +7068,9 @@ dependencies = [
 name = "tenon-ui"
 version = "0.1.0-alpha"
 dependencies = [
+ "async-channel",
  "gpui-kit",
+ "tempfile",
  "tenon-ai",
  "tenon-core",
 ]

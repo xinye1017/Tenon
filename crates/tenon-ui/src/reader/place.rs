@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use gpui_kit::{
     base::text::{CaretAffinity, RenderedText},
@@ -7,13 +7,16 @@ use gpui_kit::{
 };
 use tenon_core::anchor::{Located, TextAnchor};
 
-use super::Reader;
+use super::{Reader, ReaderEvent};
 use crate::theme::ReadingStyle;
 
 /// 目标至少有这么高的一部分留在视口内。
 const VISIBLE_HEIGHT: Pixels = px(24.);
 /// 等待目标完成布局的帧数。
 const RESTORE_FRAMES: usize = 30;
+const MARK_DURATION: Duration = Duration::from_secs(2);
+/// 回跳后，引用显示在视口的这个高度，上方留出少量前文。
+const REFERENCE_TOP: f32 = 0.2;
 
 /// 文档中的阅读位置。文档修改后仍可恢复。
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +35,32 @@ impl Place {
     /// 只用于已确认的重命名。
     pub fn rename(&mut self, path: &Path) {
         self.anchor.rename(path);
+    }
+}
+
+/// 正文就绪后要定位的目标。
+pub(super) enum Pending {
+    Restore(Place),
+    Reference {
+        anchor: TextAnchor,
+        /// 跳转前的位置进入历史记录。
+        record: bool,
+    },
+}
+
+impl Pending {
+    fn anchor(&self) -> &TextAnchor {
+        match self {
+            Self::Restore(place) => &place.anchor,
+            Self::Reference { anchor, .. } => anchor,
+        }
+    }
+
+    pub fn rename(&mut self, path: &Path) {
+        match self {
+            Self::Restore(place) => place.rename(path),
+            Self::Reference { anchor, .. } => anchor.rename(path),
+        }
     }
 }
 
@@ -135,7 +164,14 @@ impl Reader {
     /// 回到之前的阅读位置；正文仍在解析时，解析完成后再恢复。
     pub fn restore(&mut self, place: Place, cx: &mut Context<Self>) {
         self.cancel_scroll();
-        self.pending_place = Some(place);
+        self.pending_place = Some(Pending::Restore(place));
+        cx.notify();
+    }
+
+    /// 回到引用的原文并短暂标记。`record` 表示把当前位置记入历史。
+    pub fn reveal_reference(&mut self, anchor: TextAnchor, record: bool, cx: &mut Context<Self>) {
+        self.cancel_scroll();
+        self.pending_place = Some(Pending::Reference { anchor, record });
         cx.notify();
     }
 
@@ -188,14 +224,14 @@ impl Reader {
             return;
         };
         let document = self.document.clone();
-        if place.anchor.is_current(&document) {
-            let located = place.anchor.locate(&document);
+        if place.anchor().is_current(&document) {
+            let located = place.anchor().locate(&document);
             return self.finish_locating(&place, located, window, cx);
         }
         self.locating = cx.spawn_in(window, async move |this, cx| {
             let (located, place, revision) = cx
                 .background_spawn(async move {
-                    (place.anchor.locate(&document), place, document.revision)
+                    (place.anchor().locate(&document), place, document.revision)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -208,30 +244,82 @@ impl Reader {
 
     fn finish_locating(
         &mut self,
-        place: &Place,
+        place: &Pending,
         located: Located,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match located {
-            Located::Found(range) => {
-                let source = (range.start + place.column).min(range.end);
-                self.restoring = Some(Restore {
-                    target: Viewpoint {
-                        offset: self.document.display_offset(source),
-                        top: place.top,
+        let range = match located {
+            Located::Found(range) => range,
+            Located::Ambiguous => {
+                return self.report(
+                    match place {
+                        Pending::Restore(_) => "文件已修改，且有多处相同内容，未恢复之前的阅读位置",
+                        Pending::Reference { .. } => {
+                            "文件已修改，且有多处相同内容，无法确认引用的是哪一处"
+                        }
                     },
-                    frames: 0,
-                    settled: false,
-                });
-                cx.notify();
+                    window,
+                    cx,
+                );
             }
-            Located::Ambiguous => window.push_notification(
-                Notification::info("文件已修改，且有多处相同内容，未恢复之前的阅读位置"),
-                cx,
-            ),
-            Located::Missing => {}
-        }
+            Located::Missing => {
+                if let Pending::Reference { .. } = place {
+                    self.report("引用的原文已改写或删除，无法定位", window, cx);
+                }
+                return;
+            }
+        };
+        let target = match place {
+            Pending::Restore(place) => Viewpoint {
+                offset: self
+                    .document
+                    .display_offset((range.start + place.column).min(range.end)),
+                top: place.top,
+            },
+            Pending::Reference { record, .. } => {
+                if *record && let Some(place) = self.place(cx) {
+                    cx.emit(ReaderEvent::Jumped(place.into()));
+                }
+                let viewport = self.text.read(cx).list_state().viewport_bounds();
+                let shown = self.document.display_offset(range.start)
+                    ..self.document.display_offset(range.end);
+                self.target = Some(shown.start);
+                let offset = shown.start;
+                self.mark(shown, window, cx);
+                Viewpoint {
+                    offset,
+                    top: viewport.size.height * REFERENCE_TOP,
+                }
+            }
+        };
+        self.restoring = Some(Restore {
+            target,
+            frames: 0,
+            settled: false,
+        });
+        cx.notify();
+    }
+
+    fn report(&self, message: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(Notification::info(message), cx);
+    }
+
+    fn mark(
+        &mut self,
+        display: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = self.text.read(cx).rendered_text().range_for_source(display);
+        self.highlight(cx);
+        self._marking = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(MARK_DURATION).await;
+            let _ = this.update(cx, |this, cx| {
+                this.marked = None;
+                this.highlight(cx);
+            });
+        });
     }
 
     fn continue_restoring(&mut self, cx: &mut Context<Self>) {

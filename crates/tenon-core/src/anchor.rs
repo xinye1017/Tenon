@@ -102,6 +102,11 @@ impl TextAnchor {
         self.range.clone()
     }
 
+    /// 创建时所在的小节。
+    pub fn heading(&self) -> Option<&str> {
+        self.heading_path.last().map(String::as_str)
+    }
+
     pub fn is_current(&self, document: &Document) -> bool {
         self.document == document.id && self.revision == document.revision
     }

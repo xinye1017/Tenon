@@ -2,11 +2,14 @@ mod place;
 
 use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
-use crate::theme::ReadingStyle;
+use crate::{quote::Quote, theme::ReadingStyle};
 use gpui_kit::{
-    base::text::{
-        CodeBlock, MarkdownExtensions, MarkdownNode, RangeHighlight, TextView, TextViewState,
-        markdown_ast,
+    base::{
+        ElementExt as _,
+        text::{
+            CodeBlock, MarkdownExtensions, MarkdownNode, RangeHighlight, TextView, TextViewState,
+            markdown_ast,
+        },
     },
     component::{
         ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
@@ -21,7 +24,7 @@ use gpui_kit::{
     *,
 };
 pub use place::Place;
-use place::{LayoutKey, Restore};
+use place::{LayoutKey, Pending, Restore};
 use tenon_core::{
     markdown::{CALLOUTS, Document},
     search::find_matches,
@@ -65,9 +68,7 @@ pub fn init(cx: &mut App) {
 pub enum ReaderEvent {
     OpenLink(SharedString),
     /// 就选区提问；没有选区时针对整篇文档。
-    AskAi {
-        selection: Option<String>,
-    },
+    AskAi(Option<Box<Quote>>),
     /// 用户在文档内跳转，附带跳转前的位置。
     Jumped(Box<Place>),
 }
@@ -108,7 +109,10 @@ pub struct Reader {
     outline_visible: bool,
     available_width: Pixels,
     pending_heading: Option<String>,
-    pending_place: Option<Place>,
+    pending_place: Option<Pending>,
+    /// 刚回跳到的引用，短暂标记。
+    marked: Option<Range<usize>>,
+    _marking: Task<()>,
     /// 最近一次跳转的目标，为 `Document::display` 中的偏移；可见时优先保持它的位置。
     target: Option<usize>,
     layout: Option<LayoutKey>,
@@ -150,6 +154,8 @@ impl Reader {
             available_width: Pixels::MAX,
             pending_heading: None,
             pending_place: None,
+            marked: None,
+            _marking: Task::ready(()),
             target: None,
             layout: None,
             restoring: None,
@@ -209,10 +215,14 @@ impl Reader {
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
         self.images = Arc::new(document.images.clone());
         if self.filled && document.display != self.document.display {
-            let mut place = self.pending_place.take().or_else(|| self.place(cx));
+            let mut place = self
+                .pending_place
+                .take()
+                .or_else(|| self.place(cx).map(Pending::Restore));
             if let Some(place) = &mut place {
                 place.rename(&document.id.path);
             }
+            self.marked = None;
             self.target = None;
             self.restoring = None;
             self.pending_place = place;
@@ -291,8 +301,19 @@ impl Reader {
     }
 
     pub fn ask_ai(&mut self, cx: &mut Context<Self>) {
-        let selection = selection_to_send(self.selected_content(cx));
-        cx.emit(ReaderEvent::AskAi { selection });
+        let quote = self.quote(cx);
+        cx.emit(ReaderEvent::AskAi(quote.map(Box::new)));
+    }
+
+    /// 选区内容。优先引用原文；选区无法对应到原文时引用纯文本。
+    pub fn quote(&self, cx: &App) -> Option<Quote> {
+        self.selected_source_range(cx)
+            .filter(|range| !self.document.source[range.clone()].trim().is_empty())
+            .and_then(|range| Quote::new(&self.document, range))
+            .or_else(|| {
+                let text = self.text.read(cx).selected_text();
+                (!text.trim().is_empty()).then(|| Quote::plain(&text))
+            })
     }
 
     /// 选区的纯文本与原文。
@@ -368,8 +389,7 @@ impl Reader {
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
-        self.text
-            .update(cx, |text, cx| text.clear_range_highlights(cx));
+        self.highlight(cx);
         window.focus(&self.text.read(cx).focus_handle().clone(), cx);
         cx.notify();
     }
@@ -394,33 +414,40 @@ impl Reader {
     }
 
     fn show_match(&mut self, cx: &mut Context<Self>) {
+        self.highlight(cx);
         let Some(find) = &mut self.find else { return };
-        let color = cx.theme().warning;
-        let highlights: Vec<_> = find
-            .matches
-            .iter()
-            .enumerate()
-            .map(|(index, range)| {
+        let Some(range) = find.matches.get(find.current).cloned() else {
+            return;
+        };
+        if let Some(origin) = find.origin.take() {
+            cx.emit(ReaderEvent::Jumped(origin.into()));
+        }
+        self.cancel_scroll();
+        self.target = place::source_offset(&self.text.read(cx).rendered_text(), range.start);
+        self.scroll_into_view(range, cx);
+    }
+
+    /// 标出查找匹配与刚回跳到的引用。
+    fn highlight(&mut self, cx: &mut Context<Self>) {
+        let theme = cx.theme();
+        let (warning, accent) = (theme.warning, theme.ring);
+        let matches = self.find.iter().flat_map(|find| {
+            find.matches.iter().enumerate().map(move |(index, range)| {
                 let opacity = if index == find.current { 0.65 } else { 0.25 };
-                RangeHighlight::new(range.clone(), color.opacity(opacity))
+                RangeHighlight::new(range.clone(), warning.opacity(opacity))
             })
-            .collect();
-        let current = find.matches.get(find.current).cloned();
-        let origin = current.as_ref().and_then(|_| find.origin.take());
+        });
+        let marked = self
+            .marked
+            .iter()
+            .map(|range| RangeHighlight::new(range.clone(), accent.opacity(0.3)));
+        let highlights: Vec<_> = matches.chain(marked).collect();
         self.text.update(cx, |text, cx| {
             // 解析结果刚好更新时范围可能失效，下一次输入会重新查找。
             if text.set_range_highlights(highlights, cx).is_err() {
                 text.clear_range_highlights(cx);
             }
         });
-        if let Some(origin) = origin {
-            cx.emit(ReaderEvent::Jumped(origin.into()));
-        }
-        if let Some(range) = current {
-            self.cancel_scroll();
-            self.target = place::source_offset(&self.text.read(cx).rendered_text(), range.start);
-            self.scroll_into_view(range, cx);
-        }
         cx.notify();
     }
 
@@ -629,18 +656,19 @@ impl Render for Reader {
                                     .upgrade()
                                     .map(|reader| reader.read(cx).selected_content(cx))
                                     .unwrap_or_default();
-                                let selection =
-                                    selection_to_send((plain.clone(), markdown.clone()));
+                                let quote = reader
+                                    .upgrade()
+                                    .and_then(|reader| reader.read(cx).quote(cx));
                                 let target = reader.clone();
-                                let label = if selection.is_some() {
+                                let label = if quote.is_some() {
                                     "就选区询问 AI"
                                 } else {
                                     "就当前文档询问 AI"
                                 };
                                 menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                    let selection = selection.clone();
+                                    let quote = quote.clone();
                                     let _ = target.update(cx, |_, cx| {
-                                        cx.emit(ReaderEvent::AskAi { selection });
+                                        cx.emit(ReaderEvent::AskAi(quote.map(Box::new)));
                                     });
                                 }))
                                 .separator()
@@ -658,19 +686,51 @@ impl Render for Reader {
     }
 }
 
-/// 优先发送原文；选区无法对应到原文时发送纯文本。
-fn selection_to_send((plain, markdown): (String, String)) -> Option<String> {
-    [markdown, plain]
-        .into_iter()
-        .find(|text| !text.trim().is_empty())
-}
-
 fn copy_item(label: &'static str, content: String) -> PopupMenuItem {
     PopupMenuItem::new(label)
         .disabled(content.is_empty())
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
         })
+}
+
+/// 有选区时显示在工具栏中，不改变正文布局。
+pub fn selection_bar(reader: &Entity<Reader>, cx: &App) -> Option<impl IntoElement + use<>> {
+    reader.read(cx).selected_source_range(cx)?;
+    let action = |update: fn(&mut Reader, &mut Context<Reader>)| {
+        let reader = reader.downgrade();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = reader.update(cx, update);
+        }
+    };
+    Some(
+        h_flex()
+            .relative()
+            .flex_none()
+            .gap_1()
+            // 按下按钮不清除选区，否则工具条会在松开之前消失。
+            .keep_text_selection("selection-bar")
+            .child(
+                Button::new("copy-selection")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Copy)
+                    .label("复制")
+                    .on_click(action(|reader, cx| {
+                        let (plain, _) = reader.selected_content(cx);
+                        cx.write_to_clipboard(ClipboardItem::new_string(plain));
+                    })),
+            )
+            .child(
+                Button::new("ask-selection")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Bot)
+                    .label("询问 AI")
+                    .tooltip("就选区询问 AI（Ctrl+L）")
+                    .on_click(action(Reader::ask_ai)),
+            ),
+    )
 }
 
 pub fn outline_button(reader: &Entity<Reader>, cx: &App) -> Button {

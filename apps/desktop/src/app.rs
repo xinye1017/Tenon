@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 use tenon_ai::AgentProvider;
 use tenon_core::{
+    anchor::TextAnchor,
     links::{LinkTarget, resolve_link},
     markdown,
     settings::Settings,
@@ -32,8 +33,9 @@ use tenon_core::{
     workspace::{EntryKind, Workspace, is_markdown},
 };
 use tenon_ui::{
-    assistant::{Assistant, AssistantEvent, Attachment},
+    assistant::{Assistant, AssistantEvent},
     file_tree::{FileTreeEvent, FileTreeView},
+    quote::Quote,
     reader::{self, BlockRenderers, Place, Reader, ReaderEvent},
 };
 
@@ -106,6 +108,8 @@ struct Document {
     fragment: Option<String>,
     /// 读取完成后要恢复的阅读位置。
     place: Option<Place>,
+    /// 读取完成后要回跳到的引用。
+    reference: Option<TextAnchor>,
     _link: Task<()>,
     _load: Task<()>,
 }
@@ -231,12 +235,19 @@ impl Tenon {
                 cx,
             )
         });
-        cx.subscribe(&assistant, |this, _, event, cx| match event {
-            AssistantEvent::ProviderSelected(id) => {
-                this.settings.provider = (*id).to_owned();
-                this.save_settings(cx);
-            }
-        })
+        cx.subscribe_in(
+            &assistant,
+            window,
+            |this, _, event, window, cx| match event {
+                AssistantEvent::ProviderSelected(id) => {
+                    this.settings.provider = (*id).to_owned();
+                    this.save_settings(cx);
+                }
+                AssistantEvent::OpenReference(anchor) => {
+                    this.open_reference((**anchor).clone(), window, cx);
+                }
+            },
+        )
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -398,6 +409,7 @@ impl Tenon {
             content,
             fragment,
             place,
+            reference: None,
             _link: Task::ready(()),
             _load: load,
         });
@@ -434,7 +446,9 @@ impl Tenon {
                             cx.new(|cx| Reader::new(loaded, &BlockRenderers::default(), cx));
                         cx.subscribe(&reader, |this, _, event, cx| match event {
                             ReaderEvent::OpenLink(url) => this.open_link(url.clone(), cx),
-                            ReaderEvent::AskAi { selection } => this.ask_ai(selection.clone(), cx),
+                            ReaderEvent::AskAi(quote) => {
+                                this.ask_ai(quote.as_deref().cloned(), cx);
+                            }
                             ReaderEvent::Jumped(from) => {
                                 this.record_jump((**from).clone());
                                 cx.notify();
@@ -452,6 +466,12 @@ impl Tenon {
                 if let Some(place) = document.place.take() {
                     reader.update(cx, |reader, cx| reader.restore(place, cx));
                 }
+                if let Some(anchor) = document.reference.take() {
+                    reader.update(cx, |reader, cx| reader.reveal_reference(anchor, false, cx));
+                }
+                let current = reader.read(cx).document().clone();
+                self.assistant
+                    .update(cx, |assistant, cx| assistant.document_changed(&current, cx));
                 Content::Markdown(reader)
             }
             Err(_) if !path.exists() => Content::Missing(shown),
@@ -521,6 +541,7 @@ impl Tenon {
     }
 
     fn apply_changes(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        self.refresh_attached(changes, cx);
         let Some(session) = &mut self.session else {
             return;
         };
@@ -763,22 +784,11 @@ impl Tenon {
         }
     }
 
-    fn ask_ai(&mut self, selection: Option<String>, cx: &mut Context<Self>) {
-        let (Some(reader), Some(session)) = (self.reader(), &self.session) else {
-            return;
-        };
-        let Some(document) = &session.document else {
-            return;
-        };
-        let path = document
-            .path
-            .strip_prefix(session.workspace.root())
-            .unwrap_or(&document.path)
-            .display()
-            .to_string();
-        let attachment = Attachment::new(path, selection, reader.read(cx).document().clone());
+    fn ask_ai(&mut self, quote: Option<Quote>, cx: &mut Context<Self>) {
+        let Some(reader) = self.reader() else { return };
+        let document = reader.read(cx).document().clone();
         self.assistant
-            .update(cx, |assistant, cx| assistant.attach(attachment, cx));
+            .update(cx, |assistant, cx| assistant.attach(document, quote, cx));
         if self
             .layout
             .show(Panel::Assistant, self.width, &mut self.settings)
@@ -787,6 +797,78 @@ impl Tenon {
         }
         self.return_focus = Some(self.reading_focus(cx));
         cx.notify();
+    }
+
+    /// 回到引用的原文。来源必须是当前工作区中的文件。
+    fn open_reference(&mut self, anchor: TextAnchor, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let root = session.workspace.root();
+        let path = root.join(&anchor.document.path);
+        if anchor.document.workspace != root || session.workspace.ensure_inside(&path).is_err() {
+            return self.show_notice("引用的文件不在当前工作区中".into(), cx);
+        }
+        match self.reader() {
+            Some(reader) if self.is_showing(&path) => {
+                reader.update(cx, |reader, cx| reader.reveal_reference(anchor, true, cx));
+            }
+            _ => {
+                self.navigate(path, None, cx);
+                let document = self
+                    .session
+                    .as_mut()
+                    .and_then(|session| session.document.as_mut());
+                if let Some(document) = document {
+                    document.reference = Some(anchor);
+                }
+            }
+        }
+        self.return_focus = None;
+        self.close_cover(window, cx);
+        window.focus(&self.reading_focus(cx), cx);
+    }
+
+    /// 重新读取草稿引用、但没有打开的文件，以便提示引用已过时。
+    fn refresh_attached(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let root = session.workspace.root().to_owned();
+        for (from, to) in &changes.renames {
+            if let (Ok(from), Ok(to)) = (from.strip_prefix(&root), to.strip_prefix(&root)) {
+                self.assistant
+                    .update(cx, |assistant, cx| assistant.document_renamed(from, to, cx));
+            }
+        }
+        let paths: Vec<_> = self
+            .assistant
+            .read(cx)
+            .attached_documents()
+            .map(|id| root.join(&id.path))
+            .filter(|path| !self.is_showing(path))
+            .filter(|path| {
+                changes.rescan
+                    || changes
+                        .paths
+                        .iter()
+                        .any(|changed| path.starts_with(changed))
+            })
+            .collect();
+        for path in paths {
+            let workspace = session.workspace.clone();
+            cx.spawn(async move |this, cx| {
+                let loaded = cx
+                    .background_spawn(async move { markdown::Document::load(&workspace, &path) })
+                    .await;
+                // 文件被删除时，草稿仍可发送用户确认过的内容。
+                if let Ok(document) = loaded {
+                    let document = Arc::new(document);
+                    let _ = this.update(cx, |this, cx| {
+                        this.assistant.update(cx, |assistant, cx| {
+                            assistant.document_changed(&document, cx)
+                        });
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     fn render_toolbar(&self, shown: Arrangement, cx: &mut Context<Self>) -> impl IntoElement {
@@ -843,6 +925,10 @@ impl Tenon {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(self.breadcrumb()),
+            )
+            .children(
+                self.reader()
+                    .and_then(|reader| reader::selection_bar(&reader, cx)),
             )
             .children(
                 self.reader()

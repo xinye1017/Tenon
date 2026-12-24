@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use tenon_core::{settings::Settings, watcher::Changes};
 
-use super::{Display, History, Panel, Tenon, Visit, rename_path};
+use super::{Display, History, Panel, Quote, Tenon, Visit, rename_path};
 
 /// 用合成样本的副本打开应用的完整视图。设置写入临时目录，并禁止启动本机安装的 Agent。
 struct App<'a> {
@@ -371,6 +371,71 @@ fn scrolling_discards_a_pending_restore(cx: &mut TestAppContext) {
     });
     app.scroll(40.);
     app.assert_top("字符不在窗口中", top - 40.);
+}
+
+impl App<'_> {
+    fn quote(&self, text: &str) -> Quote {
+        self.view.read_with(self.cx, |view, cx| {
+            let reader = view.reader().unwrap();
+            let document = reader.read(cx).document().clone();
+            let start = document.source.find(text).unwrap();
+            Quote::new(&document, start..start + text.len()).unwrap()
+        })
+    }
+
+    fn open_reference(&mut self, quote: &Quote) {
+        let anchor = quote.anchor().unwrap().clone();
+        self.view.clone().update_in(self.cx, |view, window, cx| {
+            view.open_reference(anchor, window, cx);
+        });
+        self.settle();
+    }
+}
+
+#[gpui_kit::test]
+fn a_reference_returns_to_its_text_and_back(cx: &mut TestAppContext) {
+    let mut app = App::open(720., cx);
+    app.settle();
+    let line = "时间复杂度为 O(n)";
+    let quote = app.quote(line);
+    let title = app.assert_visible("逐个枚举子串");
+    app.press("ctrl-j");
+    app.open_reference(&quote);
+    assert_eq!(app.shown(), (Display::Hidden, Display::Hidden));
+    assert!(app.reading());
+    app.assert_visible(line);
+    app.press("alt-left");
+    app.settle();
+    app.assert_top("逐个枚举子串", title);
+
+    app.navigate("双指针.md");
+    app.settle();
+    app.open_reference(&quote);
+    app.assert_visible(line);
+}
+
+#[gpui_kit::test]
+fn a_reference_from_another_workspace_is_refused(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    let mut document = app.view.read_with(app.cx, |view, cx| {
+        (**view.reader().unwrap().read(cx).document()).clone()
+    });
+    for (workspace, path) in [("elsewhere", "滑动窗口.md"), ("", "../../outside.md")] {
+        if workspace.is_empty() {
+            document.id.workspace = app.data.path().join("vault");
+        } else {
+            document.id.workspace = workspace.into();
+        }
+        document.id.path = path.into();
+        let quote = Quote::new(&document, 0..document.source.find('\n').unwrap()).unwrap();
+        let before = app.view.read_with(app.cx, |view, _| view.breadcrumb());
+        app.open_reference(&quote);
+        app.view.read_with(app.cx, |view, _| {
+            assert!(view.notice.is_some());
+            assert_eq!(view.breadcrumb(), before);
+        });
+    }
 }
 
 impl App<'_> {
