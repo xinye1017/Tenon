@@ -14,6 +14,7 @@ use std::{
 };
 
 use crate::{
+    assets,
     layout::{ASSISTANT_RANGE, Arrangement, Display, Layout, Panel, READING_MIN, TREE_RANGE, View},
     themes::{self, Themes, ThemesEvent},
 };
@@ -25,6 +26,7 @@ use gpui_kit::{
         TitleBar,
         button::{Button, ButtonVariants as _},
         h_flex,
+        menu::{DropdownMenu as _, PopupMenuItem},
         resizable::{ResizableState, h_resizable, resizable_panel},
         v_flex,
     },
@@ -50,6 +52,7 @@ use tenon_ui::{
     playground::{Playground, PlaygroundEvent},
     quote::Quote,
     reader::{self, Place, Reader, ReaderEvent},
+    surface,
 };
 
 actions!(
@@ -425,6 +428,7 @@ impl Tenon {
             _subscription: subscription,
         });
         self.save_settings(cx);
+        self.scan_files(cx);
         cx.notify();
     }
 
@@ -840,7 +844,18 @@ impl Tenon {
         for (from, to) in &changes.renames {
             session.tabs.rename(from, to, session.workspace.root());
         }
+        let refresh_files = session.files.as_ref().is_some_and(|files| {
+            changes.rescan
+                || !changes.renames.is_empty()
+                || changes
+                    .paths
+                    .iter()
+                    .any(|path| !path.exists() || !files.iter().any(|file| file.path == *path))
+        });
         let Some(document) = &mut session.document else {
+            if refresh_files {
+                self.scan_files(cx);
+            }
             return;
         };
         for (from, to) in &changes.renames {
@@ -859,6 +874,9 @@ impl Tenon {
         }
         let path = document.path.clone();
         self.name_document(&path, cx);
+        if refresh_files {
+            self.scan_files(cx);
+        }
         cx.notify();
     }
 
@@ -1187,7 +1205,10 @@ impl Tenon {
 
     fn render_toolbar(&self, shown: Arrangement, cx: &mut Context<Self>) -> impl IntoElement {
         let reading = self.layout.focused_reading;
-        let theme = cx.theme();
+        let (title_bar, border, foreground) = {
+            let theme = cx.theme();
+            (theme.title_bar, theme.border, theme.foreground)
+        };
         let can_step = |offset| {
             self.session
                 .as_ref()
@@ -1195,6 +1216,8 @@ impl Tenon {
         };
         let home = self.on_home();
         let open = self.session.is_some() && !home;
+        let has_reader_actions = !home && self.reader().is_some() && !self.playground_visible
+            || self.active_reader(cx).is_some();
         let bar = h_flex()
             .size_full()
             .min_w_0()
@@ -1205,6 +1228,13 @@ impl Tenon {
                     cx.stop_propagation();
                 }
             })
+            .child(
+                div()
+                    .pl_1()
+                    .pr_1p5()
+                    .flex_none()
+                    .child(assets::brand_mark(px(16.), foreground)),
+            )
             .child(
                 Button::new("home-button")
                     .debug_selector(|| "home-button".into())
@@ -1233,33 +1263,25 @@ impl Tenon {
                 )
             })
             .when(open, |this| {
-                this.child(
-                    Button::new("back")
-                        .ghost()
-                        .icon(IconName::ArrowLeft)
-                        .tooltip("后退（Alt+←）")
-                        .disabled(!can_step(-1))
-                        .on_click(cx.listener(|this, _, _, cx| this.step_history(-1, cx))),
-                )
-                .child(
-                    Button::new("forward")
-                        .ghost()
-                        .icon(IconName::ArrowRight)
-                        .tooltip("前进（Alt+→）")
-                        .disabled(!can_step(1))
-                        .on_click(cx.listener(|this, _, _, cx| this.step_history(1, cx))),
-                )
+                this.child(surface::hairline_v(cx))
+                    .child(
+                        Button::new("back")
+                            .ghost()
+                            .icon(IconName::ArrowLeft)
+                            .tooltip("后退（Alt+←）")
+                            .disabled(!can_step(-1))
+                            .on_click(cx.listener(|this, _, _, cx| this.step_history(-1, cx))),
+                    )
+                    .child(
+                        Button::new("forward")
+                            .ghost()
+                            .icon(IconName::ArrowRight)
+                            .tooltip("前进（Alt+→）")
+                            .disabled(!can_step(1))
+                            .on_click(cx.listener(|this, _, _, cx| this.step_history(1, cx))),
+                    )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px_2()
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(self.breadcrumb()),
-            )
+            .child(self.render_breadcrumb(cx))
             .children(
                 self.active_reader(cx)
                     .map(|reader| reader::outline_button(&reader, cx)),
@@ -1286,8 +1308,22 @@ impl Tenon {
                     )
                 },
             )
-            .when(!reading, |this| {
+            .when(!reading && open, |this| {
                 this.child(
+                    Button::new("quick-jump")
+                        .ghost()
+                        .icon(IconName::Search)
+                        .tooltip("快速跳转（Ctrl+P）")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_jump(false, window, cx);
+                        })),
+                )
+            })
+            .when(!reading, |this| {
+                this.when(open || has_reader_actions, |this| {
+                    this.child(surface::hairline_v(cx))
+                })
+                .child(
                     Button::new("toggle-playground")
                         .ghost()
                         .debug_selector(|| "toggle-playground".into())
@@ -1311,6 +1347,7 @@ impl Tenon {
                             })),
                     )
                 })
+                .child(surface::hairline_v(cx))
                 .child(themes::menu_button(&self.themes))
                 .child(
                     Button::new("open-folder")
@@ -1341,19 +1378,22 @@ impl Tenon {
         TitleBar::new()
             .h(TOOLBAR_HEIGHT)
             .pl_2()
-            .bg(theme.title_bar)
-            .border_color(theme.border)
+            .bg(title_bar)
+            .border_color(border)
             .child(bar)
     }
 
     fn render_cover(&self, panel: Panel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let (title_bar, border, muted) = {
+            let theme = cx.theme();
+            (theme.title_bar, theme.border, theme.muted_foreground)
+        };
         let (title, content) = match panel {
             Panel::Tree => (
                 "文件",
                 self.session
                     .as_ref()
-                    .map(|session| tree_panel(session, cx).into_any_element()),
+                    .map(|session| self.render_tree_panel(session, cx).into_any_element()),
             ),
             Panel::Assistant => ("AI 对话", Some(self.assistant.clone().into_any_element())),
         };
@@ -1368,8 +1408,8 @@ impl Tenon {
             })
             .w(width)
             .occlude()
-            .bg(theme.title_bar)
-            .border_color(theme.border)
+            .bg(title_bar)
+            .border_color(border)
             .shadow_lg()
             .child(
                 h_flex()
@@ -1380,9 +1420,9 @@ impl Tenon {
                     .pr_2()
                     .py_1()
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(border)
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child(title)
                     .child(
                         Button::new("close-cover")
@@ -1399,6 +1439,7 @@ impl Tenon {
             .focus_trap("cover", &self.cover_focus)
     }
 
+    #[cfg(test)]
     fn breadcrumb(&self) -> SharedString {
         if self.on_home() {
             return "主页".into();
@@ -1419,6 +1460,109 @@ impl Tenon {
             );
         }
         parts.join("  ›  ").into()
+    }
+
+    /// 渲染顶栏面包屑：文件夹节点点击后弹出同目录可读文件列表（仅读取后台缓存，不触发磁盘 I/O）。
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let container = h_flex()
+            .flex_1()
+            .min_w_0()
+            .px_2()
+            .gap_0p5()
+            .items_center()
+            .overflow_hidden()
+            .text_sm();
+        if self.on_home() {
+            return container.child(div().text_color(theme.muted_foreground).child("主页"));
+        }
+        let Some(session) = &self.session else {
+            return container.child(div().text_color(theme.muted_foreground).child("Tenon"));
+        };
+        let root = session.workspace.root().to_owned();
+        let files = session.files.clone();
+        let mut folders: Vec<(String, PathBuf)> = vec![(session.workspace.name(), root.clone())];
+        let mut current_file: Option<String> = None;
+        if let Some(relative) = session
+            .document
+            .as_ref()
+            .and_then(|document| document.path.strip_prefix(&root).ok())
+        {
+            let parts: Vec<_> = relative
+                .iter()
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect();
+            if let Some((last, parents)) = parts.split_last() {
+                let mut acc = root.clone();
+                for part in parents {
+                    acc = acc.join(part);
+                    folders.push((part.clone(), acc.clone()));
+                }
+                current_file = Some(last.clone());
+            }
+        }
+        let chevron_color = theme.muted_foreground.opacity(0.6);
+        let view = cx.weak_entity();
+        let mut row = container;
+        let folder_count = folders.len();
+        for (index, (label, folder_path)) in folders.into_iter().enumerate() {
+            if index > 0 {
+                row = row.child(
+                    Icon::new(IconName::ChevronRight)
+                        .xsmall()
+                        .flex_none()
+                        .text_color(chevron_color),
+                );
+            }
+            let is_leaf = current_file.is_none() && index + 1 == folder_count;
+            let siblings = sibling_files(files.as_deref().map(Vec::as_slice), &folder_path);
+            let view = view.clone();
+            let active_path = session.document.as_ref().map(|doc| doc.path.clone());
+            let button = Button::new(("crumb", index))
+                .ghost()
+                .xsmall()
+                .max_w(px(180.))
+                .when(is_leaf, |this| this.text_color(theme.foreground))
+                .when(!is_leaf, |this| this.text_color(theme.muted_foreground))
+                .label(label)
+                .disabled(siblings.is_empty())
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (name, path) in &siblings {
+                        let view = view.clone();
+                        let path = path.clone();
+                        let checked = active_path.as_ref() == Some(&path);
+                        menu =
+                            menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                                move |_, _, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.navigate(path.clone(), None, cx);
+                                    });
+                                },
+                            ));
+                    }
+                    menu
+                });
+            row = row.child(button);
+        }
+        if let Some(file_name) = current_file {
+            row = row
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .xsmall()
+                        .flex_none()
+                        .text_color(chevron_color),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .px_1()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child(file_name),
+                );
+        }
+        row
     }
 
     fn render_document(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
@@ -1648,12 +1792,77 @@ fn load_image(workspace: Workspace, path: PathBuf, cx: &mut Context<Tenon>) -> T
     })
 }
 
-fn tree_panel(session: &Session, cx: &App) -> impl IntoElement + use<> {
-    div()
-        .size_full()
-        .py_2()
-        .bg(cx.theme().title_bar)
-        .child(session.tree.clone())
+/// 从已缓存的文件列表中取出某个文件夹的直属可读文件，最多 30 项。
+pub(super) fn sibling_files(files: Option<&[File]>, folder: &Path) -> Vec<(String, PathBuf)> {
+    let Some(files) = files else {
+        return Vec::new();
+    };
+    let mut found: Vec<_> = files
+        .iter()
+        .filter(|file| {
+            file.path.parent() == Some(folder) && (is_markdown(&file.path) || is_text(&file.path))
+        })
+        .filter_map(|file| {
+            let name = file.path.file_name()?.to_string_lossy().into_owned();
+            Some((name, file.path.clone()))
+        })
+        .collect();
+    found.sort_by_key(|a| a.0.to_lowercase());
+    found.truncate(30);
+    found
+}
+
+impl Tenon {
+    fn render_tree_panel(
+        &self,
+        session: &Session,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .bg(theme.title_bar)
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(34.))
+                    .flex_none()
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(session.workspace.name()),
+                    )
+                    .child(
+                        Button::new("tree-quick-jump")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Search)
+                            .tooltip("快速跳转文件（Ctrl+P）")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_jump(false, window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .py_1p5()
+                    .child(session.tree.clone()),
+            )
+    }
 }
 
 fn message(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
@@ -1759,7 +1968,7 @@ impl Render for Tenon {
                             .fixed()
                             .visible(shown.tree == Display::Docked)
                             .when(shown.tree == Display::Docked, |this| {
-                                this.child(tree_panel(session, cx))
+                                this.child(self.render_tree_panel(session, cx))
                             }),
                     )
                     .child(

@@ -80,7 +80,7 @@ impl Tenon {
     }
 
     /// 先用上次的列表，后台重新列出后替换。
-    fn scan_files(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scan_files(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &self.session else {
             return;
         };

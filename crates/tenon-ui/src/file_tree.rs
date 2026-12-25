@@ -240,6 +240,7 @@ impl FileTreeView {
         let row = &self.tree.rows()[index];
         let theme = cx.theme();
         let selected = self.selected.as_ref() == Some(&row.entry.path);
+        let is_dir = row.entry.kind == EntryKind::Directory;
         let icon = match row.entry.kind {
             EntryKind::Directory if row.expanded => IconName::FolderOpen,
             EntryKind::Directory => IconName::Folder,
@@ -248,30 +249,70 @@ impl FileTreeView {
             EntryKind::Link => IconName::ExternalLink,
         };
         let muted = matches!(row.entry.kind, EntryKind::File | EntryKind::Link);
+        let icon_color = if selected && row.entry.kind == EntryKind::Markdown {
+            theme.primary
+        } else {
+            theme.muted_foreground
+        };
+        let chevron: AnyElement = if is_dir {
+            Icon::new(if row.expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .size(px(12.))
+            .flex_none()
+            .text_color(theme.muted_foreground.opacity(0.75))
+            .into_any_element()
+        } else {
+            div().w(px(12.)).flex_none().into_any_element()
+        };
+        let guide_color = theme.border.opacity(0.7);
+        let guides = (0..row.depth).map(|level| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(INDENT * level as f32 + px(14.))
+                .w(px(1.))
+                .bg(guide_color)
+        });
         h_flex()
             .id(index)
+            .relative()
             .w_full()
             .h(ROW_HEIGHT)
             .flex_none()
-            .pl(INDENT * row.depth as f32 + px(10.))
+            .pl(INDENT * row.depth as f32 + px(8.))
             .pr_2()
-            .gap_2()
+            .gap_1p5()
             .text_sm()
-            .rounded(theme.radius)
+            .rounded(px(6.))
             .when(muted, |this| this.text_color(theme.muted_foreground))
             .map(|this| {
                 if selected {
                     this.bg(theme.selection)
+                        .text_color(theme.foreground)
+                        .font_weight(FontWeight::MEDIUM)
                 } else {
                     this.hover(|style| style.bg(theme.foreground.opacity(0.06)))
                 }
             })
-            .child(
-                Icon::new(icon)
-                    .small()
-                    .flex_none()
-                    .text_color(theme.muted_foreground),
-            )
+            .children(guides)
+            .when(selected, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(6.))
+                        .bottom(px(6.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(theme.primary),
+                )
+            })
+            .child(chevron)
+            .child(Icon::new(icon).small().flex_none().text_color(icon_color))
             .child(
                 div()
                     .min_w_0()

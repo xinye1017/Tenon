@@ -8,4 +8,5 @@ pub mod playground;
 pub mod quick_open;
 pub mod quote;
 pub mod reader;
+pub mod surface;
 pub mod theme;
