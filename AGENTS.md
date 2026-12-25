@@ -5,8 +5,8 @@
 ## 阶段执行与交接协议（必读）
 
 1. **执行前先盘点进度**：开始任何编码前，必须先读取 `docs/progress.md` 并检查当前目录结构与 `git status`，确认已完成内容、锁定依赖和遗留问题，禁止在未核实的情况下重复实现或覆盖已有成果。
-2. **严格按指定阶段执行**：只执行用户本轮明确指定的里程碑（例如 `M0`、`M1`），未获用户明确指令前，**禁止擅自提前开发后续里程碑的功能**。
-3. **达到 Gate 立即终止**：完成当前里程碑的交付物并跑通对应验证后，**必须立即停止**，不要继续推进下一阶段。
+2. **严格按指定阶段执行**：只执行用户本轮明确指定的里程碑（例如 `P5-0`、`P5-1`），未获用户明确指令前，**禁止擅自提前开发后续里程碑的功能**。
+3. **到授权终点停止**：用户授权的范围完成并跑通对应验证后停止，不要继续推进下一阶段。
 4. **必须留下交接记录**：停止前更新 `docs/progress.md`，写明：
    - 本阶段已完成项与关键文件改动
    - 实际执行的验证命令与真实结果（PASS / FAIL / NOT RUN）
@@ -16,11 +16,11 @@
 ## 1. 项目定位与当前阶段
 - **项目**：Tenon（榫）— 本地优先、AI 原生的个人知识工作台（Windows x64 首发）。
 - **技术栈**：Pure Rust + GPUI（优先复用 `gpui-kit`）+ TOML 主题 + 本地 Agent（Codex App Server / Claude Agent ACP）。
-- **当前阶段**：Phase 01–04 的只读交付与自动项已完成，并已合并到 `main`。正在按用户真机报告逐个 PR 修复，顺序见 `docs/progress.md` 的“真机报告与修复”；真实 Provider 与人工体验仍待用户验收，步骤见 `docs/manual-checklist.md`。P4-5b（真实文件移动）未获授权，禁止实现。
+- **当前阶段**：Phase 05（主页与收藏），任务书为 `docs/phase-05-home-capture.md`，用户已授权 P5-0 至 P5-9 连续推进，每个工作包一个堆叠 PR。Phase 01–04 与真机报告的修复已完成；真实 Provider 与真机体验仍待用户验收，步骤见 `docs/manual-checklist.md`。P4-5b（移动已有文件）与 Phase 06 及以后未获授权，禁止实现。
 - **进度追踪**：每次开始与结束任务前，必须读写 `docs/progress.md`。
 
 ## 2. 不可违背的红线（Hard Constraints）
-1. **Files First & Read-only by default**：绝不修改、重命名或写入用户工作区内的原始 Markdown/附件，不强制注入 Front Matter，不建正文数据库。
+1. **Files First & Read-only by default**：已有文件一律不修改、不移动、不重命名、不覆盖、不删除；不强制注入 Front Matter，不建正文数据库。唯一的写入例外：用户主动收藏的内容，可以在用户选定的收件箱中**新建**文件，边界见 `docs/adr/0006-inbox-writes.md`。没有选定收件箱时不得写入任何位置；模型、网页内容与文件事件不能触发写入。
 2. **No WebView**：严禁引入 Electron、Tauri、WebView、Chromium 或 HTML/CSS 渲染作为核心 UI。
 3. **No MCP Required**：Agent 协作走 `Skill First + CLI First`，不搭建 MCP Server。
 4. **Windows 进程清理**：`tenon-ai` 启动的外部 Agent 子进程树必须由 **Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)** 托管，禁止仅靠 `Child::kill()`。
@@ -30,12 +30,12 @@
 ## 3. 工作区结构
 - `apps/desktop`：GPUI 主窗口与界面状态组合
 - `apps/cli`：诊断与校验 CLI（`doctor` / `markdown check` / `theme validate`）
-- `crates/tenon-core`：工作区/文件系统、Markdown 语义层、TOML 主题加载与校验
+- `crates/tenon-core`：工作区/文件系统、Markdown 语义层、TOML 主题加载与校验、收藏任务与收件箱写入
 - `crates/tenon-ai`：Provider 抽象、会话管理、Windows Job Object 进程托管、协议适配
 - `crates/tenon-ui`：GPUI 原生组件、阅读器与 AI 对话视图
 
 ## 4. 关键降级与范围边界
-- **只做阅读器 + 自定义 TOML 样式 + AI 对话**：不做富文本编辑、不做智能 UI 编译器、不做自动分类、不做插件运行时。
+- **不做**：富文本编辑、智能 UI 编译器、自动归档、插件运行时。
 - **选区降级出口**：若 `gpui-kit` 暂不支持跨块自由选区，允许第一阶段退化为“按块/段落选中 + 局部纯文本复制 + 发送段落给 AI”，不得手写排版引擎导致卡死。
 - **主题系统**：`[app]` 与 `[markdown]` 合并在单一 TOML 文件中，支持热重载；不做设置页可视化主题编辑器。
 - **双 Provider 拆分**：首选 Provider 为 P0（M4b），第二 Provider 为 P1（M4c）。
@@ -50,7 +50,7 @@ cargo build --release --locked
 ```
 
 ## 6. 工作流要求
-1. 严格按 `M0 -> M1 -> M2 -> M3 -> M4a -> M4b -> M4c -> M5 -> M6` 顺序推进，先过当前 Gate 再进下一步。
+1. 按当前任务书的工作包顺序推进，每个工作包一个 PR。提交前只跑本地检查；全部写完后统一处理 CI。
 2. 架构决策与依赖锁定写入 `docs/adr/`，执行结果与阻塞项记录在 `docs/progress.md`。
 3. 遇到无法按原计划实现的底层限制（如 GPUI Windows 渲染/IME 问题），先向用户汇报并提出降级方案，禁止擅自切换技术栈。
 
