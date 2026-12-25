@@ -75,7 +75,11 @@ pub fn init(cx: &mut App) {
 }
 
 pub enum ReaderEvent {
-    OpenLink(SharedString),
+    OpenLink {
+        url: SharedString,
+        /// 按住 Ctrl 点击。
+        new_tab: bool,
+    },
     /// 就选区提问；没有选区时针对整篇文档。
     AskAi(Option<Box<Quote>>),
     /// 用户在文档内跳转，附带跳转前的位置。
@@ -669,8 +673,9 @@ impl Reader {
                 move |block, _, cx| code_block_actions(block, explain, cx)
             })
             .link_tooltip(|url, window, cx| Tooltip::new(link_description(url)).build(window, cx))
-            .on_link_click(move |url, _, _, cx| {
-                let _ = reader.update(cx, |_, cx| cx.emit(ReaderEvent::OpenLink(url.clone())));
+            .on_link_click(move |url, _, window, cx| {
+                let (url, new_tab) = (url.clone(), window.modifiers().control);
+                let _ = reader.update(cx, |_, cx| cx.emit(ReaderEvent::OpenLink { url, new_tab }));
             })
     }
 }

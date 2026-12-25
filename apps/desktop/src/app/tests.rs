@@ -38,6 +38,7 @@ impl<'a> App<'a> {
         cx.update(|cx| {
             gpui_kit::init(cx);
             tenon_ui::file_tree::init(cx);
+            tenon_ui::quick_open::init(cx);
             tenon_ui::reader::init(cx);
             super::init(cx);
         });

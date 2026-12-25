@@ -6,6 +6,7 @@ pub mod check;
 pub mod document;
 pub mod error;
 pub mod file_tree;
+pub mod finder;
 pub mod html;
 pub mod inbox;
 pub mod interactive;

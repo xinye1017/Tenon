@@ -4,6 +4,8 @@ mod background;
 mod bench;
 mod captures;
 mod home;
+mod jump;
+mod tabs;
 
 use std::{
     ops::Range,
@@ -32,6 +34,7 @@ use gpui_kit::{
 use tenon_ai::AgentProvider;
 use tenon_core::{
     anchor::TextAnchor,
+    finder::File,
     links::{LinkTarget, check_image, is_image, resolve_link},
     markdown,
     settings::Settings,
@@ -70,6 +73,11 @@ const COVER_MARGIN: Pixels = px(48.);
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-o", OpenFolder, None),
+        KeyBinding::new("ctrl-p", jump::JumpToFile, None),
+        KeyBinding::new("ctrl-k", jump::RunCommand, None),
+        KeyBinding::new("ctrl-w", tabs::CloseTab, None),
+        KeyBinding::new("ctrl-tab", tabs::NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", tabs::PreviousTab, None),
         KeyBinding::new("ctrl-b", ToggleTree, None),
         KeyBinding::new("ctrl-j", ToggleAssistant, None),
         KeyBinding::new("f11", ToggleFocusedReading, None),
@@ -90,6 +98,7 @@ pub struct Tenon {
     organizing: bool,
     home: home::Home,
     captures: captures::Captures,
+    jump: jump::Jump,
     #[cfg(windows)]
     background: background::Background,
     session: Option<Session>,
@@ -122,7 +131,9 @@ struct Session {
     /// 用户首次打开整理页时才创建。
     organizer: Option<Entity<Organizer>>,
     document: Option<Document>,
-    history: History,
+    tabs: tabs::Tabs,
+    /// 上次列出的全部文件，供快速跳转使用。
+    files: Option<Arc<Vec<File>>>,
     _watcher: Option<WorkspaceWatcher>,
     _tasks: Vec<Task<()>>,
     _subscription: Subscription,
@@ -314,6 +325,7 @@ impl Tenon {
             organizing: false,
             home: home::Home::default(),
             captures: captures::Captures::default(),
+            jump: jump::Jump::default(),
             #[cfg(windows)]
             background: background::Background::new(window),
             session: None,
@@ -360,6 +372,9 @@ impl Tenon {
                     this.show_notice("Tenon 不跟随符号链接或目录联接".into(), cx);
                 }
                 FileTreeEvent::Open(entry) => {
+                    if window.modifiers().control {
+                        this.add_tab(cx);
+                    }
                     this.navigate(entry.path.clone(), None, cx);
                     // 原来的阅读器已被替换。
                     this.return_focus = None;
@@ -394,7 +409,8 @@ impl Tenon {
             tree,
             organizer: None,
             document: None,
-            history: History::default(),
+            tabs: tabs::Tabs::default(),
+            files: None,
             _watcher: watcher,
             _tasks: tasks,
             _subscription: subscription,
@@ -406,7 +422,7 @@ impl Tenon {
     fn navigate(&mut self, path: PathBuf, fragment: Option<String>, cx: &mut Context<Self>) {
         self.leave_place(cx);
         if let Some(session) = &mut self.session {
-            session.history.visit(path.clone());
+            session.tabs.history_mut().visit(path.clone());
             self.show_document(path, fragment, None, cx);
         }
     }
@@ -414,7 +430,7 @@ impl Tenon {
     fn leave_place(&mut self, cx: &App) {
         let place = self.reader().and_then(|reader| reader.read(cx).place(cx));
         if let Some(session) = &mut self.session {
-            session.history.leave(place);
+            session.tabs.history_mut().leave(place);
         }
     }
 
@@ -422,8 +438,9 @@ impl Tenon {
         if let Some(session) = &mut self.session
             && let Some(document) = &session.document
         {
-            session.history.leave(Some(from));
-            session.history.push(document.path.clone());
+            let history = session.tabs.history_mut();
+            history.leave(Some(from));
+            history.push(document.path.clone());
         }
     }
 
@@ -435,7 +452,7 @@ impl Tenon {
         let Some((path, place)) = self
             .session
             .as_mut()
-            .and_then(|session| session.history.step(offset))
+            .and_then(|session| session.tabs.history_mut().step(offset))
             .map(|visit| (visit.path.clone(), visit.place.clone()))
         else {
             return;
@@ -535,7 +552,9 @@ impl Tenon {
                         let reader =
                             cx.new(|cx| Reader::new(loaded, BlockRenderers::new(interactive), cx));
                         cx.subscribe(&reader, |this, _, event, cx| match event {
-                            ReaderEvent::OpenLink(url) => this.open_link(url.clone(), cx),
+                            ReaderEvent::OpenLink { url, new_tab } => {
+                                this.open_link(url.clone(), *new_tab, cx);
+                            }
                             ReaderEvent::AskAi(quote) => {
                                 this.ask_ai(quote.as_deref().cloned(), cx);
                             }
@@ -578,7 +597,7 @@ impl Tenon {
         cx.notify();
     }
 
-    fn open_link(&mut self, url: SharedString, cx: &mut Context<Self>) {
+    fn open_link(&mut self, url: SharedString, new_tab: bool, cx: &mut Context<Self>) {
         let Some(session) = &mut self.session else {
             return;
         };
@@ -590,7 +609,12 @@ impl Tenon {
             let target = cx
                 .background_spawn(async move { resolve_link(&workspace, &path, &url) })
                 .await;
-            let _ = this.update(cx, |this, cx| this.follow(target, cx));
+            let _ = this.update(cx, |this, cx| {
+                if new_tab && matches!(target, LinkTarget::Document { .. } | LinkTarget::File(_)) {
+                    this.add_tab(cx);
+                }
+                this.follow(target, cx);
+            });
         });
     }
 
@@ -689,6 +713,14 @@ impl Tenon {
         self.layout.focused_reading = false;
         self.close_cover(window, cx);
         cx.notify();
+    }
+
+    fn toggle_playground(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playground_visible {
+            self.hide_playground(window, cx);
+        } else {
+            self.open_playground(None, window, cx);
+        }
     }
 
     fn toggle_organizer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -790,7 +822,7 @@ impl Tenon {
             .tree
             .update(cx, |tree, cx| tree.apply_changes(changes, cx));
         for (from, to) in &changes.renames {
-            session.history.rename(from, to, session.workspace.root());
+            session.tabs.rename(from, to, session.workspace.root());
         }
         let Some(document) = &mut session.document else {
             return;
@@ -1019,7 +1051,8 @@ impl Tenon {
     /// 每次只关闭最上层的界面。
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.layout.arrange(self.width, &self.settings);
-        if shown.covering().is_some() {
+        if self.close_jump(window, cx) {
+        } else if shown.covering().is_some() {
             self.close_cover(window, cx);
         } else if self.choices.take().is_some() {
             cx.notify();
@@ -1142,7 +1175,7 @@ impl Tenon {
         let can_step = |offset| {
             self.session
                 .as_ref()
-                .is_some_and(|session| session.history.can_step(offset))
+                .is_some_and(|session| session.tabs.history().can_step(offset))
         };
         let home = self.on_home();
         let open = self.session.is_some() && !home;
@@ -1250,11 +1283,7 @@ impl Tenon {
                         .tooltip("在本机修改并预览 Markdown，不保存文件")
                         .selected(self.playground_visible)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if this.playground_visible {
-                                this.hide_playground(window, cx);
-                            } else {
-                                this.open_playground(None, window, cx);
-                            }
+                            this.toggle_playground(window, cx);
                         })),
                 )
                 .when(open, |this| {
@@ -1724,7 +1753,16 @@ impl Render for Tenon {
                                     .size_full()
                                     .children(session.organizer.clone())
                                     .into_any_element(),
-                                None => self.render_document(session, cx),
+                                None => v_flex()
+                                    .size_full()
+                                    .children(self.render_tabs(cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(self.render_document(session, cx)),
+                                    )
+                                    .into_any_element(),
                             }),
                     )
                     .child(
@@ -1749,6 +1787,25 @@ impl Render for Tenon {
             .text_color(cx.theme().foreground)
             .on_action(blocks::copy_selection)
             .on_action(cx.listener(Self::prompt_for_folder))
+            .on_action(cx.listener(|this, _: &jump::JumpToFile, window, cx| {
+                this.open_jump(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &jump::RunCommand, window, cx| {
+                this.open_jump(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &jump::ShowHome, window, cx| {
+                this.show_home(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &jump::TogglePlayground, window, cx| {
+                this.toggle_playground(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &jump::ToggleOrganizer, window, cx| {
+                this.home.visible = false;
+                this.toggle_organizer(window, cx);
+            }))
+            .on_action(cx.listener(Self::close_active_tab))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::toggle_tree))
             .on_action(cx.listener(Self::toggle_assistant))
             .on_action(cx.listener(Self::toggle_focused_reading))
@@ -1806,6 +1863,7 @@ impl Render for Tenon {
                     .w_full()
                     .child(body)
                     .children(shown.covering().map(|panel| self.render_cover(panel, cx)))
+                    .children(self.render_jump(cx))
                     .children(self.render_drop_overlay(cx)),
             );
         #[cfg(feature = "bench")]
