@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "rules": [
+    {"id": "r1", "field": "heading", "all": ["子串"], "target": "algo"},
+    {"id": "r2", "field": "heading", "all": ["ACK"], "target": "net"},
+    {"id": "r3", "field": "heading", "all": ["接收窗口"], "target": "net"},
+    {"id": "r4", "field": "heading", "all": ["滑动窗口", "TCP"], "exclude": ["题解"], "target": "net"},
+    {"id": "r5", "field": "tag", "all": ["计算机网络"], "target": "net"}
+  ]
+}

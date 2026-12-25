@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "rules": [
+    {"id": "r1", "field": "heading", "all": ["子串"], "target": "algo"},
+    {"id": "r2", "field": "heading", "all": ["ACK"], "target": "net"},
+    {"id": "r3", "field": "heading", "all": ["接收窗口"], "target": "net"}
+  ]
+}

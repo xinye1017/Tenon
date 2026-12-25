@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "targets": ["algo", "net"],
+  "examples": [
+    {"id": "T1", "headings": ["最长无重复子串"], "target": "algo"},
+    {"id": "T2", "headings": ["ACK 如何推进"], "target": "net"}
+  ],
+  "holdout": [
+    {"id": "H1", "headings": ["子串边界"], "target": "algo"},
+    {"id": "H2", "headings": ["ack 编号"], "target": "net"},
+    {"id": "H3", "headings": ["接收窗口变小"], "target": "net"},
+    {"id": "H4", "headings": ["滑动窗口小结"], "target": null},
+    {"id": "H5", "headings": ["ACK 和子串对比"], "target": null}
+  ]
+}
