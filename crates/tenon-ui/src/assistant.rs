@@ -209,7 +209,7 @@ impl Assistant {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    fn provider(&self) -> Option<&Arc<dyn AgentProvider>> {
+    pub fn provider(&self) -> Option<&Arc<dyn AgentProvider>> {
         self.providers.get(self.current)
     }
 

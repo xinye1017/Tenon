@@ -287,3 +287,99 @@ fn scanning_can_be_cancelled() {
     );
     assert_eq!(index, None);
 }
+
+fn sample_rules(name: &str) -> RuleSet {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/organize");
+    let source = fs::read_to_string(path.join(name)).unwrap();
+    // 样本使用短名称，应用使用由路径得出的 ID。
+    let mut rules = RuleSet::parse(&source).unwrap();
+    for rule in &mut rules.rules {
+        let name = if rule.target == "algo" {
+            "算法"
+        } else {
+            "计算机网络"
+        };
+        rule.target = Scope::default().add_target(Path::new(name));
+    }
+    rules
+}
+
+#[test]
+fn rules_suggest_or_abstain_with_evidence() {
+    let mut vault = Vault::new();
+    let mut judgments = Judgments::default();
+    assert_eq!(
+        judgments.refresh(&vault.index, &sample_rules("rules-r2.json"), &vault.scope),
+        6
+    );
+    let net = Scope::default().add_target(Path::new("计算机网络"));
+    for name in ["T2", "U1", "U2"] {
+        assert_eq!(judgments.get(&note(name)).target(), Some(net.as_str()));
+    }
+    assert_eq!(judgments.get(&note("U3")), &Judgment::Unknown);
+    assert!(matches!(judgments.get(&note("U4")), Judgment::Conflict(found) if found.len() == 2));
+    let evidence = &judgments.get(&note("U1")).evidence()[0];
+    let source = fs::read_to_string(vault.path("收件箱/U1.md")).unwrap();
+    assert!(source[evidence.range.clone().unwrap()].contains("接收窗口"));
+
+    // 只重算改变的一篇。
+    fs::write(vault.path("收件箱/U3.md"), "# 接收窗口与滑动窗口\n").unwrap();
+    vault.scan();
+    let rules = sample_rules("rules-r2.json");
+    assert_eq!(judgments.refresh(&vault.index, &rules, &vault.scope), 1);
+    assert_eq!(judgments.get(&note("U3")).target(), Some(net.as_str()));
+    // 移除目标后，指向它的规则不再起作用。
+    vault.scope.remove_target(&net);
+    judgments.refresh(&vault.index, &rules, &vault.scope);
+    assert_eq!(judgments.get(&note("U1")), &Judgment::Unknown);
+}
+
+#[test]
+fn model_answers_are_checked_item_by_item() {
+    use classify::{Answer, Request};
+    let mut vault = Vault::new();
+    let paths = ["U1", "U2", "U3", "U4"].map(note);
+    let request = Request::new(
+        &vault.index,
+        &vault.scope,
+        paths.iter().map(PathBuf::as_path),
+    );
+    let prompt = request.prompt();
+    assert!(prompt.contains("接收窗口与缓冲区") && !prompt.contains("收件箱"));
+    let net = Scope::default().add_target(Path::new("计算机网络"));
+    let reply = format!(
+        r#"```json
+[
+  {{"item": "u1", "decision": "suggest", "target": "{net}", "evidence": ["h2"], "reason": "接收窗口"}},
+  {{"item": "u2", "decision": "suggest", "target": "../私人", "evidence": ["h2"], "reason": "x"}},
+  {{"item": "u3", "decision": "suggest", "target": "{net}", "evidence": ["h9"], "reason": "x"}},
+  {{"item": "u4", "decision": "abstain", "target": null, "evidence": [], "reason": "两类都像"}},
+  {{"item": "u7", "decision": "abstain", "target": null}}
+]
+```"#
+    );
+    let answers = request.parse(&reply).unwrap();
+    assert!(
+        matches!(&answers[&paths[0]].answer, Answer::Suggest { evidence, .. }
+        if evidence[0].text == "接收窗口与缓冲区")
+    );
+    assert_eq!(answers[&paths[1]].answer, Answer::Refused);
+    assert_eq!(answers[&paths[2]].answer, Answer::Refused);
+    assert_eq!(answers[&paths[3]].answer, Answer::Abstain);
+    assert_eq!(answers.len(), 4);
+
+    // 重复的回答都不采用，缺失的保持待判断。
+    let twice = r#"[{"item": "u1", "decision": "abstain", "target": null}, {"item": "u1", "decision": "abstain", "target": null}]"#;
+    let answers = request.parse(twice).unwrap();
+    assert!(
+        answers
+            .values()
+            .all(|candidate| candidate.answer == Answer::Refused)
+    );
+    assert!(request.parse("我认为应该归入网络").is_err());
+
+    assert!(answers[&paths[0]].is_current(&vault.index, &vault.scope, &paths[0]));
+    fs::write(vault.path("收件箱/U1.md"), "# 已修改\n").unwrap();
+    vault.scan();
+    assert!(!answers[&paths[0]].is_current(&vault.index, &vault.scope, &paths[0]));
+}
