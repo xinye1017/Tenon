@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{
-    base::text::{TextView, TextViewState},
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -13,12 +12,16 @@ use gpui_kit::{
     *,
 };
 use tenon_core::{
-    document::read_document,
+    links::{LinkTarget, resolve_link},
+    markdown,
     settings::Settings,
     watcher::{Changes, WorkspaceWatcher},
     workspace::{EntryKind, Workspace, is_markdown},
 };
-use tenon_ui::file_tree::{FileTreeEvent, FileTreeView};
+use tenon_ui::{
+    file_tree::{FileTreeEvent, FileTreeView},
+    reader::{self, BlockRenderers, Reader, ReaderEvent},
+};
 
 actions!(
     tenon,
@@ -43,7 +46,14 @@ pub struct Tenon {
     settings: Settings,
     session: Option<Session>,
     notice: Option<SharedString>,
+    choices: Option<Choices>,
     focus: FocusHandle,
+}
+
+/// 双链有多个匹配时等待用户选择。
+struct Choices {
+    paths: Vec<PathBuf>,
+    fragment: Option<String>,
 }
 
 /// 与一个打开的工作区同生命周期；替换时连同监听与文档一起释放。
@@ -60,14 +70,17 @@ struct Session {
 struct Document {
     path: PathBuf,
     content: Content,
+    /// 读取完成后要滚动到的标题。
+    fragment: Option<String>,
+    _link: Task<()>,
     _load: Task<()>,
 }
 
 enum Content {
     Loading,
-    Markdown(Entity<TextViewState>),
+    Markdown(Entity<Reader>),
     /// 外部删除后保留已显示的内容，并提示用户。
-    Missing(Option<Entity<TextViewState>>),
+    Missing(Option<Entity<Reader>>),
     Unsupported,
     Failed(SharedString),
 }
@@ -137,6 +150,7 @@ impl Tenon {
             settings,
             session: None,
             notice,
+            choices: None,
             focus,
         };
         if let Some(path) = workspace {
@@ -156,7 +170,7 @@ impl Tenon {
             FileTreeEvent::Open(entry) if entry.kind == EntryKind::Link => {
                 this.show_notice("Tenon 不跟随符号链接或目录联接".into(), cx);
             }
-            FileTreeEvent::Open(entry) => this.navigate(entry.path.clone(), cx),
+            FileTreeEvent::Open(entry) => this.navigate(entry.path.clone(), None, cx),
             FileTreeEvent::Failed(message) => this.show_notice(message.to_string(), cx),
         });
         let mut tasks = Vec::new();
@@ -194,10 +208,10 @@ impl Tenon {
         cx.notify();
     }
 
-    fn navigate(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn navigate(&mut self, path: PathBuf, fragment: Option<String>, cx: &mut Context<Self>) {
         if let Some(session) = &mut self.session {
             session.history.visit(path.clone());
-            self.show_document(path, cx);
+            self.show_document(path, fragment, cx);
         }
     }
 
@@ -207,12 +221,13 @@ impl Tenon {
             .as_mut()
             .and_then(|session| session.history.step(offset))
         {
-            self.show_document(path, cx);
+            self.show_document(path, None, cx);
         }
     }
 
-    fn show_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn show_document(&mut self, path: PathBuf, fragment: Option<String>, cx: &mut Context<Self>) {
         self.notice = None;
+        self.choices = None;
         let Some(session) = &mut self.session else {
             return;
         };
@@ -230,6 +245,8 @@ impl Tenon {
         session.document = Some(Document {
             path,
             content,
+            fragment,
+            _link: Task::ready(()),
             _load: load,
         });
         cx.notify();
@@ -238,7 +255,7 @@ impl Tenon {
     fn finish_loading(
         &mut self,
         path: &Path,
-        result: tenon_core::Result<String>,
+        result: tenon_core::Result<markdown::Document>,
         cx: &mut Context<Self>,
     ) {
         let Some(document) = self
@@ -250,21 +267,97 @@ impl Tenon {
             return;
         };
         let shown = match &document.content {
-            Content::Markdown(text) | Content::Missing(Some(text)) => Some(text.clone()),
+            Content::Markdown(reader) | Content::Missing(Some(reader)) => Some(reader.clone()),
             _ => None,
         };
         document.content = match result {
-            Ok(source) => match shown {
-                Some(text) => {
-                    text.update(cx, |text, cx| text.set_text(&source, cx));
-                    Content::Markdown(text)
+            Ok(loaded) => {
+                let reader = match shown {
+                    Some(reader) => {
+                        reader.update(cx, |reader, cx| reader.set_document(loaded, cx));
+                        reader
+                    }
+                    None => {
+                        let reader =
+                            cx.new(|cx| Reader::new(loaded, &BlockRenderers::default(), cx));
+                        cx.subscribe(&reader, |this, _, event, cx| match event {
+                            ReaderEvent::OpenLink(url) => this.open_link(url.clone(), cx),
+                        })
+                        .detach();
+                        reader
+                    }
+                };
+                if let Some(fragment) = document.fragment.take()
+                    && !reader.update(cx, |reader, cx| reader.go_to_heading(&fragment, cx))
+                {
+                    self.notice = Some(format!("找不到标题“{fragment}”").into());
                 }
-                None => Content::Markdown(cx.new(|cx| TextViewState::markdown(&source, cx))),
-            },
+                Content::Markdown(reader)
+            }
             Err(_) if !path.exists() => Content::Missing(shown),
             Err(error) => Content::Failed(error.to_string().into()),
         };
         cx.notify();
+    }
+
+    fn open_link(&mut self, url: SharedString, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let Some(document) = &mut session.document else {
+            return;
+        };
+        let (workspace, path) = (session.workspace.clone(), document.path.clone());
+        document._link = cx.spawn(async move |this, cx| {
+            let target = cx
+                .background_spawn(async move { resolve_link(&workspace, &path, &url) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.follow(target, cx));
+        });
+    }
+
+    fn follow(&mut self, target: LinkTarget, cx: &mut Context<Self>) {
+        match target {
+            LinkTarget::External(url) => cx.open_url(&url),
+            LinkTarget::Document { path, fragment } => {
+                if fragment.is_some() && self.is_showing(&path) {
+                    self.follow(LinkTarget::Heading(fragment.unwrap_or_default()), cx);
+                } else {
+                    self.navigate(path, fragment, cx);
+                }
+            }
+            LinkTarget::Heading(fragment) => {
+                let found = self.reader().is_some_and(|reader| {
+                    reader.update(cx, |reader, cx| reader.go_to_heading(&fragment, cx))
+                });
+                if !found {
+                    self.show_notice(format!("找不到标题“{fragment}”"), cx);
+                }
+            }
+            LinkTarget::File(path) => self.navigate(path, None, cx),
+            LinkTarget::Ambiguous { paths, fragment } => {
+                self.choices = Some(Choices { paths, fragment });
+                cx.notify();
+            }
+            LinkTarget::Missing(name) => self.show_notice(format!("找不到“{name}”"), cx),
+            LinkTarget::Blocked(url) => {
+                self.show_notice(format!("已阻止不安全或位于工作区之外的链接：{url}"), cx);
+            }
+        }
+    }
+
+    fn is_showing(&self, path: &Path) -> bool {
+        self.session
+            .as_ref()
+            .and_then(|session| session.document.as_ref())
+            .is_some_and(|document| document.path == path)
+    }
+
+    fn reader(&self) -> Option<Entity<Reader>> {
+        match &self.session.as_ref()?.document.as_ref()?.content {
+            Content::Markdown(reader) | Content::Missing(Some(reader)) => Some(reader.clone()),
+            _ => None,
+        }
     }
 
     fn apply_changes(&mut self, changes: &Changes, cx: &mut Context<Self>) {
@@ -420,6 +513,10 @@ impl Tenon {
                     .text_color(theme.muted_foreground)
                     .child(self.breadcrumb()),
             )
+            .children(
+                self.reader()
+                    .map(|reader| reader::outline_button(&reader, cx)),
+            )
             .child(
                 Button::new("open-folder")
                     .ghost()
@@ -538,15 +635,75 @@ impl Tenon {
             Content::Missing(None) => {
                 message("文件已被删除或移动，请重新选择", cx).into_any_element()
             }
-            Content::Missing(Some(text)) => v_flex()
+            Content::Missing(Some(reader)) => v_flex()
                 .size_full()
                 .child(banner(
                     "文件已被删除或移动，下面是最后读取的内容".into(),
                     cx,
                 ))
-                .child(div().flex_1().min_h_0().child(reader(text)))
+                .child(div().flex_1().min_h_0().child(reader.clone()))
                 .into_any_element(),
-            Content::Markdown(text) => reader(text).into_any_element(),
+            Content::Markdown(reader) => reader.clone().into_any_element(),
+        }
+    }
+
+    fn render_choices(&self, choices: &Choices, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = self
+            .session
+            .as_ref()
+            .map(|session| session.workspace.root().to_owned())
+            .unwrap_or_default();
+        v_flex()
+            .w_full()
+            .flex_none()
+            .px_4()
+            .py_2()
+            .gap_1()
+            .text_sm()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child("有多个同名文件，请选择要打开的一个")
+                    .child(
+                        Button::new("close-choices")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.choices = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("choices")
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .items_start()
+                    .children(choices.paths.iter().enumerate().map(|(index, path)| {
+                        let label = path.strip_prefix(&root).unwrap_or(path);
+                        let (path, fragment) = (path.clone(), choices.fragment.clone());
+                        Button::new(("choice", index))
+                            .ghost()
+                            .small()
+                            .label(label.display().to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.navigate(path.clone(), fragment.clone(), cx);
+                            }))
+                    })),
+            )
+    }
+
+    fn with_reader(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut Reader, &mut Context<Reader>),
+    ) {
+        if let Some(reader) = self.reader() {
+            reader.update(cx, update);
         }
     }
 
@@ -562,30 +719,10 @@ fn load_document(workspace: Workspace, path: PathBuf, cx: &mut Context<Tenon>) -
     cx.spawn(async move |this, cx| {
         let target = path.clone();
         let result = cx
-            .background_spawn(async move {
-                workspace.ensure_inside(&target)?;
-                read_document(&target)
-            })
+            .background_spawn(async move { markdown::Document::load(&workspace, &target) })
             .await;
         let _ = this.update(cx, |this, cx| this.finish_loading(&path, result, cx));
     })
-}
-
-fn reader(text: &Entity<TextViewState>) -> impl IntoElement {
-    h_flex()
-        .size_full()
-        .items_start()
-        .justify_center()
-        .px_6()
-        .child(
-            div().w_full().h_full().max_w(px(820.)).child(
-                TextView::new(text)
-                    .selectable(true)
-                    .scrollable(true)
-                    // 本地与远程图片在 M2 统一处理，此前一律不加载。
-                    .image_source(|_| PathBuf::new().into()),
-            ),
-        )
 }
 
 fn message(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
@@ -616,7 +753,11 @@ fn banner(text: SharedString, cx: &App) -> impl IntoElement {
 }
 
 impl Render for Tenon {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 切换文档会销毁持有焦点的阅读器；没有焦点时快捷键全部失效。
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
         let body = match &self.session {
             None => self.render_welcome(cx).into_any_element(),
             Some(session) => {
@@ -661,9 +802,27 @@ impl Render for Tenon {
             .on_action(cx.listener(Self::toggle_assistant))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.step_history(-1, cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.step_history(1, cx)))
+            .on_action(cx.listener(|this, _: &reader::Find, window, cx| {
+                this.with_reader(cx, |reader, cx| reader.open_find(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &reader::FindNext, _, cx| {
+                this.with_reader(cx, |reader, cx| reader.step_match(1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &reader::FindPrevious, _, cx| {
+                this.with_reader(cx, |reader, cx| reader.step_match(-1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &reader::ToggleOutline, _, cx| {
+                this.with_reader(cx, Reader::toggle_outline);
+            }))
+            .on_action(cx.listener(|this, _: &reader::CopyMarkdown, _, cx| {
+                this.with_reader(cx, Reader::copy_markdown);
+            }))
             .child(self.render_toolbar(cx))
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(banner(notice, cx))
+            })
+            .when_some(self.choices.as_ref(), |this, choices| {
+                this.child(self.render_choices(choices, cx))
             })
             .child(div().flex_1().min_h_0().w_full().child(body))
     }

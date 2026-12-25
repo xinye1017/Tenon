@@ -4,7 +4,8 @@
 |---|---|---|
 | M0 依赖与协议 Spike | 完成 | 通过；需要登录和真机的项目见“待用户验证” |
 | M1 工作台与文件树 | 完成 | 通过 |
-| M2–M6 | 未开始 | — |
+| M2 Markdown 阅读 | 完成 | 通过 |
+| M3–M6 | 未开始 | — |
 
 用户决定：
 
@@ -89,3 +90,41 @@
 - 阅读区目前在 `apps/desktop/src/app.rs` 的 `reader`，应移入 `tenon-ui`。
 - 桌面程序名为 `tenon-desktop.exe`；`tenon` 留给 M5 的 CLI。
 - `TENON_DATA_DIR` 可以隔离测试用的设置。
+
+## M2（2026-12-25）
+
+### 交付
+
+- `tenon-core::markdown`：把双链、提示块标题和被拒绝的图片改写为标准 Markdown，并保留显示文本到原文的范围映射；生成目录
+- `tenon-core::links`：相对链接、标题锚点、双链解析，图片检查；`tenon-core::search`：查找
+- `tenon-ui::reader`：阅读器、目录、查找、右键复制、Front Matter 折叠、提示块、围栏代码块扩展点（`BlockRenderers`）
+- `fixtures/markdown/`：标题、中英混排、链接、Obsidian 语法、不可信内容、空文件
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| P0 语法：标题、列表、任务、引用、表格、代码、链接、图片 | PASS | 逐个打开 fixture |
+| 目录、锚点、双链、脚注、提示块、Front Matter、语法高亮、查找 | PASS | P1 |
+| 双链有多个匹配时由用户选择 | PASS | |
+| 跨块选区，复制为纯文本与 Markdown | PASS | 复制内容与原文一致 |
+| `javascript:`、`file:`、越界路径被阻止；远程图片不加载 | PASS | 界面与自动测试 |
+| HTML 与未知扩展块显示原文 | PASS | |
+| 170 KiB 文档跳转标题；外部修改后保持滚动位置 | PASS | |
+| 全部 fixture 加载前后内容不变 | PASS | 自动测试与哈希 |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### 限制与踩坑
+
+- 块公式显示为代码块，行内公式显示原文；公式渲染属于 P2。
+- 可折叠提示块（`[!note]-`）始终展开。
+- `![[笔记]]` 显示为链接，不内嵌内容。
+- `TextView` 是虚拟列表，首次布局前调用滚动无效。
+- 切换文档会销毁持有焦点的视图，窗口必须收回焦点，否则快捷键失效。
+- 点击右键菜单会清除选区，菜单内容要在打开时取出。
+- release 使用 LTO，增量构建约 3 分钟；调试界面用 dev 构建。
+
+### M3 接手入口
+
+- 阅读样式目前来自 GPUI Kit 默认主题；`spikes/native-shell/src/theme.rs` 有 TOML 映射原型。
+- 正文宽度是 `reader.rs` 的 `CONTENT_WIDTH`，应改由主题提供。

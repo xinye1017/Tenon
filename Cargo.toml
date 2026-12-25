@@ -14,13 +14,17 @@ tenon-ui = { path = "crates/tenon-ui" }
 anyhow = "1"
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }
+imagesize = "0.15"
+# 与 gpui-kit 使用同一解析器，保证语义分析与显示一致。
+markdown = "1"
 notify = "9"
+percent-encoding = "2"
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
 toml = "0.9"
 # M0 锁定：gpui-kit 1.1.0 内部以 "=0.3.0" 固定 gpui，两者必须一起升级。
-gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
