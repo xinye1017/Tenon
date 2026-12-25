@@ -6,7 +6,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Index, Note, Scope};
+use super::{
+    Index, Note, Scope,
+    decide::{Inquiry, LocalRules, Value, values, version},
+};
 use crate::anchor::Revision;
 
 const VERSION: u64 = 1;
@@ -225,25 +228,11 @@ pub struct Matcher<'a>(Vec<(&'a Rule, Vec<String>, Vec<String>)>);
 
 impl Matcher<'_> {
     pub fn judge(&self, path: &Path, note: &Note) -> Judgment {
-        let name = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let mentions = |field, mentions: &[super::index::Mention]| {
-            mentions
-                .iter()
-                .map(|item| (field, item.text.clone(), Some(item.range.clone())))
-                .collect::<Vec<_>>()
-        };
-        let mut values = vec![(Field::Filename, name, None)];
-        values.extend(mentions(Field::Heading, &note.headings));
-        values.extend(mentions(Field::Tag, &note.tags));
-        self.judge_values(&values)
+        self.judge_values(&values(path, note))
     }
 
     /// 每个值单独检验，不跨多个标题或标签凑条件。
-    pub fn judge_values(&self, values: &[(Field, String, Option<Range<usize>>)]) -> Judgment {
+    pub fn judge_values(&self, values: &[Value]) -> Judgment {
         let mut evidence = Vec::new();
         for (field, text, range) in values {
             let value = normalize(text);
@@ -296,7 +285,8 @@ impl Judgments {
         if rules != self.rules {
             self.notes.clear();
         }
-        let matcher = rules.matcher();
+        let candidates = candidates(scope);
+        let (provider, version) = (LocalRules::new(&rules), version(&rules));
         let mut previous = std::mem::take(&mut self.notes);
         let mut judged = 0;
         for (path, note) in &index.notes {
@@ -305,24 +295,27 @@ impl Judgments {
                 .filter(|(revision, _)| *revision == note.revision);
             let entry = known.unwrap_or_else(|| {
                 judged += 1;
-                (note.revision, matcher.judge(path, note))
+                let inquiry = Inquiry::new(scope, &version, path, note, &candidates);
+                (note.revision, judge(inquiry, &provider))
             });
             self.notes.insert(path.clone(), entry);
         }
-        drop(matcher);
+        drop(provider);
         self.rules = rules;
         judged
     }
 
     /// 按上次的规则重新判断一篇笔记；笔记已不在索引中时移除。
-    pub fn update(&mut self, index: &Index, path: &Path) {
+    pub fn update(&mut self, index: &Index, scope: &Scope, path: &Path) {
         let Some(note) = index.notes.get(path) else {
             self.notes.remove(path);
             return;
         };
         let known = self.notes.get(path);
         if known.is_none_or(|(revision, _)| *revision != note.revision) {
-            let judgment = self.rules.matcher().judge(path, note);
+            let (candidates, version) = (candidates(scope), version(&self.rules));
+            let inquiry = Inquiry::new(scope, &version, path, note, &candidates);
+            let judgment = judge(inquiry, &LocalRules::new(&self.rules));
             self.notes
                 .insert(path.to_owned(), (note.revision, judgment));
         }
@@ -334,6 +327,21 @@ impl Judgments {
             .get(path)
             .map_or(UNKNOWN, |(_, judgment)| judgment)
     }
+}
+
+fn candidates(scope: &Scope) -> Vec<String> {
+    scope
+        .targets
+        .iter()
+        .map(|target| target.id.clone())
+        .collect()
+}
+
+/// 范围之外的笔记与未通过校验的回答都保持待判断。
+fn judge(inquiry: Option<Inquiry>, provider: &LocalRules) -> Judgment {
+    inquiry
+        .and_then(|inquiry| inquiry.ask(provider).ok())
+        .map_or(Judgment::Unknown, |reply| reply.judgment)
 }
 
 #[cfg(test)]

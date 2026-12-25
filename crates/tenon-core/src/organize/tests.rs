@@ -1663,7 +1663,7 @@ fn ten_thousand_notes() {
     fs::write(vault.path("收件箱/第 2.md"), "# 已修改\n").unwrap();
     time("只更新改动的一篇", &mut || {
         assert!(apply(&mut index, &vault, &note("第 2")));
-        judgments.update(&index, &note("第 2"));
+        judgments.update(&index, &vault.scope, &note("第 2"));
     });
     for number in 0..1000 {
         fs::remove_file(vault.path(&format!("收件箱/第 {number}.md"))).unwrap();
