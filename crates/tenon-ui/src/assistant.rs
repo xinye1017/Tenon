@@ -27,7 +27,7 @@ use tenon_ai::{
     conversation::{Conversation, Item, Status, ToolState, Transcript},
     provider::{Approval, Availability, Decision, Detection, SessionConfig},
 };
-use tenon_core::{anchor::TextAnchor, resources::skill_directory};
+use tenon_core::{anchor::TextAnchor, interactive::display_limit, resources::skill_directory};
 
 use draft::{Attachment, Draft};
 
@@ -110,8 +110,11 @@ struct MessageText {
 }
 
 impl MessageText {
-    fn set_interactive(&mut self, interactive: bool) {
+    fn set_interactive(&mut self, interactive: bool, text: &str) {
         self.blocks = BlockRenderers::new(interactive);
+        if interactive {
+            self.blocks.prepare(Some(display_limit(text)));
+        }
         self.extensions = self.blocks.install(
             MarkdownExtensions::default().raw_html(false),
             self.state.downgrade(),
@@ -458,7 +461,7 @@ impl Assistant {
             if let Some(Some(view)) = self.texts.get_mut(index)
                 && view.blocks.is_enabled() != interactive
             {
-                view.set_interactive(interactive);
+                view.set_interactive(interactive, text);
             }
             match self.texts.get_mut(index) {
                 Some(Some(view)) if view.shown != *text => {
@@ -486,7 +489,7 @@ impl Assistant {
                         shown: text.clone(),
                         _observation: observation,
                     };
-                    view.set_interactive(interactive);
+                    view.set_interactive(interactive, text);
                     self.texts.push(Some(view));
                 }
             }

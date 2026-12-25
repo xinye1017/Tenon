@@ -1,0 +1,246 @@
+//! 各类组件共用的外框、键盘操作与源码入口。
+
+use std::sync::{Arc, atomic::Ordering};
+
+use gpui_kit::{
+    base::{ElementExt as _, text::TextViewState},
+    component::{
+        ActiveTheme as _, IconName, Selectable as _, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use tenon_core::interactive::Component;
+
+use super::{Block, Progress, lock, stepper};
+
+actions!(interactive_block, [Previous, Next]);
+
+const CONTEXT: &str = "InteractiveBlock";
+
+pub(super) fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("left", Previous, Some(CONTEXT)),
+        KeyBinding::new("up", Previous, Some(CONTEXT)),
+        KeyBinding::new("right", Next, Some(CONTEXT)),
+        KeyBinding::new("down", Next, Some(CONTEXT)),
+    ]);
+}
+
+/// 各类组件自己的部分，由外框统一排版。
+#[derive(Default)]
+pub(super) struct Content {
+    /// 标题右侧的简短状态。
+    pub status: Option<SharedString>,
+    pub body: Vec<AnyElement>,
+    pub controls: Vec<AnyElement>,
+}
+
+/// 供控件修改进度。
+#[derive(Clone)]
+pub(super) struct Handle {
+    block: Arc<Block>,
+    text: WeakEntity<TextViewState>,
+    focus: FocusHandle,
+}
+
+impl Handle {
+    pub fn update(&self, update: impl FnOnce(&mut Progress), window: &mut Window, cx: &mut App) {
+        // 点击按钮后，方向键应继续操作同一个组件。
+        window.focus(&self.focus, cx);
+        update(&mut lock(&self.block.progress));
+        self.remeasure(cx);
+    }
+
+    /// 块高可能随内容改变；只重新测量，不重新解析。
+    fn remeasure(&self, cx: &mut App) {
+        let _ = self
+            .text
+            .update(cx, |text, cx| text.invalidate_inline_layout(cx));
+    }
+
+    pub fn button(&self, name: &'static str) -> Button {
+        let title = self.title();
+        Button::new(name)
+            .ghost()
+            .xsmall()
+            .debug_selector(move || format!("{title}/{name}"))
+    }
+
+    fn title(&self) -> String {
+        let component = self.block.component.as_ref();
+        component.map_or_else(String::new, |component| component.title().to_owned())
+    }
+
+    /// 方向键移动到相邻的一项，首尾不越界。
+    fn step(&self, offset: isize, window: &mut Window, cx: &mut App) {
+        let count = match &self.block.component {
+            Some(Component::Stepper(stepper)) => stepper.steps.len(),
+            _ => return cx.propagate(),
+        };
+        self.update(
+            |progress| {
+                progress.index = progress.index.saturating_add_signed(offset).min(count - 1);
+            },
+            window,
+            cx,
+        );
+    }
+}
+
+pub(super) fn render(
+    block: &Arc<Block>,
+    text: &WeakEntity<TextViewState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let Some(component) = &block.component else {
+        return Empty.into_any_element();
+    };
+    let id = block.id as usize;
+    let focus = window
+        .use_keyed_state(("block-focus", id), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        })
+        .read(cx)
+        .clone();
+    let handle = Handle {
+        block: block.clone(),
+        text: text.clone(),
+        focus: focus.clone(),
+    };
+    let progress = block.progress();
+    let content = match component {
+        Component::Stepper(stepper) => stepper::render(stepper, progress, &handle, cx),
+        _ => Content {
+            body: component
+                .initial_text()
+                .lines()
+                .skip(1)
+                .map(|line| {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .child(line.to_owned())
+                        .into_any_element()
+                })
+                .collect(),
+            ..Default::default()
+        },
+    };
+    let has_answer = matches!(component, Component::Quiz(_));
+    let source_visible = block.source_visible.load(Ordering::Relaxed);
+    let theme = cx.theme();
+    v_flex()
+        .id(("block", id))
+        .debug_selector(|| component.title().to_owned())
+        .key_context(CONTEXT)
+        .track_focus(&focus)
+        .on_action({
+            let handle = handle.clone();
+            move |_: &Previous, window, cx| handle.step(-1, window, cx)
+        })
+        .on_action({
+            let handle = handle.clone();
+            move |_: &Next, window, cx| handle.step(1, window, cx)
+        })
+        .relative()
+        // 从组件内按下时只操作组件，不改变外部选区。
+        .keep_text_selection("block-area")
+        .w_full()
+        .min_w_0()
+        .my_2()
+        .p_3()
+        .gap_3()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(if focus.contains_focused(window, cx) {
+            theme.ring
+        } else {
+            theme.border
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .gap_3()
+                .items_start()
+                .justify_between()
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(component.title().to_owned()),
+                )
+                .children(content.status.map(|status| {
+                    div()
+                        .flex_none()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(status)
+                })),
+        )
+        .children(content.body)
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_1()
+                .children(content.controls)
+                .child(
+                    handle
+                        .button("source")
+                        .label(if has_answer {
+                            "查看源码（含答案）"
+                        } else {
+                            "查看源码"
+                        })
+                        .selected(source_visible)
+                        .on_click({
+                            let handle = handle.clone();
+                            move |_, _, cx| {
+                                handle
+                                    .block
+                                    .source_visible
+                                    .fetch_xor(true, Ordering::Relaxed);
+                                handle.remeasure(cx);
+                            }
+                        }),
+                )
+                .child(
+                    handle
+                        .button("copy-source")
+                        .icon(IconName::Copy)
+                        .label(if has_answer {
+                            "复制源码（含答案）"
+                        } else {
+                            "复制源码"
+                        })
+                        .on_click({
+                            let markdown = block.markdown.clone();
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    markdown.to_string(),
+                                ));
+                            }
+                        }),
+                ),
+        )
+        .when(source_visible, |this| {
+            this.child(
+                div()
+                    .id("source-text")
+                    .w_full()
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .text_sm()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(block.markdown.clone()),
+            )
+        })
+        .into_any_element()
+}

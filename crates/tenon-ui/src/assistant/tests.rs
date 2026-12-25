@@ -346,3 +346,18 @@ fn demonstrations_appear_only_in_finished_replies(cx: &mut TestAppContext) {
     );
     assert!(panel.requests().is_empty());
 }
+
+#[gpui_kit::test]
+fn attaching_the_document_leaves_out_quiz_answers(cx: &mut TestAppContext) {
+    let mut panel = Panel::open(cx);
+    let notes = document(include_str!("../../../../fixtures/experience/两条规则.md"));
+    panel.update(|view, _, cx| {
+        view.attach(notes, None, cx);
+        view.draft.attachments[0].include_document();
+    });
+    panel.type_text("总结");
+    panel.send();
+    let request = panel.requests().remove(0);
+    assert!(request.contains("## 自测") && request.contains("aab 中至多"));
+    assert!(!request.contains("三位全部合法") && !request.contains("\"answer\""));
+}

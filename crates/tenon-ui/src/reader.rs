@@ -119,6 +119,7 @@ impl EventEmitter<ReaderEvent> for Reader {}
 impl Reader {
     pub fn new(document: Document, renderers: BlockRenderers, cx: &mut Context<Self>) -> Self {
         // 扩展在首次渲染时才生效并触发重新解析；届时再填入正文，避免解析两次。
+        renderers.prepare(document.interactive_limit);
         let text = cx.new(|cx| TextViewState::markdown("", cx).hit_testable(true));
         let observation = cx.observe(&text, |this, _, cx| {
             if this.pending_heading.is_some() || this.pending_place.is_some() {
@@ -195,7 +196,7 @@ impl Reader {
 
     /// 替换内容并保留阅读位置，用于外部修改或重命名后的刷新。
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
-        self.renderers.prune();
+        self.renderers.prepare(document.interactive_limit);
         self.images = Arc::new(document.images.clone());
         if self.filled && document.display != self.document.display {
             let mut place = self
@@ -292,7 +293,12 @@ impl Reader {
     pub fn quote(&self, cx: &App) -> Option<Quote> {
         self.selected_source_range(cx)
             .filter(|range| !self.document.source[range.clone()].trim().is_empty())
-            .and_then(|range| Quote::new(&self.document, range))
+            .and_then(|range| {
+                Quote::visible(&self.document, range, |fence| {
+                    let start = self.document.display_offset(fence.range.start);
+                    self.renderers.visible_text(start, &fence.code)
+                })
+            })
             .or_else(|| {
                 let text = blocks::expand(&self.text.read(cx).selected_text());
                 (!text.trim().is_empty()).then(|| Quote::plain(&text))
