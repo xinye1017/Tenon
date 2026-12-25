@@ -170,3 +170,32 @@ pub fn empty_state(
                 .child(subtitle)
         }))
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{TestAppContext, component::ActiveTheme as _};
+    use tenon_core::theme::Theme;
+
+    use super::{Tone, tone_color};
+
+    #[gpui_kit::test]
+    fn tone_color_tracks_active_theme_across_builtins(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        for source in [
+            include_str!("../../../themes/light.toml"),
+            include_str!("../../../themes/dark.toml"),
+            include_str!("../../../themes/paper.toml"),
+        ] {
+            let parsed = Theme::parse(source).expect("builtin theme parses");
+            cx.update(|cx| {
+                crate::theme::apply(&parsed, cx);
+                let theme = cx.theme();
+                assert_eq!(tone_color(Tone::Neutral, cx), theme.muted_foreground);
+                assert_eq!(tone_color(Tone::Primary, cx), theme.primary);
+                assert_eq!(tone_color(Tone::Success, cx), theme.success);
+                assert_eq!(tone_color(Tone::Warning, cx), theme.warning);
+                assert_eq!(tone_color(Tone::Danger, cx), theme.danger);
+            });
+        }
+    }
+}

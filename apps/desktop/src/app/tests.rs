@@ -2177,3 +2177,77 @@ fn inbox_rechecks_content_and_scope_without_opening_organizer(cx: &mut TestAppCo
         "# 子串的新内容"
     );
 }
+
+#[test]
+fn brand_mark_asset_is_bundled() {
+    use gpui_kit::AssetSource as _;
+    let bytes = crate::assets::AppAssets
+        .load(crate::assets::BRAND_MARK_PATH)
+        .expect("asset lookup succeeds")
+        .expect("brand mark SVG exists");
+    let text = std::str::from_utf8(&bytes).expect("brand mark is valid UTF-8");
+    assert!(text.contains("<svg"), "expected SVG markup in brand mark");
+}
+
+#[test]
+fn sibling_files_filters_sorts_and_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes");
+    let sub = notes.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(notes.join("zeta.md"), "").unwrap();
+    fs::write(notes.join("Alpha.txt"), "").unwrap();
+    fs::write(notes.join("image.png"), "").unwrap();
+    fs::write(sub.join("nested.md"), "").unwrap();
+    for index in 0..35 {
+        fs::write(notes.join(format!("note-{index:02}.md")), "").unwrap();
+    }
+    let workspace = tenon_core::workspace::Workspace::open(dir.path(), Vec::new()).unwrap();
+    let files = tenon_core::finder::scan(&workspace);
+    let folder = workspace.root().join("notes");
+    let result = super::sibling_files(Some(&files), &folder);
+    assert_eq!(result.len(), 30);
+    assert_eq!(result[0].0, "Alpha.txt");
+    assert!(result.iter().all(|(name, path)| {
+        name != "image.png" && name != "nested.md" && path.parent() == Some(folder.as_path())
+    }));
+}
+
+#[gpui_kit::test]
+fn home_command_bar_opens_quick_open(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.click("home-button");
+    app.settle();
+    assert!(!app.has("quick-open"));
+    app.click("home-command-bar");
+    app.settle();
+    assert!(app.has("quick-open"));
+}
+
+#[gpui_kit::test]
+fn builtin_themes_populate_surface_and_kit_tokens(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    use tenon_core::theme::Theme;
+
+    cx.update(gpui_kit::init);
+    let mut backgrounds = Vec::new();
+    for source in [
+        include_str!("../../../../themes/light.toml"),
+        include_str!("../../../../themes/dark.toml"),
+        include_str!("../../../../themes/paper.toml"),
+    ] {
+        let parsed = Theme::parse(source).expect("builtin theme parses");
+        cx.update(|cx| {
+            tenon_ui::theme::apply(&parsed, cx);
+            let kit = cx.theme();
+            backgrounds.push(kit.background);
+            assert_eq!(kit.tab_active, kit.background);
+            assert_eq!(kit.secondary, kit.title_bar);
+            assert_eq!(kit.sidebar, kit.title_bar);
+            assert_ne!(kit.table_head, gpui_kit::Hsla::default());
+        });
+    }
+    assert_ne!(backgrounds[0], backgrounds[1]);
+    assert_ne!(backgrounds[0], backgrounds[2]);
+    assert_ne!(backgrounds[1], backgrounds[2]);
+}

@@ -1567,10 +1567,18 @@ impl Tenon {
 
     fn render_document(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
         let Some(document) = &session.document else {
-            return message("从左侧选择一个 Markdown 文件", cx).into_any_element();
+            return message(
+                IconName::BookOpen,
+                "从左侧选择一个 Markdown 文件",
+                "或按 Ctrl+P 快速跳转到任意笔记",
+                cx,
+            )
+            .into_any_element();
         };
         match &document.content {
-            Content::Loading => message("正在读取…", cx).into_any_element(),
+            Content::Loading => {
+                message(IconName::LoaderCircle, "正在读取…", "", cx).into_any_element()
+            }
             Content::Image => div()
                 .size_full()
                 .p_6()
@@ -1580,24 +1588,34 @@ impl Tenon {
                         .object_fit(ObjectFit::ScaleDown),
                 )
                 .into_any_element(),
-            Content::Failed(error) => message(error.clone(), cx).into_any_element(),
+            Content::Failed(error) => {
+                message(IconName::TriangleAlert, error.clone(), "", cx).into_any_element()
+            }
             Content::Unsupported => {
                 let path = document.path.clone();
                 v_flex()
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .gap_3()
-                    .child("暂不支持预览此类文件")
+                    .gap_2()
+                    .child(surface::empty_state(
+                        IconName::File,
+                        "暂不支持预览此类文件",
+                        "可在系统资源管理器中查看或打开",
+                        cx,
+                    ))
                     .child(
                         Button::new("reveal")
+                            .outline()
+                            .small()
+                            .icon(IconName::ExternalLink)
                             .label("在资源管理器中显示")
                             .on_click(move |_, _, cx| cx.reveal_path(&path)),
                     )
                     .into_any_element()
             }
             Content::Missing(None) => {
-                message("文件已被删除或移动，请重新选择", cx).into_any_element()
+                message(IconName::File, "文件已被删除或移动，请重新选择", "", cx).into_any_element()
             }
             Content::Missing(Some(reader)) => v_flex()
                 .size_full()
@@ -1622,16 +1640,22 @@ impl Tenon {
     ) -> impl IntoElement + use<> {
         let (summary, details) = split_notice(notice);
         let theme = cx.theme();
+        let warning = theme.warning;
+        let notice_bg = warning.opacity(0.10);
+        let notice_border = warning.opacity(0.35);
+        let detail_bg = theme.background.opacity(0.8);
+        let border = theme.border;
+        let mono = theme.mono_font_family.clone();
         v_flex()
             .id(id)
             .debug_selector(|| id.into())
             .w_full()
             .flex_none()
-            .bg(theme.warning.opacity(0.15))
+            .bg(notice_bg)
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(notice_border)
             .child(
-                notice_row()
+                notice_row(warning)
                     .child(div().flex_1().min_w_0().child(summary))
                     .when(details.is_some(), |this| {
                         this.child(
@@ -1664,11 +1688,16 @@ impl Tenon {
                 this.child(
                     div()
                         .id("notice-text")
-                        .px_4()
-                        .pb_2()
+                        .mx_4()
+                        .mb_2p5()
+                        .p_2p5()
                         .max_h(px(200.))
                         .overflow_scroll()
-                        .font_family(theme.mono_font_family.clone())
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(detail_bg)
+                        .font_family(mono)
                         .text_sm()
                         .children(
                             details
@@ -1685,19 +1714,41 @@ impl Tenon {
             .as_ref()
             .map(|session| session.workspace.root().to_owned())
             .unwrap_or_default();
+        let theme = cx.theme();
+        let bar_bg = theme.title_bar.opacity(0.75);
+        let border = theme.border;
+        let muted = theme.muted_foreground;
         v_flex()
             .w_full()
             .flex_none()
             .px_4()
-            .py_2()
-            .gap_1()
+            .py_2p5()
+            .gap_2()
+            .bg(bar_bg)
             .text_sm()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(border)
             .child(
                 h_flex()
+                    .items_center()
                     .justify_between()
-                    .child("有多个同名文件，请选择要打开的一个")
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::Info)
+                                    .small()
+                                    .flex_none()
+                                    .text_color(muted),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("有多个同名文件，请选择要打开的一个"),
+                            ),
+                    )
                     .child(
                         Button::new("close-choices")
                             .ghost()
@@ -1715,12 +1766,14 @@ impl Tenon {
                     .max_h(px(160.))
                     .overflow_y_scroll()
                     .items_start()
+                    .gap_0p5()
                     .children(choices.paths.iter().enumerate().map(|(index, path)| {
                         let label = path.strip_prefix(&root).unwrap_or(path);
                         let (path, fragment) = (path.clone(), choices.fragment.clone());
                         Button::new(("choice", index))
                             .ghost()
                             .small()
+                            .icon(IconName::FileText)
                             .label(label.display().to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.navigate(path.clone(), fragment.clone(), cx);
@@ -1865,21 +1918,18 @@ impl Tenon {
     }
 }
 
-fn message(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+fn message(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    cx: &App,
+) -> impl IntoElement {
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
-        .p_6()
-        .text_color(cx.theme().muted_foreground)
-        .child(
-            div()
-                .min_w_0()
-                .max_w(px(520.))
-                .text_center()
-                .child(text.into()),
-        )
+        .child(surface::empty_state(icon, title, subtitle, cx))
 }
 
 /// 多行提示的摘要与完整内容。
@@ -1893,23 +1943,30 @@ fn split_notice(notice: &str) -> (String, Option<String>) {
     }
 }
 
-fn notice_row() -> Div {
+fn notice_row(warning: Hsla) -> Div {
     h_flex()
         .w_full()
+        .items_center()
         .px_4()
         .py_2()
         .gap_2()
         .text_sm()
-        .child(Icon::new(IconName::TriangleAlert).small().flex_none())
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .small()
+                .flex_none()
+                .text_color(warning),
+        )
 }
 
 fn banner(text: SharedString, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    notice_row()
+    let warning = theme.warning;
+    notice_row(warning)
         .flex_none()
-        .bg(theme.warning.opacity(0.15))
+        .bg(warning.opacity(0.10))
         .border_b_1()
-        .border_color(theme.border)
+        .border_color(warning.opacity(0.35))
         .child(div().min_w_0().child(text))
 }
 
