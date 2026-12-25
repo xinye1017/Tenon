@@ -2,6 +2,7 @@
 
 mod app;
 mod fatal;
+mod layout;
 mod themes;
 
 use std::{env, path::PathBuf};

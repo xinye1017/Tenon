@@ -41,6 +41,8 @@ const MAX_MATCHES: usize = 5_000;
 /// 约一屏正文；GPUI Kit 对不超过 4 KiB 的文字同步解析，不必等待后台任务。
 const OPENING_BYTES: usize = 4 * 1024;
 const OUTLINE_WIDTH: Pixels = px(220.);
+/// 正文窄于此宽度时减小边距。
+const COMPACT_WIDTH: Pixels = px(560.);
 const FRONT_MATTER: &str = "front-matter";
 
 pub fn init(cx: &mut App) {
@@ -98,6 +100,7 @@ pub struct Reader {
     extensions: MarkdownExtensions,
     find: Option<FindBar>,
     outline_visible: bool,
+    available_width: Pixels,
     pending_heading: Option<String>,
     /// 正文已交给 `text`。
     filled: bool,
@@ -130,6 +133,7 @@ impl Reader {
             document: Arc::new(document),
             find: None,
             outline_visible: false,
+            available_width: Pixels::MAX,
             pending_heading: None,
             filled: false,
             opening_requested: false,
@@ -270,6 +274,28 @@ impl Reader {
         let range = self.document.source_range(text.selected_source_range()?);
         self.document.source.get(range.clone())?;
         (!range.is_empty()).then_some(range)
+    }
+
+    /// 由外层在渲染前提供；不触发通知。
+    pub fn set_available_width(&mut self, width: Pixels) {
+        self.available_width = width;
+    }
+
+    /// 与目录并排后正文过窄时，目录改为浮在正文上。
+    fn outline_floats(&self) -> bool {
+        self.available_width < COMPACT_WIDTH + OUTLINE_WIDTH
+    }
+
+    /// 关闭最上层的浮动界面；没有可关闭的内容时返回 `false`。
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.outline_visible && self.outline_floats() {
+            self.toggle_outline(cx);
+        } else if self.find.is_some() {
+            self.close_find(window, cx);
+        } else {
+            return false;
+        }
+        true
     }
 
     pub fn toggle_outline(&mut self, cx: &mut Context<Self>) {
@@ -414,6 +440,14 @@ impl Reader {
             .flex_none()
             .border_l_1()
             .border_color(theme.border)
+            .when(self.outline_floats(), |this| {
+                this.absolute()
+                    .top_0()
+                    .right_0()
+                    .occlude()
+                    .bg(theme.background)
+                    .shadow_lg()
+            })
             .child(
                 div()
                     .px_4()
@@ -449,6 +483,9 @@ impl Reader {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let slug = this.document.headings[index].slug.clone();
                                         this.go_to_heading(&slug, cx);
+                                        if this.outline_floats() {
+                                            this.outline_visible = false;
+                                        }
                                     }))
                             })
                             .collect::<Vec<_>>()
@@ -482,6 +519,12 @@ impl Reader {
     }
 }
 
+impl Focusable for Reader {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.text.read(cx).focus_handle().clone()
+    }
+}
+
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.filled {
@@ -500,6 +543,7 @@ impl Render for Reader {
             })
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -514,7 +558,13 @@ impl Render for Reader {
                             .min_w_0()
                             .h_full()
                             .justify_center()
-                            .px_6()
+                            .map(|this| {
+                                if self.available_width < COMPACT_WIDTH {
+                                    this.pl_4()
+                                } else {
+                                    this.px_6()
+                                }
+                            })
                             .child(
                                 div()
                                     .size_full()
