@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use gpui_kit::{
     component::{
@@ -24,13 +27,20 @@ use crate::quote::Quote;
 const EXPAND_CHARS: usize = 2_000;
 const EXCERPT_CHARS: usize = 40;
 
+/// 组件已换成未操作时可见的文字。
+#[derive(Clone)]
+struct FullText {
+    text: Arc<str>,
+    characters: usize,
+}
+
 /// 等待用户确认后随下一个问题发送的文档内容。
 #[derive(Clone)]
 pub(super) struct Attachment {
     id: DocumentId,
     document: Arc<Document>,
-    /// 附带全文时发送的内容，组件换成未操作时可见的文字。
-    full_text: Arc<str>,
+    /// 附带全文时发送的内容，勾选后才计算。
+    full_text: OnceLock<FullText>,
     quote: Option<Quote>,
     include_document: bool,
     /// 预览展开到的字节数。
@@ -49,7 +59,7 @@ impl Attachment {
                 .as_ref()
                 .map_or(0, |quote| preview(quote.text()).len()),
             id: document.id.clone(),
-            full_text: visible_text(&document, 0..document.source.len(), |_| None).into(),
+            full_text: OnceLock::new(),
             document,
             quote,
             include_document: false,
@@ -57,6 +67,24 @@ impl Attachment {
             kept: None,
             update_error: None,
         }
+    }
+
+    fn full_text(&self) -> Option<&FullText> {
+        self.include_document.then(|| {
+            self.full_text.get_or_init(|| {
+                let whole = 0..self.document.source.len();
+                let text: Arc<str> = visible_text(&self.document, whole, |_| None).into();
+                FullText {
+                    characters: text.chars().count(),
+                    text,
+                }
+            })
+        })
+    }
+
+    #[cfg(test)]
+    pub fn has_computed_full_text(&self) -> bool {
+        self.full_text.get().is_some()
     }
 
     #[cfg(test)]
@@ -68,7 +96,7 @@ impl Attachment {
         DocumentContext {
             path: self.path(),
             selection: self.quote.as_ref().map(|quote| quote.text().to_owned()),
-            document: self.include_document.then(|| self.full_text.to_string()),
+            document: self.full_text().map(|full| full.text.to_string()),
         }
     }
 
@@ -146,9 +174,9 @@ impl Draft {
                 volume.characters += quote.characters();
                 volume.bytes += quote.text().len();
             }
-            if attachment.include_document {
-                volume.characters += attachment.full_text.chars().count();
-                volume.bytes += attachment.full_text.len();
+            if let Some(full) = attachment.full_text() {
+                volume.characters += full.characters;
+                volume.bytes += full.text.len();
             }
         }
         volume
@@ -552,10 +580,13 @@ impl Assistant {
                 this.child(
                     Checkbox::new(("include-document", index))
                         .xsmall()
-                        .label(format!(
-                            "附带全文（{}）",
-                            kibibytes(attachment.full_text.len())
-                        ))
+                        .label(match attachment.full_text() {
+                            Some(full) => format!("附带全文（{}）", kibibytes(full.text.len())),
+                            None => format!(
+                                "附带全文（约 {}）",
+                                kibibytes(attachment.document.source.len())
+                            ),
+                        })
                         .checked(attachment.include_document)
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             if let Some(item) = this.draft.attachments.get_mut(index) {

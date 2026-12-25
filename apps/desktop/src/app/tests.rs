@@ -600,6 +600,30 @@ fn demonstrations_step_independently(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_component_changing_height_keeps_the_selection_around_it(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.open_demo();
+    let start = app.bounds("One").origin + point(px(1.), px(-24.));
+    let end = app.bounds("Two").bottom_left() + point(px(60.), px(24.));
+    app.drag(start, end);
+    let selected = app.source().unwrap();
+    let height = app.bounds("One").size.height;
+    app.click("One/source");
+    assert!(app.bounds("One").size.height > height);
+    assert_eq!(app.source().unwrap(), selected);
+
+    // 没有选区时，后面的内容同样跟随新的高度。
+    app.navigate("双指针.md");
+    app.navigate("演示.md");
+    app.settle();
+    let below = app.bounds("Two").top();
+    app.click("One/source");
+    assert!(app.bounds("Two").top() > below);
+    app.click("One/source");
+    assert_eq!(app.bounds("Two").top(), below);
+}
+
+#[gpui_kit::test]
 fn dragging_across_demonstrations_takes_them_whole(cx: &mut TestAppContext) {
     let mut app = App::open(1280., cx);
     app.open_demo();

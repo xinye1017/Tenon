@@ -37,7 +37,7 @@ pub(super) fn render(
     let last = explorer.samples.len() - 1;
     let current = progress.index.min(last);
     let sample = &explorer.samples[current];
-    let controls = window.use_keyed_state(("explorer", handle.id()), cx, |_, cx| {
+    let controls = window.use_keyed_state(("explorer", handle.id()), cx, |window, cx| {
         let slider = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -46,12 +46,16 @@ pub(super) fn render(
                 .default_value(current as f32)
         });
         let handle = handle.clone();
-        let subscription = cx.subscribe(&slider, move |_, _, event: &SliderEvent, cx| {
-            // 按下即跟随拖动；松开时的值与最后一次改变相同。
-            if let SliderEvent::Change(value) = event {
-                handle.select(value.start().round() as usize, cx);
-            }
-        });
+        let subscription = cx.subscribe_in(
+            &slider,
+            window,
+            move |_, _, event: &SliderEvent, window, cx| {
+                // 按下即跟随拖动；松开时的值与最后一次改变相同。
+                if let SliderEvent::Change(value) = event {
+                    handle.select(value.start().round() as usize, window, cx);
+                }
+            },
+        );
         Controls {
             slider,
             bars: ScrollHandle::new(),
