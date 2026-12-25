@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc::{Receiver, sync_channel},
     thread,
     time::Duration,
@@ -11,10 +11,10 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-    executable::{self, parse_version},
+    executable,
     provider::{
-        AgentProvider, Approval, Availability, Capabilities, Command, Decision, Detection,
-        EVENT_CAPACITY, Error, Event, INPUT_CAPACITY, Input, Result, Session, SessionConfig, Usage,
+        AgentProvider, Approval, Capabilities, Command, Decision, Detection, EVENT_CAPACITY, Error,
+        Event, INPUT_CAPACITY, Input, Result, Session, SessionConfig, Usage,
     },
     rpc::{Connection, Dialect, Message},
 };
@@ -58,21 +58,15 @@ impl AgentProvider for CodexProvider {
     }
 
     fn detect(&self) -> Detection {
-        let Some(executable) = self.executable() else {
-            return Detection {
-                availability: Availability::NotInstalled {
-                    hint: INSTALL_HINT.into(),
-                },
-                version: None,
-                executable: None,
-            };
-        };
-        let (availability, version) = probe(&executable);
-        Detection {
-            availability,
-            version,
-            executable: Some(executable),
-        }
+        super::detect(
+            self.executable(),
+            &super::Requirements {
+                install_hint: INSTALL_HINT,
+                login_hint: LOGIN_HINT,
+                minimum_version: MINIMUM_VERSION,
+                status_arguments: &["login", "status"],
+            },
+        )
     }
 
     fn start_session(&self, config: SessionConfig) -> Result<Session> {
@@ -100,32 +94,6 @@ impl AgentProvider for CodexProvider {
             .map_err(launch)?;
         Ok(Session::new(input, receiver))
     }
-}
-
-fn probe(executable: &Path) -> (Availability, Option<String>) {
-    let Some(version) =
-        executable::probe(executable, ["--version"]).and_then(|probe| parse_version(&probe.output))
-    else {
-        let reason = "无法读取版本，请重新安装 Codex".into();
-        return (Availability::Incompatible { reason }, None);
-    };
-    let (major, minor, patch) = version;
-    let text = format!("{major}.{minor}.{patch}");
-    let availability = if version < MINIMUM_VERSION {
-        let (major, minor, patch) = MINIMUM_VERSION;
-        Availability::Incompatible {
-            reason: format!("需要 {major}.{minor}.{patch} 或更新版本"),
-        }
-    } else {
-        match executable::probe(executable, ["login", "status"]) {
-            Some(status) if status.succeeded => Availability::Ready,
-            Some(_) => Availability::Unauthenticated {
-                hint: LOGIN_HINT.into(),
-            },
-            None => Availability::Unknown,
-        }
-    };
-    (availability, Some(text))
 }
 
 enum Call {
