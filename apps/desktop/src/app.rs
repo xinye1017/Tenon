@@ -661,7 +661,7 @@ impl Tenon {
                         this.playground = None;
                         this.hide_playground(window, cx);
                     }
-                    PlaygroundEvent::Quit => window.remove_window(),
+                    PlaygroundEvent::Quit => this.quit(cx),
                     PlaygroundEvent::AskAi(quote) => this.ask_about_draft((**quote).clone(), cx),
                     PlaygroundEvent::OpenLink(url) => {
                         // 草稿没有所在位置，只能打开网页。
@@ -730,6 +730,12 @@ impl Tenon {
     #[cfg(not(windows))]
     fn close_window(&mut self, _: &Window, cx: &mut Context<Self>) -> bool {
         self.can_quit(cx)
+    }
+
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        self.background.remove_tray();
+        cx.quit();
     }
 
     fn can_quit(&mut self, cx: &mut Context<Self>) -> bool {

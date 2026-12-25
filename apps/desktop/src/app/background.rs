@@ -36,6 +36,11 @@ impl Background {
             _events: Task::ready(()),
         }
     }
+
+    /// 退出时不会销毁视图，需要先移除图标与快捷键。
+    pub fn remove_tray(&mut self) {
+        self.tray = None;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -93,11 +98,7 @@ impl Tenon {
         match event {
             Event::Show => self.show_window(cx),
             Event::Shelf => self.toggle_shelf(cx),
-            Event::Quit if self.can_quit(cx) => {
-                // 退出时不会销毁视图，先移除图标与快捷键。
-                self.background.tray = None;
-                cx.quit();
-            }
+            Event::Quit if self.can_quit(cx) => self.quit(cx),
             // 试验区的草稿需要用户确认。
             Event::Quit => self.show_window(cx),
         }
@@ -128,8 +129,7 @@ impl Tenon {
         }
         let quit = self.can_quit(cx);
         if quit {
-            self.background.tray = None;
-            cx.quit();
+            self.quit(cx);
         }
         quit
     }
