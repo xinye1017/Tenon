@@ -7,13 +7,13 @@ use gpui_kit::{
 };
 use tenon_core::anchor::{Located, TextAnchor};
 
-use super::{Reader, ReaderEvent};
+use super::{Reader, ReaderEvent, plain};
 use crate::theme::ReadingStyle;
 
 /// 目标至少有这么高的一部分留在视口内。
 const VISIBLE_HEIGHT: Pixels = px(24.);
 /// 等待目标完成布局的帧数。
-const RESTORE_FRAMES: usize = 30;
+pub(super) const RESTORE_FRAMES: usize = 30;
 const MARK_DURATION: Duration = Duration::from_secs(2);
 /// 回跳后，引用显示在视口的这个高度，上方留出少量前文。
 const REFERENCE_TOP: f32 = 0.2;
@@ -66,16 +66,16 @@ impl Pending {
 
 /// 显示文本中的一个位置，以及它与视口顶部的距离。
 #[derive(Clone, Copy)]
-struct Viewpoint {
-    offset: usize,
-    top: Pixels,
+pub(super) struct Viewpoint {
+    pub offset: usize,
+    pub top: Pixels,
 }
 
 pub(super) struct Restore {
-    target: Viewpoint,
-    frames: usize,
+    pub target: Viewpoint,
+    pub frames: usize,
     /// 已校正一次，等待绘制生效。
-    settled: bool,
+    pub settled: bool,
 }
 
 /// 任一项变化都会使正文重新排版。
@@ -127,6 +127,9 @@ impl Reader {
         if !self.is_ready(cx) {
             return None;
         }
+        if let Some(plain) = &self.plain {
+            return self.plain_viewpoint(plain.read(cx));
+        }
         let text = self.text.read(cx);
         let viewport = text.list_state().viewport_bounds();
         let top = |offset| {
@@ -144,6 +147,9 @@ impl Reader {
 
     /// 显示文本中 `offset` 处与视口顶部的距离；没有绘制时返回 `None`。
     pub fn top_of(&self, offset: usize, cx: &App) -> Option<Pixels> {
+        if let Some(plain) = &self.plain {
+            return plain::top_of(plain.read(cx), offset);
+        }
         let text = self.text.read(cx);
         let bounds = text.bounds_for_source_offset(offset, CaretAffinity::Downstream)?;
         Some(bounds.top() - text.list_state().viewport_bounds().top())
@@ -281,7 +287,7 @@ impl Reader {
                 if *record && let Some(place) = self.place(cx) {
                     cx.emit(ReaderEvent::Jumped(place.into()));
                 }
-                let viewport = self.text.read(cx).list_state().viewport_bounds();
+                let height = self.viewport_height(cx);
                 let shown = self.document.display_offset(range.start)
                     ..self.document.display_offset(range.end);
                 self.target = Some(shown.start);
@@ -289,7 +295,7 @@ impl Reader {
                 self.mark(shown, window, cx);
                 Viewpoint {
                     offset,
-                    top: viewport.size.height * REFERENCE_TOP,
+                    top: height * REFERENCE_TOP,
                 }
             }
         };
@@ -316,7 +322,11 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.marked = self.text.read(cx).rendered_text().range_for_source(display);
+        self.marked = if self.document.plain {
+            Some(display)
+        } else {
+            self.text.read(cx).rendered_text().range_for_source(display)
+        };
         self.highlight(cx);
         self._marking = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(MARK_DURATION).await;
@@ -327,7 +337,18 @@ impl Reader {
         });
     }
 
+    fn viewport_height(&self, cx: &App) -> Pixels {
+        let bounds = match &self.plain {
+            Some(plain) => plain.read(cx).input_bounds(),
+            None => self.text.read(cx).list_state().viewport_bounds(),
+        };
+        bounds.size.height
+    }
+
     fn continue_restoring(&mut self, cx: &mut Context<Self>) {
+        if self.plain.is_some() {
+            return self.continue_restoring_plain(cx);
+        }
         let Some(restore) = &mut self.restoring else {
             return;
         };

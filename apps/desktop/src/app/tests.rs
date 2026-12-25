@@ -1365,3 +1365,56 @@ fn plans_show_what_can_move_and_never_move_it(cx: &mut TestAppContext) {
     app.click("organizer/plan");
     assert!(app.has("organizer/plan-expired"));
 }
+
+#[gpui_kit::test]
+fn oversized_documents_are_plain_but_still_usable(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let path = app.data.path().join("vault/大文档.md");
+    let body: String = (0..30_000)
+        .map(|line| {
+            format!(
+                "第 {line} 行 **原样** 显示
+"
+            )
+        })
+        .collect();
+    fs::write(&path, &body).unwrap();
+    app.navigate("大文档.md");
+    app.settle();
+    let reader = app.view.read_with(app.cx, |view, _| view.reader().unwrap());
+    assert!(
+        reader.read_with(app.cx, |reader, cx| reader.document().plain
+            && reader.is_ready(cx))
+    );
+
+    app.press("ctrl-f");
+    app.cx.simulate_input("第 20000 行");
+    app.settle();
+    app.assert_visible("第 20000 行");
+    app.press("escape");
+    assert!(
+        reader
+            .update(app.cx, |reader, cx| reader.quote(cx))
+            .is_none()
+    );
+
+    // 外部修改后仍停在同一行。
+    let changed = format!(
+        "新的开头
+{body}"
+    );
+    fs::write(&path, &changed).unwrap();
+    app.reload();
+    app.assert_visible("第 20000 行");
+
+    // 键入不改变内容；全选得到原文。
+    app.cx
+        .update(|window, cx| window.focus(&reader.focus_handle(cx), cx));
+    app.cx.simulate_input("x");
+    app.press("ctrl-a");
+    reader.read_with(app.cx, |reader, cx| {
+        assert_eq!(reader.selected_source_range(cx), Some(0..changed.len()));
+        assert_eq!(reader.quote(cx).unwrap().text(), changed);
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+}
