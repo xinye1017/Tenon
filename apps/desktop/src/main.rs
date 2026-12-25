@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod assets;
 mod fatal;
 mod layout;
 mod themes;
@@ -46,7 +47,7 @@ fn main() {
     fatal::report_panics();
     let workspace = env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             tenon_ui::file_tree::init(cx);
