@@ -354,6 +354,11 @@ fn attaching_the_document_leaves_out_quiz_answers(cx: &mut TestAppContext) {
     let notes = document(include_str!("../../../../fixtures/experience/两条规则.md"));
     panel.update(|view, _, cx| {
         view.attach(notes, None, cx);
+    });
+    panel.cx.run_until_parked();
+    panel.update(|view, _, _| {
+        // 只引用而没有附带全文时，不复制整篇。
+        assert!(!view.draft.attachments[0].has_computed_full_text());
         view.draft.attachments[0].include_document();
     });
     panel.type_text("总结");

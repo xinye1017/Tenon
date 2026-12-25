@@ -3,7 +3,7 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use gpui_kit::{
-    base::{ElementExt as _, text::TextViewState},
+    base::{ElementExt as _, TextSelection, text::TextViewState},
     component::{
         ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -51,7 +51,7 @@ impl Handle {
         // 点击按钮后，方向键应继续操作同一个组件。
         window.focus(&self.focus, cx);
         update(&mut lock(&self.block.progress));
-        self.remeasure(cx);
+        self.remeasure(window, cx);
     }
 
     pub fn id(&self) -> usize {
@@ -59,18 +59,29 @@ impl Handle {
     }
 
     /// 选择一项而不移动焦点，用于自带焦点的控件。
-    pub fn select(&self, index: usize, cx: &mut App) {
+    pub fn select(&self, index: usize, window: &mut Window, cx: &mut App) {
         let previous = std::mem::replace(&mut lock(&self.block.progress).index, index);
         if previous != index {
-            self.remeasure(cx);
+            self.remeasure(window, cx);
         }
     }
 
     /// 块高可能随内容改变；只重新测量，不重新解析。
-    fn remeasure(&self, cx: &mut App) {
-        let _ = self
-            .text
-            .update(cx, |text, cx| text.invalidate_inline_layout(cx));
+    fn remeasure(&self, window: &mut Window, cx: &mut App) {
+        // 选区按位置计算，高度改变时须由正文保留。
+        let has_selection = TextSelection::has_selection(window, cx);
+        let _ = self.text.update(cx, |text, cx| {
+            if has_selection {
+                return text.invalidate_inline_layout(cx);
+            }
+            // 可见的块每帧都会测量，其余的块没有变化。首个可见块变矮时，还要据此修正滚动位置。
+            let list = text.list_state();
+            let first = list.logical_scroll_top().item_ix;
+            if first < list.item_count() {
+                list.remeasure_items(first..first + 1);
+            }
+            cx.notify();
+        });
     }
 
     pub fn is_narrower_than(&self, width: Pixels) -> bool {
@@ -82,7 +93,7 @@ impl Handle {
         let width = f32::from(width) as u32;
         if self.block.width.swap(width, Ordering::Relaxed) != width {
             let handle = self.clone();
-            window.defer(cx, move |_, cx| handle.remeasure(cx));
+            window.defer(cx, move |window, cx| handle.remeasure(window, cx));
         }
     }
 
@@ -255,12 +266,12 @@ pub(super) fn render(
                         .selected(source_visible)
                         .on_click({
                             let handle = handle.clone();
-                            move |_, _, cx| {
+                            move |_, window, cx| {
                                 handle
                                     .block
                                     .source_visible
                                     .fetch_xor(true, Ordering::Relaxed);
-                                handle.remeasure(cx);
+                                handle.remeasure(window, cx);
                             }
                         }),
                 )
