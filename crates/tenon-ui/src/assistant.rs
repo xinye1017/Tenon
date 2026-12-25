@@ -643,6 +643,12 @@ impl Assistant {
     }
 }
 
+impl Focusable for Assistant {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
 impl Render for Assistant {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let messages = if self.conversation.items.is_empty() {

@@ -516,6 +516,8 @@ impl Tenon {
         if self.settings.assistant_visible {
             self.assistant
                 .update(cx, |assistant, cx| assistant.focus_input(window, cx));
+        } else if self.assistant.focus_handle(cx).contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
         }
         self.save_settings(cx);
         cx.notify();
