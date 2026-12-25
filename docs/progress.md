@@ -20,6 +20,7 @@
 | P3-0 组件协议 | 完成 | 通过 |
 | P3-1 对照 | 完成 | 通过 |
 | P3-2 参数图解 | 完成 | 通过 |
+| P3-3 自测 | 完成 | 通过 |
 
 用户决定：
 
@@ -604,3 +605,33 @@ E 节四项全部 NOT RUN：需要 Windows 真机、150% 缩放、中文输入�
 
 - 自测的选择与提交状态加入 `Progress`，`Block::visible_text` 对 `Quiz` 调用 `quiz.text(已提交的选项)`。
 - “复制为 Markdown”与 Ctrl+Shift+C 会带出答案，需要提示。
+
+## P3-3（2026-12-25）
+
+### 交付
+
+- `crates/tenon-ui/src/blocks/quiz.rs`：暂选、提交、反馈、重试；提交后锁定
+- `Progress::submitted`：可见文字、复制与引用只从这里取得已揭示的内容
+- 方向键选择，Enter 提交；焦点在内部按钮上时 Enter 仍归按钮
+- 含答案的原文：右键菜单与“复制回复”注明，Ctrl+Shift+C 第一次只提示，再按一次才复制
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 未选不能提交；提交前可更改；提交后锁定；重试清空 | PASS | GPUI 测试，发送真实鼠标与键盘事件 |
+| 提交前纯文本复制与选区引用不含答案、反馈 | PASS | 同上 |
+| 提交后只加入所选反馈与正确答案 | PASS | 同上 |
+| Ctrl+Shift+C 先提示后复制 | PASS | 同上 |
+| 实窗：正文提交后，侧栏同一题保持未提交 | PASS | `docs/images/p3-3` |
+| 屏幕阅读器朗读内容 | NOT RUN | 块的无障碍名称只有标题；需要在真机上用讲述人确认 |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### 踩坑
+
+- 点击已选中的选项不触发 `on_change`，焦点会被正文取走，Enter 随之失效。外框现在在点击后取回焦点。
+
+### P3-4 接手入口
+
+- 从回答提取自测源码时，使用 `interactive::contains_answers` 判断是否提示。
+- `tenon capabilities` 的组件列表取自 `interactive::SUPPORTED`。

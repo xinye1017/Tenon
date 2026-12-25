@@ -817,3 +817,58 @@ fn one_sample_drives_every_part_of_an_explorer(cx: &mut TestAppContext) {
     assert!(text.contains("缓存状态 = 热缓存\n延迟：1.5 ms\n"), "{text}");
     assert!(text.contains("K = 1\n"));
 }
+
+#[gpui_kit::test]
+fn a_quiz_reveals_its_answer_only_after_submission(cx: &mut TestAppContext) {
+    const HIDDEN: &str = "你可能套用了无重复条件";
+    let mut app = App::open(1280., cx);
+    app.navigate("两条规则.md");
+    app.settle();
+    app.jump("自测");
+    let copied = |app: &mut App| {
+        app.view.clone().update_in(app.cx, |view, window, cx| {
+            let focus = view.reader().unwrap().focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        app.copied("ctrl-a ctrl-c")
+    };
+    let hidden = |text: &str| !text.contains("正确答案") && !text.contains(HIDDEN);
+
+    // 未选择时不能提交。
+    app.click("换一个输入再试试/submit");
+    app.press("enter");
+    assert!(hidden(&copied(&mut app)));
+
+    // 选择后仍不显示，也可以更改。
+    app.click("换一个输入再试试/option-0");
+    app.click("换一个输入再试试/option-1");
+    assert!(hidden(&copied(&mut app)));
+    let quote = app.view.update(app.cx, |view, cx| {
+        view.reader().unwrap().read(cx).quote(cx).unwrap()
+    });
+    assert!(quote.text().contains("aab 中至多含") && hidden(quote.text()));
+
+    // 原文含答案，第一次只提示。
+    assert!(!app.copied("ctrl-shift-c").contains("answer"));
+    assert!(app.copied("ctrl-shift-c").contains("\"answer\": 2"));
+
+    app.click("换一个输入再试试/submit");
+    let text = copied(&mut app);
+    assert!(
+        text.contains("已选：2\n") && text.contains("正确答案：3"),
+        "{text}"
+    );
+    assert!(!text.contains("相邻的两个 a 也能同时保留"));
+    // 提交后锁定。
+    app.click("换一个输入再试试/option-2");
+    assert!(copied(&mut app).contains("已选：2\n"));
+
+    app.click("换一个输入再试试/retry");
+    assert!(hidden(&copied(&mut app)));
+    app.click("换一个输入再试试/option-0");
+    app.press("down down down up down");
+    assert!(hidden(&copied(&mut app)));
+    app.click("换一个输入再试试/option-2");
+    app.press("enter enter");
+    assert!(copied(&mut app).contains("已选：3\n"));
+}

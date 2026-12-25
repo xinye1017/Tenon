@@ -169,6 +169,13 @@ pub struct Fence {
     pub code: String,
 }
 
+/// 原文是否带有自测答案；复制前需要提示。
+pub fn contains_answers(source: &str) -> bool {
+    fences(source)
+        .iter()
+        .any(|fence| matches!(parse(&fence.code), Ok(Component::Quiz(_))))
+}
+
 /// 按出现顺序列出全部 `tenon-ui` 围栏，包括不能显示的。
 pub fn fences(source: &str) -> Vec<Fence> {
     source

@@ -705,7 +705,11 @@ impl Assistant {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Copy)
-                                    .tooltip("复制回复")
+                                    .tooltip(if view.blocks.contains_answers() {
+                                        "复制回复（含自测答案）"
+                                    } else {
+                                        "复制回复"
+                                    })
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             text.clone(),

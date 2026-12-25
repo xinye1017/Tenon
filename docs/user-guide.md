@@ -17,7 +17,7 @@ Tenon 是本地 Markdown 阅读器，可以就正在阅读的内容向本机的 
 | 查找 | Ctrl+F |
 | 下一个、上一个匹配 | F3、Shift+F3 |
 | 目录 | Ctrl+Shift+O |
-| 复制为 Markdown | Ctrl+Shift+C |
+| 复制为 Markdown | Ctrl+Shift+C；选区含自测答案时先提示，再按一次才复制 |
 | 就选区询问 AI | Ctrl+L |
 | 打开文件夹 | Ctrl+O |
 | 显示或隐藏文件树、AI 侧栏 | Ctrl+B、Ctrl+J |
