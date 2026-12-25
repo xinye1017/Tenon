@@ -9,7 +9,7 @@ use std::{
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex, v_flex,
@@ -22,7 +22,9 @@ use tenon_core::organize::{
     plan::{Item, Problem},
 };
 
-use super::{Organizer, action, section};
+use crate::surface::{Tone, badge, card, section_heading, soft_card};
+
+use super::{Organizer, action};
 
 /// 每组最多显示的行数。
 const MAX_ROWS: usize = 200;
@@ -118,53 +120,91 @@ impl Organizer {
     }
 
     pub(super) fn render_plan(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let warning_border = theme.warning.opacity(0.4);
+        let warning_bg = theme.warning.opacity(0.08);
         let whole = self.plan.whole_workspace;
         let running = self.plan.running.is_some();
         v_flex()
             .w_full()
-            .gap_2()
-            .child(section("整理计划"))
-            .child(div().text_sm().text_color(muted).child(
-                "列出已确认去向的笔记能否移动。生成计划只检查链接；不能移动的笔记仍可在集合中使用。",
-            ))
-            .child(self.render_move_permission(cx))
-            .children(self.render_held(cx))
+            .gap_2p5()
             .child(
-                div().debug_selector(|| "organizer/plan-whole".into()).child(
-                    Checkbox::new("plan-whole")
-                        .label("允许读取整个工作区的笔记，只检查链接，不用于分类")
-                        .checked(whole)
-                        .on_click(cx.listener(|this, checked, _, cx| {
-                            this.plan.whole_workspace = *checked;
-                            this.plan.expire();
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(h_flex().gap_2().map(|this| {
-                if running {
-                    this.child(div().text_sm().child("正在检查链接"))
-                        .child(action("cancel-plan", "取消").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.plan.cancelled.store(true, Ordering::Relaxed);
-                                cx.notify();
-                            },
-                        )))
-                } else {
-                    this.child(
-                        action("make-plan", "生成计划")
-                            .outline()
-                            .on_click(cx.listener(|this, _, _, cx| this.make_plan(cx))),
+                card(cx)
+                    .w_full()
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("列出已确认去向的笔记能否移动。生成计划只检查链接；不能移动的笔记仍可在集合中使用。"),
                     )
-                }
-            }))
+                    .child(self.render_move_permission(cx))
+                    .child(
+                        div().debug_selector(|| "organizer/plan-whole".into()).child(
+                            Checkbox::new("plan-whole")
+                                .small()
+                                .label("允许读取整个工作区的笔记，只检查链接，不用于分类")
+                                .checked(whole)
+                                .on_click(cx.listener(|this, checked, _, cx| {
+                                    this.plan.whole_workspace = *checked;
+                                    this.plan.expire();
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .pt_1()
+                            .map(|this| {
+                                if running {
+                                    this.child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child(Icon::new(IconName::LoaderCircle).xsmall())
+                                            .child("正在检查链接"),
+                                    )
+                                    .child(action("cancel-plan", "取消").outline().on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.plan.cancelled.store(true, Ordering::Relaxed);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                } else {
+                                    this.child(
+                                        action("make-plan", "生成计划")
+                                            .primary()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.make_plan(cx)
+                                            })),
+                                    )
+                                }
+                            }),
+                    ),
+            )
+            .children(self.render_held(cx))
             .child(self.render_move_notice(cx))
             .children(self.plan.plan.as_ref().map(|plan| {
                 if self.plan.expired {
-                    div()
+                    h_flex()
                         .debug_selector(|| "organizer/plan-expired".into())
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(warning_border)
+                        .bg(warning_bg)
                         .text_sm()
+                        .child(badge("已过期", Tone::Warning, cx))
                         .child("文件、归类或范围已改变，请重新生成计划。")
                         .into_any_element()
                 } else {
@@ -191,7 +231,7 @@ impl Organizer {
         coverage += "。不含隐藏和已排除的文件夹，也不含工作区以外的引用。";
         let (movable, kept): (Vec<_>, Vec<_>) =
             plan.items.iter().partition(|item| item.is_movable());
-        let group = |title: &str, items: Vec<&Item>, cx: &mut Context<Self>| {
+        let group = |title: &str, tone: Tone, items: Vec<&Item>, cx: &mut Context<Self>| {
             let shown = if self.plan.all_rows {
                 usize::MAX
             } else {
@@ -206,7 +246,7 @@ impl Organizer {
                 .collect();
             v_flex()
                 .w_full()
-                .child(section(format!("{title} {count}")))
+                .child(section_heading(title.to_owned(), Some(count), tone, cx))
                 .children(rows)
                 .children((hidden > 0).then(|| {
                     h_flex().child(
@@ -224,20 +264,36 @@ impl Organizer {
         v_flex()
             .debug_selector(|| "organizer/plan-items".into())
             .w_full()
-            .gap_1()
-            .child(div().text_sm().text_color(muted).child(coverage))
+            .gap_1p5()
+            .child(
+                soft_card(cx)
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(coverage),
+            )
             .when(plan.items.is_empty(), |this| {
-                this.child("没有需要移动的笔记。先在“笔记”中确认归类。")
+                this.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .py_2()
+                        .child("没有需要移动的笔记。先在“笔记”中确认归类。"),
+                )
             })
             .children(self.render_batch_entry(plan, cx))
-            .child(group("可以移动", movable, cx))
-            .child(group("保留在原处", kept, cx))
+            .child(group("可以移动", Tone::Success, movable, cx))
+            .child(group("保留在原处", Tone::Neutral, kept, cx))
             .children(self.render_omitted(cx))
             .into_any_element()
     }
 
     fn render_omitted(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let omitted = &self.plan.omitted;
+        let border = cx.theme().border;
+        let bg = cx.theme().background;
         let rows: Vec<_> = omitted
             .iter()
             .take(MAX_ROWS)
@@ -246,12 +302,20 @@ impl Organizer {
                 let restored = path.clone();
                 h_flex()
                     .w_full()
+                    .items_center()
                     .gap_2()
+                    .px_3()
+                    .py_2()
+                    .mb_1()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg)
                     .text_sm()
                     .child(div().flex_1().min_w_0().child(path.display().to_string()))
                     .child(
                         Button::new(SharedString::from(selector.clone()))
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .debug_selector(move || selector.clone())
                             .label("重新列入")
@@ -264,15 +328,26 @@ impl Organizer {
         (!omitted.is_empty()).then(|| {
             v_flex()
                 .w_full()
-                .child(section(format!("已去掉 {}", omitted.len())))
+                .child(section_heading(
+                    "已去掉",
+                    Some(omitted.len()),
+                    Tone::Neutral,
+                    cx,
+                ))
                 .children(rows)
         })
     }
 
     fn render_plan_item(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        let bg = theme.background;
+        let detail_bg = theme.title_bar.opacity(0.55);
+        let detail_border = theme.border.opacity(0.6);
         let text = item.from.display().to_string();
         let expanded = self.plan.expanded.as_ref() == Some(&item.from);
+        let movable = item.is_movable();
         let summary = match item.problems.as_slice() {
             [] => "没有受影响的链接".to_owned(),
             [first] => first.message.clone(),
@@ -290,25 +365,56 @@ impl Organizer {
         let revision: String = String::from(item.revision).chars().take(12).collect();
         v_flex()
             .w_full()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .px_3()
+            .py_2()
+            .mb_1p5()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .gap_1p5()
             .text_sm()
             .child(
                 h_flex()
                     .w_full()
+                    .items_center()
                     .gap_2()
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(format!("{text} → {}", item.to.display()))
-                            .child(div().text_color(muted).child(summary)),
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .child(
+                                        Icon::new(IconName::FileText)
+                                            .xsmall()
+                                            .flex_none()
+                                            .text_color(muted),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(format!("{text} → {}", item.to.display())),
+                                    )
+                                    .child(if movable {
+                                        badge("可移动", Tone::Success, cx)
+                                    } else {
+                                        badge("保留原处", Tone::Neutral, cx)
+                                    }),
+                            )
+                            .child(div().pl(px(20.)).text_xs().text_color(muted).child(summary)),
                     )
                     .children(self.can_move().then(|| {
                         let item = item.clone();
                         button("move", "移动…")
-                            .disabled(!item.is_movable() || self.is_moving())
+                            .outline()
+                            .disabled(!movable || self.is_moving())
                             .tooltip("只移动这一篇")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.prepare_move(item.clone(), cx);
@@ -332,15 +438,25 @@ impl Organizer {
             )
             .children(self.render_confirmation(&item.from, None, cx))
             .when(expanded, |this| {
-                this.children(
-                    item.problems.iter().enumerate().map(|(index, problem)| {
-                        self.render_problem(&item.from, index, problem, cx)
-                    }),
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .px_2p5()
+                        .py_1p5()
+                        .gap_1()
+                        .rounded(px(6.))
+                        .bg(detail_bg)
+                        .border_1()
+                        .border_color(detail_border)
+                        .text_xs()
+                        .children(item.problems.iter().enumerate().map(|(index, problem)| {
+                            self.render_problem(&item.from, index, problem, cx)
+                        }))
+                        .child(div().text_color(muted).child(format!(
+                            "依据：人工确认；修订 {revision}；规则第 {} 版",
+                            self.policy.rules.revision()
+                        ))),
                 )
-                .child(div().text_color(muted).child(format!(
-                    "依据：人工确认；修订 {revision}；规则第 {} 版",
-                    self.policy.rules.revision()
-                )))
             })
             .into_any_element()
     }

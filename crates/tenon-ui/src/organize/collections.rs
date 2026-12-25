@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use gpui_kit::{
     component::{
-        Disableable as _, Selectable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
@@ -13,7 +13,9 @@ use gpui_kit::{
 };
 use tenon_core::organize::{Collection, Filter};
 
-use super::{Organizer, OrganizerEvent, action, page, section};
+use crate::surface::{Tone, card, section_heading, soft_card};
+
+use super::{Organizer, OrganizerEvent, action, page};
 
 /// 当前集合中的笔记，以及虚拟列表的滚动位置。
 pub(super) struct Members {
@@ -136,12 +138,13 @@ impl Organizer {
             .enumerate()
             .map(|(index, collection)| {
                 let name = collection.name.clone();
+                let selected = self.collection == Some(index);
                 Button::new(("collection", index))
                     .small()
-                    .ghost()
+                    .outline()
                     .debug_selector(move || format!("organizer/collection/{name}"))
                     .label(collection.name.clone())
-                    .selected(self.collection == Some(index))
+                    .selected(selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.collection = Some(index);
                         cx.notify();
@@ -153,30 +156,37 @@ impl Organizer {
             .gap_2()
             .child(self.render_progress(cx))
             .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .debug_selector(|| "organizer/collection-name".into())
-                            .child(Input::new(&self.name).small()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .debug_selector(|| "organizer/collection-heading".into())
-                            .child(Input::new(&self.heading).small()),
-                    )
-                    .child(
-                        action("create-collection", "新建集合")
-                            .disabled(self.name.read(cx).value().trim().is_empty())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.create_collection(window, cx);
-                            })),
-                    ),
+                card(cx).w_full().p_3().gap_2().child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .debug_selector(|| "organizer/collection-name".into())
+                                .child(Input::new(&self.name).small()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .debug_selector(|| "organizer/collection-heading".into())
+                                .child(Input::new(&self.heading).small()),
+                        )
+                        .child(
+                            action("create-collection", "新建集合")
+                                .primary()
+                                .icon(IconName::Plus)
+                                .disabled(self.name.read(cx).value().trim().is_empty())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_collection(window, cx);
+                                })),
+                        ),
+                ),
             )
-            .child(h_flex().w_full().flex_wrap().gap_1().children(tabs))
+            .when(!tabs.is_empty(), |this| {
+                this.child(h_flex().w_full().flex_wrap().gap_1p5().children(tabs))
+            })
             .children(
                 chosen.map(|collection| self.render_filter(collection, cx).into_any_element()),
             )
@@ -188,8 +198,11 @@ impl Organizer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let filter = &collection.filter;
+        let muted = cx.theme().muted_foreground;
         let status = |name: &'static str, label: &'static str, value: Option<bool>| {
             action(name, label)
+                .xsmall()
+                .outline()
                 .selected(filter.confirmed == value)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit_filter(|filter| filter.confirmed = value, cx);
@@ -201,8 +214,8 @@ impl Organizer {
                 .map(|(value, label, selected)| {
                     let selector = format!("organizer/{kind}/{label}");
                     Button::new(SharedString::from(format!("{kind}-{value}")))
-                        .ghost()
-                        .small()
+                        .outline()
+                        .xsmall()
                         .debug_selector(move || selector.clone())
                         .label(label)
                         .selected(selected)
@@ -235,7 +248,7 @@ impl Organizer {
                 })
                 .collect::<Vec<_>>()
         };
-        let targets = self
+        let targets: Vec<_> = self
             .scope
             .targets
             .iter()
@@ -255,7 +268,7 @@ impl Organizer {
             .filter(|path| !path.as_os_str().is_empty())
             .chain(filter.directories.iter().map(PathBuf::as_path))
             .collect();
-        let directories = directories
+        let directories: Vec<_> = directories
             .into_iter()
             .take(40)
             .map(|path| {
@@ -277,27 +290,63 @@ impl Organizer {
         tags.sort();
         tags.dedup();
         tags.truncate(40);
-        let tags = tags
+        let tags: Vec<_> = tags
             .into_iter()
             .map(|tag| (tag.clone(), format!("#{tag}"), filter.tags.contains(&tag)))
             .collect();
-        let line = || h_flex().w_full().flex_wrap().gap_1().text_sm();
+        let filter_row = |label: &'static str, controls: Vec<Button>| {
+            h_flex()
+                .w_full()
+                .items_center()
+                .flex_wrap()
+                .gap_1p5()
+                .text_xs()
+                .child(div().w(px(36.)).flex_none().text_color(muted).child(label))
+                .children(controls)
+        };
+        let has_directories = !directories.is_empty();
+        let has_targets = !targets.is_empty();
+        let has_tags = !tags.is_empty();
         v_flex()
             .w_full()
-            .gap_1()
-            .when(!filter.heading.is_empty(), |this| {
-                this.child(line().child(format!("标题包含“{}”", filter.heading)))
-            })
+            .gap_1p5()
             .child(
-                line()
-                    .child(status("any-status", "全部", None))
-                    .child(status("unconfirmed", "待判断", Some(false)))
-                    .child(status("confirmed", "已确认", Some(true))),
+                soft_card(cx)
+                    .w_full()
+                    .p_3()
+                    .gap_2()
+                    .when(!filter.heading.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("标题包含“{}”", filter.heading)),
+                        )
+                    })
+                    .child(filter_row(
+                        "状态",
+                        vec![
+                            status("any-status", "全部", None),
+                            status("unconfirmed", "待判断", Some(false)),
+                            status("confirmed", "已确认", Some(true)),
+                        ],
+                    ))
+                    .when(has_directories, |this| {
+                        this.child(filter_row("目录", toggles("filter-directory", directories)))
+                    })
+                    .when(has_targets, |this| {
+                        this.child(filter_row("目标", toggles("filter-target", targets)))
+                    })
+                    .when(has_tags, |this| {
+                        this.child(filter_row("标签", toggles("filter-tag", tags)))
+                    }),
             )
-            .child(line().children(toggles("filter-directory", directories)))
-            .child(line().children(toggles("filter-target", targets)))
-            .child(line().children(toggles("filter-tag", tags)))
-            .child(section(format!("{} 篇", self.members.paths.len())))
+            .child(section_heading(
+                "集合内笔记",
+                Some(self.members.paths.len()),
+                Tone::Primary,
+                cx,
+            ))
     }
 
     fn render_delete_collection(
@@ -306,13 +355,13 @@ impl Organizer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         h_flex().pt_3().pb_4().child(
-            action("delete-collection", "删除集合（不影响文件）").on_click(cx.listener(
-                move |this, _, _, cx| {
+            action("delete-collection", "删除集合（不影响文件）")
+                .outline()
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.records.collections.remove(index);
                     this.collection = None;
                     this.save_records(cx);
-                },
-            )),
+                })),
         )
     }
 
@@ -322,20 +371,23 @@ impl Organizer {
         let row = self.render_note(&path, cx);
         h_flex()
             .w_full()
-            .gap_1()
+            .items_start()
+            .gap_1p5()
             .child(div().flex_1().min_w_0().child(row))
             .child(
-                Button::new(SharedString::from(format!("remove-{text}")))
-                    .ghost()
-                    .xsmall()
-                    .debug_selector(move || selector.clone())
-                    .label("移出集合")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(collection) = this.records.collections.get_mut(index) {
-                            collection.remove(&path);
-                            this.save_records(cx);
-                        }
-                    })),
+                div().pt_2().flex_none().child(
+                    Button::new(SharedString::from(format!("remove-{text}")))
+                        .ghost()
+                        .xsmall()
+                        .debug_selector(move || selector.clone())
+                        .label("移出集合")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(collection) = this.records.collections.get_mut(index) {
+                                collection.remove(&path);
+                                this.save_records(cx);
+                            }
+                        })),
+                ),
             )
             .into_any_element()
     }
@@ -349,37 +401,55 @@ impl Organizer {
     }
 
     pub(super) fn render_data(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        v_flex().w_full().gap_1().child(section("整理数据")).child(
-            h_flex()
-                .gap_1()
-                .child(
-                    action("open-data", "打开本机整理数据目录")
-                        .link()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let directory = this.store.directory();
-                            if directory.is_dir() {
-                                cx.open_with_system(directory);
-                            } else {
-                                cx.emit(OrganizerEvent::Failed("还没有整理数据".into()));
-                            }
-                        })),
-                )
-                .child(
-                    action("export", "复制为 JSON")
-                        .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                )
-                .child(
-                    action(
-                        "clear",
-                        if self.clearing {
-                            "再按一次清除"
-                        } else {
-                            "清除"
-                        },
+        let fg = cx.theme().foreground;
+        soft_card(cx)
+            .w_full()
+            .p_3()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .child("整理数据"),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        action("open-data", "打开本机整理数据目录")
+                            .outline()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let directory = this.store.directory();
+                                if directory.is_dir() {
+                                    cx.open_with_system(directory);
+                                } else {
+                                    cx.emit(OrganizerEvent::Failed("还没有整理数据".into()));
+                                }
+                            })),
                     )
-                    .tooltip("清除本工作区的范围、决定与集合，不影响笔记")
-                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-                ),
-        )
+                    .child(
+                        action("export", "复制为 JSON")
+                            .outline()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                    )
+                    .child(
+                        action(
+                            "clear",
+                            if self.clearing {
+                                "再按一次清除"
+                            } else {
+                                "清除"
+                            },
+                        )
+                        .outline()
+                        .small()
+                        .tooltip("清除本工作区的范围、决定与集合，不影响笔记")
+                        .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                    ),
+            )
     }
 }

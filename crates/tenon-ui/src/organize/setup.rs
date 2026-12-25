@@ -5,7 +5,7 @@ use std::{
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
@@ -20,7 +20,9 @@ use tenon_core::{
     workspace::{EntryKind, Workspace},
 };
 
-use super::{Organizer, OrganizerEvent, Page, action, section};
+use crate::surface::{Tone, card, count_pill, section_heading};
+
+use super::{Organizer, OrganizerEvent, Page, action};
 
 /// 选择界面最多列出的条目与层数；更深的内容由“包含子文件夹”覆盖。
 const MAX_CHOICES: usize = 500;
@@ -200,70 +202,137 @@ impl Organizer {
             .collect();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let card = |title: &'static str| {
-            v_flex()
+        let header_bg = theme.title_bar.opacity(0.6);
+        let border = theme.border;
+        let fg = theme.foreground;
+        let pane = |icon: IconName, title: &'static str, count: usize, body: Div| {
+            card(cx)
                 .flex_1()
                 .min_w_0()
-                .gap_1()
-                .p_3()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .bg(header_bg)
+                        .border_b_1()
+                        .border_color(border)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .child(Icon::new(icon).xsmall().flex_none().text_color(muted))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child(title),
+                                ),
+                        )
+                        .child(count_pill(count, Tone::Neutral, cx)),
+                )
+                .child(body.p_3().gap_1p5())
         };
-        let empty = |text: &'static str| div().text_sm().text_color(muted).child(text);
+        let empty = |text: &'static str| div().text_sm().text_color(muted).py_1().child(text);
         v_flex()
             .w_full()
-            .gap_2()
-            .child("选择要整理的内容，以及可能归入的文件夹。只读取所选范围内的文件名、标题与已有标签；这里的选择不会移动文件。")
+            .gap_3()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .bg(header_bg)
+                    .border_1()
+                    .border_color(border)
+                    .text_sm()
+                    .text_color(muted)
+                    .child(Icon::new(IconName::Info).xsmall().flex_none())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child("选择要整理的内容，以及可能归入的文件夹。只读取所选范围内的文件名、标题与已有标签；这里的选择不会移动文件。"),
+                    ),
+            )
             .child(
                 h_flex()
                     .w_full()
                     .gap_3()
                     .items_start()
-                    .child(
-                        card("待整理来源")
+                    .child(pane(
+                        IconName::Folder,
+                        "待整理来源",
+                        self.scope.sources.len(),
+                        v_flex()
                             .child(Input::new(&self.filter).small())
-                            .when(sources.is_empty(), |this| this.child(empty("没有匹配的文件夹或笔记")))
+                            .when(sources.is_empty(), |this| {
+                                this.child(empty("没有匹配的文件夹或笔记"))
+                            })
                             .children(sources),
-                    )
-                    .child(
-                        card("归入目标文件夹")
+                    ))
+                    .child(pane(
+                        IconName::FolderOpen,
+                        "归入目标文件夹",
+                        self.scope.targets.len(),
+                        v_flex()
                             .when(targets.is_empty(), |this| this.child(empty("没有文件夹")))
                             .children(targets)
                             .children(planned)
                             .child(
                                 h_flex()
                                     .w_full()
-                                    .gap_1()
+                                    .pt_1()
+                                    .gap_1p5()
                                     .child(
                                         div()
                                             .debug_selector(|| "organizer/new-folder".into())
                                             .flex_1()
                                             .child(Input::new(&self.folder).small()),
                                     )
-                                    .child(action("add-folder", "添加").on_click(cx.listener(
-                                        |this, _, window, cx| this.add_folder(window, cx),
-                                    ))),
+                                    .child(
+                                        action("add-folder", "添加")
+                                            .outline()
+                                            .icon(IconName::Plus)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.add_folder(window, cx)
+                                            })),
+                                    ),
                             ),
-                    ),
+                    )),
             )
             .child(
-                Checkbox::new("recursive")
-                    .small()
-                    .label("包含来源的子文件夹（目标文件夹除外）")
-                    .checked(recursive)
-                    .disabled(self.scope.sources.is_empty())
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        for source in &mut this.scope.sources {
-                            source.recursive = *checked;
-                        }
-                        this.scope.revision += 1;
-                        this.save_scope(cx);
-                    })),
+                card(cx).w_full().px_3().py_2().child(
+                    Checkbox::new("recursive")
+                        .small()
+                        .label("包含来源的子文件夹（目标文件夹除外）")
+                        .checked(recursive)
+                        .disabled(self.scope.sources.is_empty())
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            for source in &mut this.scope.sources {
+                                source.recursive = *checked;
+                            }
+                            this.scope.revision += 1;
+                            this.save_scope(cx);
+                        })),
+                ),
             )
             .when(!excluded.is_empty(), |this| {
-                this.child(section("排除")).children(excluded)
+                this.child(section_heading(
+                    "排除",
+                    Some(excluded.len()),
+                    Tone::Neutral,
+                    cx,
+                ))
+                .child(card(cx).w_full().p_3().gap_1().children(excluded))
             })
             .when(self.choices.items.len() == MAX_CHOICES, |this| {
                 this.child(empty("内容较多，只列出前 500 项"))
@@ -299,12 +368,15 @@ impl Organizer {
             self.scope.targets.len()
         );
         let theme = cx.theme();
+        let footer_bg = theme.title_bar.opacity(0.75);
         h_flex()
             .w_full()
             .flex_none()
+            .items_center()
             .gap_2()
             .px_4()
-            .py_2()
+            .py_2p5()
+            .bg(footer_bg)
             .border_t_1()
             .border_color(theme.border)
             .child(

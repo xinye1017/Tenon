@@ -9,7 +9,7 @@ use std::{
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex, v_flex,
@@ -23,7 +23,9 @@ use tenon_core::organize::{
     plan::{Item, Problem},
 };
 
-use super::{Organizer, OrganizerEvent, action, section};
+use crate::surface::{Tone, badge, section_heading};
+
+use super::{Organizer, OrganizerEvent, action};
 
 /// 最多列出的可撤销的移动。
 const MAX_DONE: usize = 20;
@@ -485,12 +487,13 @@ impl Organizer {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .w_full()
-            .gap_1()
+            .gap_0p5()
             .child(
                 div()
                     .debug_selector(|| "organizer/allow-moves".into())
                     .child(
                         Checkbox::new("allow-moves")
+                            .small()
                             .label("允许在这个工作区移动笔记")
                             .checked(self.moves.ledger.enabled)
                             .disabled(
@@ -501,7 +504,7 @@ impl Organizer {
                             })),
                     ),
             )
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().pl(px(22.)).text_xs().text_color(muted).child(
                 self.moves.unsupported.clone().unwrap_or_else(|| {
                     "移动前由你确认。不修改内容、不改名、不覆盖，可以撤销。".into()
                 }),
@@ -511,16 +514,36 @@ impl Organizer {
     /// 进度、上次操作的结果，以及没有移动的笔记。
     pub(super) fn render_move_notice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let remaining = &self.moves.remaining;
+        let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.title_bar.opacity(0.5);
         v_flex()
             .w_full()
-            .gap_1()
+            .gap_1p5()
             .text_sm()
             .children(self.moves.progress.map(|(done, total)| {
                 h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
                     .gap_2()
-                    .child(format!("已移动 {done} / {total} 篇"))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::LoaderCircle).xsmall())
+                            .child(format!("已移动 {done} / {total} 篇")),
+                    )
                     .child(
                         action("stop-moving", "停止")
+                            .outline()
+                            .xsmall()
                             .tooltip("完成正在移动的一篇后停下，其余留在原处")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.moves.cancelled.store(true, Ordering::Relaxed);
@@ -529,9 +552,19 @@ impl Organizer {
                     )
             }))
             .children(self.moves.notice.clone().map(|notice| {
-                div()
+                h_flex()
                     .debug_selector(|| "organizer/move-notice".into())
-                    .child(notice)
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .child(Icon::new(IconName::Info).xsmall().flex_none())
+                    .child(div().min_w_0().child(notice))
             }))
             .when(!remaining.is_empty(), |this| {
                 this.child(rows(
@@ -567,6 +600,7 @@ impl Organizer {
         };
         Some(
             h_flex()
+                .pt_1()
                 .child(
                     action("move-all", format!("移动这 {count} 篇{folders}…"))
                         .primary()
@@ -602,15 +636,33 @@ impl Organizer {
             (true, false) => "现在不能撤销，笔记保持原状".into(),
         };
         let muted = theme.muted_foreground;
+        let card_border = theme.primary.opacity(0.35);
+        let card_bg = theme.primary.opacity(0.05);
         v_flex()
             .debug_selector(|| "organizer/confirm-batch".into())
             .w_full()
-            .gap_1()
-            .p_2()
-            .rounded(theme.radius)
-            .bg(theme.muted)
+            .gap_2()
+            .p_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(card_border)
+            .bg(card_bg)
             .text_sm()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(badge(
+                        if undo.is_some() {
+                            "撤销确认"
+                        } else {
+                            "安全确认"
+                        },
+                        Tone::Primary,
+                        cx,
+                    ))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+            )
             .children(
                 plan.folders
                     .iter()
@@ -639,13 +691,13 @@ impl Organizer {
                 })
             })
             .when(ready, |this| {
-                this.child(div().text_color(muted).child(
+                this.child(div().text_xs().text_color(muted).child(
                     "逐篇移动，内容不变，不覆盖同名文件。中途出错会停下，已移动的不会自动搬回，由你决定继续或撤销。",
                 ))
             })
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .when(ready, |this| {
                         this.child(
                             action(
@@ -660,12 +712,14 @@ impl Organizer {
                             .on_click(cx.listener(|this, _, _, cx| this.run_batch(cx))),
                         )
                     })
-                    .child(action("cancel-batch", "取消").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.moves.cancel_confirmation();
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        action("cancel-batch", "取消")
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.moves.cancel_confirmation();
+                                cx.notify();
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -686,15 +740,24 @@ impl Organizer {
             .batch
             .as_ref()
             .filter(|open| open.undoes.as_ref().is_some_and(|undone| undone.id == id));
+        let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.background;
         v_flex()
             .w_full()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .px_3()
+            .py_2()
+            .mb_1p5()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .gap_1p5()
             .text_sm()
             .child(
                 h_flex()
                     .w_full()
+                    .items_center()
                     .gap_2()
                     .child(
                         div()
@@ -714,8 +777,9 @@ impl Organizer {
                     )
                     .child(
                         Button::new(SharedString::from(format!("undo-batch-{}", batch.id)))
-                            .ghost()
+                            .outline()
                             .xsmall()
+                            .icon(IconName::Undo2)
                             .debug_selector(|| "organizer/undo-batch".into())
                             .label("撤销整批…")
                             .disabled(!self.can_move() || self.is_moving())
@@ -741,21 +805,40 @@ impl Organizer {
     pub(super) fn render_held(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let held = self.moves.held.clone()?;
         let theme = cx.theme();
+        let warning = theme.warning;
+        let warning_border = warning.opacity(0.45);
+        let warning_bg = warning.opacity(0.08);
         Some(
             v_flex()
                 .debug_selector(|| "organizer/move-held".into())
                 .w_full()
-                .gap_1()
-                .p_2()
-                .rounded(theme.radius)
+                .gap_2()
+                .p_3()
+                .rounded(px(8.))
                 .border_1()
-                .border_color(theme.warning)
+                .border_color(warning_border)
+                .bg(warning_bg)
                 .text_sm()
-                .child("上次的移动需要你核对，在此之前不能移动其他笔记。Tenon 没有改动这些文件。")
-                .child(held)
                 .child(
                     h_flex()
-                        .gap_1()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .flex_none()
+                                .text_color(warning),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("上次的移动需要你核对，在此之前不能移动其他笔记。Tenon 没有改动这些文件。"),
+                        ),
+                )
+                .child(div().text_xs().child(held))
+                .child(
+                    h_flex()
+                        .gap_2()
                         .child(
                             action("recheck-move", "重新核对")
                                 .outline()
@@ -763,6 +846,7 @@ impl Organizer {
                         )
                         .child(
                             action("forget-move", "已自行处理，不再核对这一篇")
+                                .outline()
                                 .tooltip("只删除 Tenon 的记录，不改变笔记")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Err(error) = this.store.forget_pending_move() {
@@ -789,6 +873,8 @@ impl Organizer {
             return None;
         }
         let theme = cx.theme();
+        let card_border = theme.primary.opacity(0.35);
+        let card_bg = theme.primary.opacity(0.05);
         let movable = item.is_movable();
         let root = self.workspace.root();
         let title = match (undone.is_some(), movable) {
@@ -800,24 +886,50 @@ impl Organizer {
             v_flex()
                 .debug_selector(|| "organizer/confirm-move".into())
                 .w_full()
-                .gap_1()
-                .p_2()
-                .rounded(theme.radius)
-                .bg(theme.muted)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(format!("从 {}", root.join(&item.from).display()))
-                .child(format!("到 {}", root.join(&item.to).display()))
+                .gap_1p5()
+                .p_3()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(card_border)
+                .bg(card_bg)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(badge(
+                            if undone.is_some() {
+                                "撤销确认"
+                            } else {
+                                "安全确认"
+                            },
+                            Tone::Primary,
+                            cx,
+                        ))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .child(format!("从 {}", root.join(&item.from).display())),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .child(format!("到 {}", root.join(&item.to).display())),
+                )
                 .children(item.problems.iter().map(problem_text))
                 .when(movable, |this| {
                     this.child(
                         div()
+                            .text_xs()
                             .text_color(theme.muted_foreground)
                             .child("内容不变。移动前会重新检查；目标已有同名文件时不会移动。"),
                     )
                 })
                 .child(
                     h_flex()
-                        .gap_1()
+                        .pt_1()
+                        .gap_2()
                         .when(movable, |this| {
                             this.child(
                                 action(
@@ -832,12 +944,14 @@ impl Organizer {
                                 .on_click(cx.listener(|this, _, _, cx| this.run_move(cx))),
                             )
                         })
-                        .child(action("cancel-move", "取消").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.moves.confirmation = None;
-                                cx.notify();
-                            },
-                        ))),
+                        .child(
+                            action("cancel-move", "取消")
+                                .outline()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.moves.confirmation = None;
+                                    cx.notify();
+                                })),
+                        ),
                 ),
         )
     }
@@ -851,6 +965,9 @@ impl Organizer {
             .rev()
             .map(|batch| self.render_batch(batch, cx))
             .collect();
+        let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.background;
         let rows: Vec<_> = done
             .iter()
             .rev()
@@ -860,13 +977,19 @@ impl Organizer {
                 let undone = record.clone();
                 v_flex()
                     .w_full()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
+                    .px_3()
+                    .py_2()
+                    .mb_1p5()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .gap_1p5()
                     .text_sm()
                     .child(
                         h_flex()
                             .w_full()
+                            .items_center()
                             .gap_2()
                             .child(div().flex_1().min_w_0().child(format!(
                                 "{} → {}",
@@ -875,8 +998,9 @@ impl Organizer {
                             )))
                             .child(
                                 Button::new(SharedString::from(selector.clone()))
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
+                                    .icon(IconName::Undo2)
                                     .debug_selector(move || selector.clone())
                                     .label("撤销…")
                                     .disabled(!self.can_move() || self.moves.running.is_some())
@@ -891,9 +1015,14 @@ impl Organizer {
         v_flex()
             .w_full()
             .when(!rows.is_empty() || !batches.is_empty(), |this| {
-                this.child(section(format!("移动过的笔记 {count}")))
-                    .children(batches)
-                    .children(rows)
+                this.child(section_heading(
+                    "移动过的笔记",
+                    Some(count),
+                    Tone::Neutral,
+                    cx,
+                ))
+                .children(batches)
+                .children(rows)
             })
     }
 }

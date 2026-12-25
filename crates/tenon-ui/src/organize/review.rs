@@ -17,7 +17,9 @@ use tenon_core::organize::{
     classify::{self, Answer, Candidate},
 };
 
-use super::{Organizer, action, model::Outgoing, section};
+use crate::surface::{Tone, badge, card, soft_card};
+
+use super::{Organizer, action, model::Outgoing};
 
 /// 每次最多显示的变化条数；总数始终完整。
 const MAX_ROWS: usize = 200;
@@ -136,9 +138,14 @@ impl Organizer {
     pub(super) fn render_rule(&self, rule: &Rule, cx: &mut Context<Self>) -> AnyElement {
         let id = rule.id.clone();
         let selector = format!("organizer/disable/{id}");
+        let border = cx.theme().border.opacity(0.6);
         h_flex()
             .w_full()
+            .items_center()
             .gap_2()
+            .py_1p5()
+            .border_b_1()
+            .border_color(border)
             .text_sm()
             .child(div().flex_1().min_w_0().child(self.describe(rule)))
             .child(
@@ -159,20 +166,31 @@ impl Organizer {
 
     pub(super) fn render_versions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let previous = self.policy.rules.previous()?.clone();
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let warning_border = theme.warning.opacity(0.4);
+        let warning_bg = theme.warning.opacity(0.08);
         let withdrawn = self.policy.examples_withdrawn(&self.records);
         Some(
             v_flex()
                 .w_full()
-                .gap_1()
+                .pt_1p5()
+                .gap_2()
                 .text_sm()
                 .text_color(muted)
                 .child(
                     h_flex()
+                        .items_center()
                         .gap_2()
-                        .child(format!("第 {} 版", self.policy.rules.revision()))
+                        .child(badge(
+                            format!("第 {} 版", self.policy.rules.revision()),
+                            Tone::Neutral,
+                            cx,
+                        ))
                         .child(
                             action("rollback", "回退到上一版…")
+                                .outline()
+                                .xsmall()
                                 .tooltip("先查看回退后的变化")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.withdraw_rules(previous.clone(), cx);
@@ -183,14 +201,26 @@ impl Organizer {
                     this.child(
                         h_flex()
                             .debug_selector(|| "organizer/examples-changed".into())
+                            .items_center()
                             .gap_2()
-                            .child("学习示例已变化，可复核。现行规则没有改变。")
-                            .child(action("acknowledge", "忽略").on_click(cx.listener(
-                                |this, _, _, cx| {
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(warning_border)
+                            .bg(warning_bg)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child("学习示例已变化，可复核。现行规则没有改变。"),
+                            )
+                            .child(action("acknowledge", "忽略").outline().xsmall().on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.policy.acknowledge(&this.records);
                                     this.save_policy(cx);
-                                },
-                            ))),
+                                }),
+                            )),
                     )
                 })
                 .into_any_element(),
@@ -212,64 +242,113 @@ impl Organizer {
     pub(super) fn render_proposal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let proposal = self.proposal.as_ref()?;
         let rules = self.policy.rules.current();
-        let line = |text: String| div().text_sm().child(text);
         let unchanged = proposal.rules == *rules;
         let shown = self.review.clone();
-        let content = v_flex()
+        let passed = shown.is_passed();
+        let theme = cx.theme();
+        let success = theme.success;
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let fg = theme.foreground;
+        let diff_line = |prefix: &'static str, text: String, color: Hsla| {
+            div()
+                .px_2p5()
+                .py_1()
+                .rounded(px(6.))
+                .bg(color.opacity(0.08))
+                .border_1()
+                .border_color(color.opacity(0.28))
+                .text_sm()
+                .text_color(color)
+                .child(format!("{prefix}{text}"))
+        };
+        let status_badge = if unchanged && proposal.unresolved.is_empty() {
+            badge("无变更", Tone::Neutral, cx)
+        } else if passed {
+            badge("核对通过", Tone::Success, cx)
+        } else {
+            badge("存在冲突", Tone::Danger, cx)
+        };
+        let content = card(cx)
             .debug_selector(|| "organizer/proposal".into())
             .w_full()
-            .gap_1()
-            .child(section("规则草稿"))
+            .p_3p5()
+            .gap_2()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child("规则草稿"),
+                    )
+                    .child(status_badge),
+            )
             .when(unchanged && proposal.unresolved.is_empty(), |this| {
-                this.child(line("现有规则已能解释全部示例，没有修改。".into()))
+                this.child(
+                    div()
+                        .text_sm()
+                        .child("现有规则已能解释全部示例，没有修改。"),
+                )
             })
             .children(
                 proposal
                     .added(rules)
-                    .map(|rule| line(format!("新增：{}", self.describe(rule)))),
+                    .map(|rule| diff_line("新增：", self.describe(rule), success)),
             )
             .children(
                 proposal
                     .removed(rules)
-                    .map(|rule| line(format!("移除：{}", self.describe(rule)))),
+                    .map(|rule| diff_line("移除：", self.describe(rule), danger)),
             )
             .when(!proposal.question.is_empty(), |this| {
-                this.child(line(format!("需要您确认：{}", proposal.question)))
+                this.child(diff_line(
+                    "需要您确认：",
+                    proposal.question.clone(),
+                    warning,
+                ))
             })
             .children(proposal.unresolved.iter().map(|path| {
-                line(format!(
-                    "未能得出规则：{}，会与其他已确认的归类冲突",
-                    path.display()
-                ))
+                diff_line(
+                    "未能得出规则：",
+                    format!("{}，会与其他已确认的归类冲突", path.display()),
+                    danger,
+                )
             }))
             .when(!unchanged, |this| this.child(self.render_review(cx)))
             .child(
                 h_flex()
-                    .pt_2()
+                    .pt_1()
                     .gap_2()
                     .when(!unchanged, |this| {
                         this.child(
                             action("enable", "启用")
                                 .primary()
-                                .disabled(!shown.is_passed())
+                                .disabled(!passed)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.enable(&shown, cx);
                                 })),
                         )
                     })
-                    .child(
-                        action("discard", "不采用").on_click(cx.listener(|this, _, _, cx| {
+                    .child(action("discard", "不采用").outline().on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.proposal = None;
                             cx.notify();
-                        })),
-                    ),
+                        },
+                    ))),
             );
         Some(content.into_any_element())
     }
 
     fn render_review(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let review = &self.review;
-        let danger = cx.theme().danger;
+        let theme = cx.theme();
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let muted = theme.muted_foreground;
         // 冲突与改变去向的条目在前。
         let mut changes: Vec<&Change> = review.changes.iter().collect();
         changes.sort_by_key(|change| (change.before == Judgment::Unknown, change.path.clone()));
@@ -299,16 +378,17 @@ impl Organizer {
                 self.render_change(&item.path, text, cx)
             })
             .collect();
-        v_flex()
+        soft_card(cx)
             .debug_selector(|| "organizer/review".into())
             .w_full()
-            .pt_2()
-            .gap_1()
+            .p_3()
+            .gap_1p5()
             .child(div().text_sm().child(self.review_summary()))
             .when(self.review_updated, |this| {
                 this.child(
                     div()
                         .text_sm()
+                        .text_color(warning)
                         .child("笔记或归类已改变，请核对更新后的结果。"),
                 )
             })
@@ -326,7 +406,12 @@ impl Organizer {
                     .child(format!("无法读取已确认的 {}，不能启用", path.display()))
             }))
             .children(rows)
-            .children((hidden > 0).then(|| format!("另有 {hidden} 篇")))
+            .children((hidden > 0).then(|| {
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("另有 {hidden} 篇"))
+            }))
     }
 
     fn review_summary(&self) -> String {
@@ -396,11 +481,34 @@ impl Organizer {
         {
             return None;
         }
-        let muted = cx.theme().muted_foreground;
-        let content = v_flex()
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let fg = theme.foreground;
+        let danger = theme.danger;
+        let success = theme.success;
+        let content = card(cx)
             .w_full()
-            .gap_1()
-            .child(section("分类说明"))
+            .p_3p5()
+            .gap_2()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child("分类说明"),
+                    )
+                    .when(self.policy.guidance.previous().is_some(), |this| {
+                        this.child(badge(
+                            format!("第 {} 版", self.policy.guidance.revision()),
+                            Tone::Neutral,
+                            cx,
+                        ))
+                    }),
+            )
             .child(
                 div()
                     .text_sm()
@@ -412,22 +520,19 @@ impl Organizer {
                     }),
             )
             .children(self.policy.guidance.previous().cloned().map(|previous| {
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(format!("第 {} 版", self.policy.guidance.revision()))
-                    .child(
-                        action("rollback-guidance", "回退到上一版说明…")
-                            .tooltip("先查看回退后的变化")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.guidance = Some(GuidanceDraft {
-                                    text: previous.text.clone(),
-                                    verified: Some(previous.clone()),
-                                });
-                                cx.notify();
-                            })),
-                    )
+                h_flex().gap_2().child(
+                    action("rollback-guidance", "回退到上一版说明…")
+                        .outline()
+                        .xsmall()
+                        .tooltip("先查看回退后的变化")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.guidance = Some(GuidanceDraft {
+                                text: previous.text.clone(),
+                                verified: Some(previous.clone()),
+                            });
+                            cx.notify();
+                        })),
+                )
             }))
             .children(self.guidance.as_ref().map(|draft| {
                 let verified = draft.verified.clone();
@@ -437,29 +542,47 @@ impl Organizer {
                     0 => "没有留出的笔记，只能用学习示例核对，结果不能说明对新笔记的效果。确认归类时取消“同时作为学习示例”，即可留出。".to_owned(),
                     count => format!("单独预览后可发送 {} 篇留出笔记的文件名、标题与标签核对，不发送正确归类。", count.min(classify::MAX_ITEMS)),
                 };
-                v_flex()
+                soft_card(cx)
                     .debug_selector(|| "organizer/guidance".into())
                     .w_full()
-                    .gap_1()
+                    .p_3()
+                    .gap_1p5()
                     .text_sm()
-                    .child(if text.is_empty() {
-                        "草稿：不使用说明".to_owned()
-                    } else {
-                        format!("草稿：{text}")
-                    })
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(if text.is_empty() {
+                                "草稿：不使用说明".to_owned()
+                            } else {
+                                format!("草稿：{text}")
+                            }),
+                    )
                     .children(removed.into_iter().map(|text| {
                         div()
-                            .text_color(cx.theme().danger)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .bg(danger.opacity(0.08))
+                            .border_1()
+                            .border_color(danger.opacity(0.28))
+                            .text_color(danger)
                             .child(format!("移除：{text}"))
                     }))
                     .children(added.into_iter().map(|text| {
                         div()
-                            .text_color(cx.theme().success)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .bg(success.opacity(0.08))
+                            .border_1()
+                            .border_color(success.opacity(0.28))
+                            .text_color(success)
                             .child(format!("新增：{text}"))
                     }))
-                    .child(div().text_color(muted).child(checked))
+                    .child(div().text_xs().text_color(muted).child(checked))
                     .child(
                         h_flex()
+                            .pt_1()
                             .gap_2()
                             .map(|this| match verified {
                                 Some(guidance) => this.child(
@@ -478,6 +601,7 @@ impl Organizer {
                                         "verify-guidance",
                                         format!("请 {} 核对…", self.provider_name(cx)),
                                     )
+                                    .outline()
                                     .tooltip("用已确认的笔记核对，通过后才能启用")
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
@@ -496,12 +620,14 @@ impl Organizer {
                                     )),
                                 ),
                             })
-                            .child(action("discard-guidance", "不采用").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.guidance = None;
-                                    cx.notify();
-                                },
-                            ))),
+                            .child(
+                                action("discard-guidance", "不采用")
+                                    .outline()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.guidance = None;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
             }));
         Some(content.into_any_element())

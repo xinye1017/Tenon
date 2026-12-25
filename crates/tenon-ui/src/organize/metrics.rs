@@ -1,11 +1,13 @@
 use gpui_kit::{
-    component::{ActiveTheme as _, Disableable as _, h_flex, v_flex},
+    component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex},
     prelude::FluentBuilder as _,
     *,
 };
 use tenon_core::organize::{LocalRules, Metrics, Recall, decide, metrics};
 
-use super::{Organizer, action, section};
+use crate::surface::{Tone, card, count_pill, soft_card};
+
+use super::{Organizer, action};
 
 /// 最近一次回测。规则或范围改变后不再显示。
 #[derive(Default)]
@@ -40,7 +42,9 @@ impl Organizer {
     }
 
     pub(super) fn render_metrics(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let fg = theme.foreground;
         let count = self.records.holdout(&self.index).count();
         let running = self.metrics.running.is_some();
         let version = decide::version(self.policy.rules.current());
@@ -49,53 +53,107 @@ impl Organizer {
             .shown
             .as_ref()
             .filter(|(scope, metrics)| *scope == self.scope.revision && metrics.rules == version)
-            .map(|(_, metrics)| lines(metrics));
-        v_flex()
+            .map(|(_, metrics)| metrics);
+        card(cx)
             .debug_selector(|| "organizer/metrics".into())
             .w_full()
-            .gap_1()
-            .child(section(format!("回测 {count}")))
+            .p_3p5()
+            .gap_2p5()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child("回测"),
+                            )
+                            .child(count_pill(count, Tone::Neutral, cx)),
+                    )
+                    .child(
+                        action("measure", if running { "正在回测" } else { "回测" })
+                            .outline()
+                            .small()
+                            .disabled(count == 0 || running)
+                            .on_click(cx.listener(|this, _, _, cx| this.measure(cx))),
+                    ),
+            )
             .child(div().text_sm().text_color(muted).child(if count == 0 {
                 "没有留出的笔记。归类时取消“同时作为学习示例”，即可留出用于回测。"
             } else {
                 "用从未用于学习的笔记检验现行规则。只在本机计算。"
             }))
-            .child(
-                h_flex().child(
-                    action("measure", if running { "正在回测" } else { "回测" })
-                        .outline()
-                        .disabled(count == 0 || running)
-                        .on_click(cx.listener(|this, _, _, cx| this.measure(cx))),
-                ),
-            )
-            .when_some(shown, |this, lines| {
-                this.children(lines.into_iter().map(|line| div().text_sm().child(line)))
-                    .child(div().text_sm().text_color(muted).child(
-                        "启用规则时会避开与已确认归类的冲突，因此误归率偏低，不代表对新笔记的效果。",
-                    ))
+            .when_some(shown, |this, metrics| {
+                let tiles = stat_tiles(metrics);
+                let details = detail_lines(metrics);
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(tiles.into_iter().map(|(label, value)| {
+                            soft_card(cx)
+                                .min_w(px(110.))
+                                .flex_1()
+                                .px_3()
+                                .py_2()
+                                .gap_0p5()
+                                .child(div().text_xs().text_color(muted).child(label))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child(value),
+                                )
+                        })),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .children(details),
+                )
+                .child(div().text_xs().text_color(muted).child(
+                    "启用规则时会避开与已确认归类的冲突，因此误归率偏低，不代表对新笔记的效果。",
+                ))
             })
     }
 }
 
-fn lines(metrics: &Metrics) -> Vec<String> {
-    let rate = |value: Option<f64>| {
-        value.map_or("无数据".to_owned(), |value| {
-            format!("{:.0}%", value * 100.)
-        })
-    };
+fn rate(value: Option<f64>) -> String {
+    value.map_or("无数据".to_owned(), |value| {
+        format!("{:.0}%", value * 100.)
+    })
+}
+
+fn stat_tiles(metrics: &Metrics) -> Vec<(&'static str, String)> {
+    vec![
+        ("留出样本", format!("{} 篇", metrics.total)),
+        ("准确率", rate(metrics.accuracy)),
+        ("建议正确率", rate(metrics.precision)),
+        ("覆盖率", rate(metrics.coverage)),
+        ("弃权率", rate(metrics.abstention)),
+        ("误归率", rate(metrics.misfiled)),
+    ]
+}
+
+fn detail_lines(metrics: &Metrics) -> Vec<String> {
     let recall = &metrics.recall;
     vec![
         format!(
-            "{} 篇留出的笔记：建议 {} 篇，正确 {}，误归 {}，需要您判断 {}",
-            metrics.total, metrics.suggested, metrics.correct, metrics.wrong, metrics.asked
-        ),
-        format!(
-            "准确率 {}，建议正确率 {}，覆盖率 {}，弃权率 {}，误归率 {}",
-            rate(metrics.accuracy),
-            rate(metrics.precision),
-            rate(metrics.coverage),
-            rate(metrics.abstention),
-            rate(metrics.misfiled)
+            "建议 {} 篇 · 正确 {} · 误归 {} · 需人工判断 {}",
+            metrics.suggested, metrics.correct, metrics.wrong, metrics.asked
         ),
         if recall.categories > recall.limit {
             format!(
