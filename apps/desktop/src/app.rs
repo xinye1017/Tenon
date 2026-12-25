@@ -724,6 +724,36 @@ impl Tenon {
         cx.notify();
     }
 
+    fn edit_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reader) = self.reader() else { return };
+        let document = reader.read(cx).document().clone();
+        let path = document.id.workspace.join(&document.id.path);
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { tenon_core::editor::Target::open(path) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match loaded {
+                Ok((file, source)) if source == document.source => {
+                    if this
+                        .reader()
+                        .is_none_or(|reader| reader.read(cx).document().id != document.id)
+                    {
+                        return;
+                    }
+                    this.open_playground(None, window, cx);
+                    if let Some(editor) = &this.playground {
+                        editor.update(cx, |editor, cx| {
+                            editor.open_target(source, Some(file), window, cx)
+                        });
+                    }
+                }
+                Ok(_) => this.show_notice("文件已变化，请重新打开后再编辑".into(), cx),
+                Err(e) => this.show_notice(e, cx),
+            });
+        })
+        .detach();
+    }
+
     fn toggle_playground(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.playground_visible {
             self.hide_playground(window, cx);
@@ -1268,6 +1298,15 @@ impl Tenon {
                 !home && self.reader().is_some() && !self.playground_visible,
                 |this| {
                     this.child(
+                        Button::new("edit-current")
+                            .ghost()
+                            .label("编辑")
+                            .debug_selector(|| "edit-current".into())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.edit_current(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("focused-reading")
                             .ghost()
                             .icon(if reading {
@@ -1292,7 +1331,7 @@ impl Tenon {
                         .ghost()
                         .debug_selector(|| "toggle-playground".into())
                         .label("试验区")
-                        .tooltip("在本机修改并预览 Markdown，不保存文件")
+                        .tooltip("编辑和预览 Markdown，手动保存")
                         .selected(self.playground_visible)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_playground(window, cx);

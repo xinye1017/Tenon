@@ -6,7 +6,7 @@ use gpui_kit::{
         WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{InputEvent, Textarea, TextareaState},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
         notification::Notification,
         v_flex,
     },
@@ -14,6 +14,7 @@ use gpui_kit::{
     *,
 };
 use tenon_core::{
+    editor::{self, Target},
     interactive::{Problem, diagnose, fences, wrap},
     markdown::Document,
 };
@@ -43,12 +44,17 @@ pub enum PlaygroundEvent {
 enum Pending {
     Close,
     Quit,
-    Replace(String),
+    Replace(String, Option<Target>),
 }
 
-/// 一份只存在于内存中的 Markdown 草稿及其预览。不读写工作区，也不调用模型。
+/// Markdown 源码是唯一的可编辑内容。只有显式保存才能写入文件。
 pub struct Playground {
     input: Entity<TextareaState>,
+    target: Option<Target>,
+    saving: bool,
+    status: String,
+    property: Entity<InputState>,
+    editing_title: Option<(usize, SharedString)>,
     preview: Option<Entity<Reader>>,
     interactive: bool,
     /// 最近一次载入或整篇复制时的原文；与当前内容不同即有未保留的改动。
@@ -81,12 +87,18 @@ impl Playground {
             .new(|cx| TextareaState::new(window, cx).placeholder("在这里输入，或点击“粘贴并预览”"));
         let subscription = cx.subscribe(&input, |this, _, event, cx| {
             if let InputEvent::Change = event {
+                this.status.clear();
                 this.check(CHECK_DELAY, cx);
                 cx.notify();
             }
         });
         Self {
             input,
+            target: None,
+            saving: false,
+            status: String::new(),
+            property: cx.new(|cx| InputState::new(window, cx).placeholder("组件标题")),
+            editing_title: None,
             preview: None,
             interactive,
             kept: SharedString::default(),
@@ -132,15 +144,37 @@ impl Playground {
 
     /// 用一段完整的 Markdown 替换草稿；有未保留的改动时先询问。
     pub fn open(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_target(source, None, window, cx);
+    }
+
+    pub fn open_target(
+        &mut self,
+        source: String,
+        target: Option<Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return report("正在保存，请稍后再打开", window, cx);
+        }
         if self.is_changed(cx) {
-            self.pending = Some(Pending::Replace(source));
+            self.pending = Some(Pending::Replace(source, target));
             cx.notify();
         } else {
-            self.load(source, window, cx);
+            self.load(source, target, window, cx);
         }
     }
 
-    fn load(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn load(
+        &mut self,
+        source: String,
+        target: Option<Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.target = target;
+        self.status.clear();
+        self.editing_title = None;
         self.kept = source.into();
         self.set_source(self.kept.clone(), window, cx);
         // 新的内容不应与上一份草稿的预览混淆。
@@ -171,6 +205,9 @@ impl Playground {
 
     /// 关闭或退出之前调用；没有改动时直接完成。
     pub fn request_close(&mut self, quit: bool, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
         let pending = if quit { Pending::Quit } else { Pending::Close };
         if self.is_changed(cx) {
             self.pending = Some(pending);
@@ -188,15 +225,18 @@ impl Playground {
         match self.pending.take() {
             Some(Pending::Close) => cx.emit(PlaygroundEvent::Closed),
             Some(Pending::Quit) => cx.emit(PlaygroundEvent::Quit),
-            Some(Pending::Replace(source)) => self.load(source, window, cx),
+            Some(Pending::Replace(source, target)) => self.load(source, target, window, cx),
             None => {}
         }
         cx.notify();
     }
 
     fn copy_all(&mut self, cx: &mut Context<Self>) {
-        self.kept = self.source(cx);
-        cx.write_to_clipboard(ClipboardItem::new_string(self.kept.to_string()));
+        let text = self.source(cx);
+        if self.target.is_none() {
+            self.kept = text.clone();
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         cx.notify();
     }
 
@@ -289,6 +329,122 @@ impl Playground {
         self.preview = Some(preview);
     }
 
+    fn apply_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.replace_all(text, window, cx));
+        self.check(Duration::ZERO, cx);
+        self.focus_input(window, cx);
+        cx.notify();
+    }
+
+    fn save_file(&mut self, as_new: bool, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let target = self.target.clone().filter(|_| !as_new);
+        let picker = target
+            .is_none()
+            .then(|| cx.prompt_for_new_path(std::path::Path::new(""), Some("Note.md")));
+        let source = self.source(cx);
+        self.saving = true;
+        self.status.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let path = match picker {
+                Some(dialog) => dialog.await.ok().and_then(Result::ok).flatten(),
+                None => None,
+            };
+            let text = source.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let dest = match (target, path) {
+                        (Some(target), _) => Ok(target),
+                        (_, Some(path)) => Target::new_file(path),
+                        _ => return None,
+                    };
+                    Some(
+                        dest.and_then(|file| {
+                            file.save(&text, &tenon_core::settings::data_directory())
+                        }),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Some(Ok(saved)) => {
+                        this.target = Some(saved);
+                        this.kept = source;
+                        this.status = "已保存".into();
+                    }
+                    Some(Err(e)) => this.status = e,
+                    None => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.source(cx);
+        let cursor = self.input.read(cx).cursor();
+        let Some(component) = fences(&text)
+            .into_iter()
+            .find(|f| f.range.contains(&cursor))
+            .and_then(|f| tenon_core::interactive::parse(&f.code).ok())
+        else {
+            return report("请先把光标放进一个有效组件", window, cx);
+        };
+        self.property.update(cx, |input, cx| {
+            input.set_value(component.title().to_owned(), window, cx);
+            input.focus(window, cx);
+        });
+        self.editing_title = Some((cursor, text));
+        cx.notify();
+    }
+
+    fn render_properties(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.editing_title.as_ref()?;
+        Some(
+            h_flex()
+                .px_3()
+                .gap_2()
+                .child("标题")
+                .child(Input::new(&self.property).small())
+                .child(
+                    header_button("apply-property", "应用").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            if let Some((cursor, source)) = this.editing_title.take() {
+                                if this.source(cx) != source {
+                                    this.status = "源码已更新，请重新选择组件".into();
+                                } else {
+                                    match editor::title(
+                                        &source,
+                                        cursor,
+                                        &this.property.read(cx).value(),
+                                    ) {
+                                        Ok(next) => this.apply_text(next, window, cx),
+                                        Err(e) => this.status = e,
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    header_button("cancel-property", "取消").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.editing_title = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let empty = self.source(cx).is_empty();
         let tab = |name: &'static str, label: &'static str, preview: bool| {
@@ -318,13 +474,51 @@ impl Playground {
                     .px_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("仅在本机，不保存"),
+                    .child(self.target.as_ref().map_or("本地草稿".to_owned(), |file| {
+                        file.path()
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    })),
             )
             .when(!self.is_split(), |this| {
                 this.child(tab("source-tab", "原文", false))
                     .child(tab("preview-tab", "预览", true))
             })
             .child(div().flex_1())
+            .child(
+                header_button("edit-title", "属性")
+                    .tooltip("修改光标所在组件的标题")
+                    .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx))),
+            )
+            .child(
+                header_button("save", "保存")
+                    .primary()
+                    .disabled(self.saving)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_file(false, cx))),
+            )
+            .when(self.target.is_some(), |row| {
+                row.child(
+                    header_button("save-as", "另存为")
+                        .disabled(self.saving)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_file(true, cx))),
+                )
+                .child(
+                    header_button("restore", "恢复上一版")
+                        .tooltip("恢复到编辑区，核对后再保存")
+                        .disabled(self.saving)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(file) = &this.target {
+                                match file.previous(&tenon_core::settings::data_directory()) {
+                                    Ok(source) => this.apply_text(source, window, cx),
+                                    Err(e) => this.status = e,
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
             .when(self.bare, |this| {
                 this.child(
                     header_button("wrap", "作为交互块预览").on_click(cx.listener(
@@ -424,7 +618,7 @@ impl Playground {
         let question = match self.pending.as_ref()? {
             Pending::Close => "草稿有改动，关闭后无法恢复。",
             Pending::Quit => "试验区的草稿有改动，退出后无法恢复。",
-            Pending::Replace(_) => "草稿有改动，打开新的内容会替换它。",
+            Pending::Replace(..) => "草稿有改动，打开新的内容会替换它。",
         };
         let keep = header_button("keep-editing", "继续编辑").on_click(cx.listener(
             |this, _, window, cx| {
@@ -516,6 +710,14 @@ impl Render for Playground {
         v_flex()
             .size_full()
             .child(self.render_header(cx))
+            .children(self.render_properties(cx))
+            .when(!self.status.is_empty() || self.is_changed(cx), |view| {
+                view.child(div().px_3().text_sm().child(format!(
+                    "{} {}",
+                    if self.is_changed(cx) { "未保存" } else { "" },
+                    self.status
+                )))
+            })
             .children(self.render_confirmation(cx))
             .children(self.render_problems(cx))
             .child(
