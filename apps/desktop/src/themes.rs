@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use tenon_core::{
     settings::write_atomically,
-    theme::{DEFAULT_THEME, ThemeStore},
+    theme::{DEFAULT_THEME, SYSTEM_THEME, ThemeStore},
     watcher::WorkspaceWatcher,
 };
 use tenon_ui::theme;
@@ -18,6 +18,7 @@ use tenon_ui::theme;
 /// 主题切换与热重载。加载失败时保留正在使用的主题。
 pub struct Themes {
     store: ThemeStore,
+    /// 用户的选择，可能是 `SYSTEM_THEME`。
     current: String,
     _watcher: Option<WorkspaceWatcher>,
     _task: Task<()>,
@@ -39,23 +40,45 @@ impl Themes {
         cx: &mut Context<Self>,
     ) -> (Self, Option<SharedString>) {
         let mut notice = None;
-        let theme = store.load(&current).or_else(|error| {
-            notice = Some(error.to_string().into());
-            store.load(DEFAULT_THEME)
-        });
-        if let Ok(loaded) = theme {
-            theme::apply(&loaded, cx);
-        }
         let mut this = Self {
             store,
             current,
             _watcher: None,
             _task: Task::ready(()),
         };
-        if let Err(error) = this.watch(cx) {
+        // 先监听再读取，两者之间的修改才不会漏掉。
+        let watching = this.watch(cx);
+        let theme = this.store.load(this.resolved(cx)).or_else(|error| {
+            notice = Some(error.to_string().into());
+            this.store.load(DEFAULT_THEME)
+        });
+        if let Ok(loaded) = theme {
+            theme::apply(&loaded, cx);
+        }
+        if let Err(error) = watching {
             notice.get_or_insert(format!("{error}；主题不会自动重新加载").into());
         }
         (this, notice)
+    }
+
+    /// 实际使用的主题。
+    fn resolved(&self, cx: &App) -> &str {
+        if self.current != SYSTEM_THEME {
+            return &self.current;
+        }
+        match cx.window_appearance() {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => "dark",
+            WindowAppearance::Light | WindowAppearance::VibrantLight => "light",
+        }
+    }
+
+    /// 系统外观改变。
+    pub fn appearance_changed(&mut self, cx: &mut Context<Self>) {
+        if self.current == SYSTEM_THEME
+            && let Ok(loaded) = self.store.load(self.resolved(cx))
+        {
+            theme::apply(&loaded, cx);
+        }
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) -> tenon_core::Result<()> {
@@ -72,7 +95,7 @@ impl Themes {
         Ok(())
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         if self.store.path(&self.current).is_none() {
             return;
         }
@@ -92,20 +115,23 @@ impl Themes {
     }
 
     pub(crate) fn select(&mut self, id: String, cx: &mut Context<Self>) {
-        match self.store.load(&id) {
+        let previous = std::mem::replace(&mut self.current, id.clone());
+        match self.store.load(self.resolved(cx)) {
             Ok(loaded) => {
                 theme::apply(&loaded, cx);
-                self.current = id.clone();
                 cx.emit(ThemesEvent::Selected(id));
             }
-            Err(error) => self.fail(error, cx),
+            Err(error) => {
+                self.current = previous;
+                self.fail(error, cx);
+            }
         }
     }
 
     /// 内置主题先复制一份再编辑。
     fn edit(&mut self, cx: &mut Context<Self>) {
         if self.store.path(&self.current).is_none() {
-            match self.store.customize(&self.current) {
+            match self.store.customize(self.resolved(cx)) {
                 Ok(id) => self.select(id, cx),
                 Err(error) => return self.fail(error, cx),
             }
@@ -138,11 +164,11 @@ impl Themes {
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
-        let source = match self.store.source(&self.current) {
+        let source = match self.store.source(self.resolved(cx)) {
             Ok(source) => source,
             Err(error) => return self.fail(error, cx),
         };
-        let name = format!("{}.toml", self.current);
+        let name = format!("{}.toml", self.resolved(cx));
         let selection = cx.prompt_for_new_path(Path::new(""), Some(&name));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = selection.await else {
@@ -184,6 +210,12 @@ pub fn menu_button(themes: &Entity<Themes>) -> impl IntoElement + use<> {
                     let _ = themes.update(cx, action);
                 })
             };
+            let system = item("跟随系统（浅色 / 深色）".into(), |themes, cx| {
+                themes.select(SYSTEM_THEME.into(), cx);
+            });
+            menu = menu
+                .item(system.checked(state.current == SYSTEM_THEME))
+                .separator();
             for entry in state.store.list() {
                 let themes = themes.clone();
                 let checked = entry.id == state.current;

@@ -4,14 +4,14 @@ dark = true
 
 [app]
 font_family = "system"
-background = "#1E1F22"
-panel = "#26272B"
-foreground = "#D5D6DA"
-muted = "#9699A1"
-accent = "#8FB1E8"
-accent_foreground = "#16181C"
-border = "#36383E"
-selection = "#5B7FB866"
+background = "#191B1F"
+panel = "#202328"
+foreground = "#E6EDF3"
+muted = "#8B949E"
+accent = "#58A6FF"
+accent_foreground = "#0D1117"
+border = "#30363D"
+selection = "#58A6FF40"
 
 [markdown.body]
 font_family = "system"
@@ -58,15 +58,15 @@ spacing_before = 10
 spacing_after = 4
 
 [markdown.quote]
-foreground = "#A3A6AE"
-border = "#4B4E57"
+foreground = "#9CA3AF"
+border = "#444C56"
 
 [markdown.table]
-border = "#36383E"
-header_background = "#26272B"
+border = "#30363D"
+header_background = "#23272E"
 
 [markdown.code]
 font_family = "Cascadia Code"
 font_size = 14
-background = "#292B30"
+background = "#262A31"
 radius = 6

@@ -455,6 +455,29 @@ impl App<'_> {
 }
 
 #[gpui_kit::test]
+fn a_broken_theme_is_reported_until_it_is_fixed(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let themes = app.data.path().join("themes");
+    fs::create_dir_all(&themes).unwrap();
+    let file = themes.join("mine.toml");
+    fs::write(&file, "schema_version = 1").unwrap();
+    let themes = app.view.read_with(app.cx, |view, _| view.themes.clone());
+    themes.update(app.cx, |themes, cx| themes.select("mine".into(), cx));
+    fs::write(&file, "schema_version = 1\n[app]\naccent = \"red\"").unwrap();
+    themes.update(app.cx, |themes, cx| themes.reload(cx));
+    app.settle();
+    assert!(app.has("theme-error"));
+    // 打开文档会清除普通提示，但主题仍然无效。
+    app.navigate("双指针.md");
+    app.settle();
+    assert!(app.has("theme-error"));
+    fs::write(&file, "schema_version = 1").unwrap();
+    themes.update(app.cx, |themes, cx| themes.reload(cx));
+    app.settle();
+    assert!(!app.has("theme-error"));
+}
+
+#[gpui_kit::test]
 fn an_external_rename_updates_the_open_document(cx: &mut TestAppContext) {
     let app = App::open(1280., cx);
     app.view.update(app.cx, |view, cx| {
