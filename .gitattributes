@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.png binary
+# 用户提供的品牌文件，保持原始字节。
+assets/brand/** -text
