@@ -1,4 +1,6 @@
 use std::{
+    cell::OnceCell,
+    collections::HashMap,
     fs::File,
     io::{BufReader, Read as _},
     path::{Component, Path, PathBuf},
@@ -83,8 +85,17 @@ pub fn resolve_image(
     document: &Path,
     url: &str,
 ) -> Result<PathBuf, &'static str> {
+    resolve_image_in(workspace, workspace, document, url)
+}
+
+pub(crate) fn resolve_image_in(
+    files: &impl Files,
+    workspace: &Workspace,
+    document: &Path,
+    url: &str,
+) -> Result<PathBuf, &'static str> {
     let path = if let Some(name) = url.strip_prefix(WIKI_SCHEME) {
-        match resolve_wiki(workspace, document, &decode(name)) {
+        match resolve_wiki(files, document, &decode(name)) {
             LinkTarget::File(path) => path,
             LinkTarget::Ambiguous { .. } => return Err("有多个同名图片"),
             _ => return Err("找不到图片"),
@@ -244,26 +255,66 @@ impl Files for Workspace {
 
     fn named(&self, name: &str) -> Vec<PathBuf> {
         let mut found = Vec::new();
+        self.visit_files(|path| {
+            if names(&path).any(|known| known == name) {
+                found.push(path);
+            }
+        });
+        found
+    }
+}
+
+/// 第一次按名称查找时遍历工作区，此后重复使用。只用于打开一篇文档的期间。
+pub(crate) struct Listing<'a> {
+    workspace: &'a Workspace,
+    names: OnceCell<HashMap<String, Vec<PathBuf>>>,
+}
+
+impl<'a> Listing<'a> {
+    pub fn new(workspace: &'a Workspace) -> Self {
+        Self {
+            workspace,
+            names: OnceCell::new(),
+        }
+    }
+}
+
+impl Files for Listing<'_> {
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    fn named(&self, name: &str) -> Vec<PathBuf> {
+        let names = self.names.get_or_init(|| {
+            let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
+            self.workspace.visit_files(|path| {
+                for name in names(&path) {
+                    found.entry(name).or_default().push(path.clone());
+                }
+            });
+            found
+        });
+        names.get(name).cloned().unwrap_or_default()
+    }
+}
+
+impl Workspace {
+    fn visit_files(&self, mut visit: impl FnMut(PathBuf)) {
         let mut pending = vec![self.root().to_owned()];
         let mut visited = 0;
         while let Some(directory) = pending.pop() {
             for entry in self.list(&directory).unwrap_or_default() {
                 visited += 1;
                 if visited > MAX_WIKI_ENTRIES {
-                    return found;
+                    return;
                 }
                 match entry.kind {
                     EntryKind::Directory => pending.push(entry.path),
                     EntryKind::Link => {}
-                    EntryKind::Markdown | EntryKind::File => {
-                        if names(&entry.path).any(|known| known == name) {
-                            found.push(entry.path);
-                        }
-                    }
+                    EntryKind::Markdown | EntryKind::File => visit(entry.path),
                 }
             }
         }
-        found
     }
 }
 
@@ -407,5 +458,17 @@ mod tests {
         assert_eq!(resolve("https://example.com/a.png"), Err("远程图片未加载"));
         assert_eq!(resolve("../a.png"), Err("图片位于工作区之外"));
         assert_eq!(resolve("a/x.txt"), Err("不支持的图片格式"));
+    }
+
+    #[test]
+    fn a_listing_finds_the_same_files_as_the_workspace() {
+        let (_directory, workspace, _) = vault();
+        let listing = Listing::new(&workspace);
+        for name in ["同名", "同名.md", "x.txt", "唯一 笔记", "没有"] {
+            let (mut listed, mut walked) = (listing.named(name), workspace.named(name));
+            listed.sort();
+            walked.sort();
+            assert_eq!(listed, walked);
+        }
     }
 }

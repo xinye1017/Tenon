@@ -55,6 +55,9 @@ cargo test -p tenon-ai --test claude -- --ignored --skip signed_out --test-threa
 3. **滚动**：运行 `powershell -ExecutionPolicy Bypass -File scripts/bench.ps1`，记录 `frame_interval_ms` 的 `p95`，60 Hz 显示器上应接近 16.7。
 4. **GPU**：滚动文档时，任务管理器的“详细信息”中 `tenon-desktop.exe` 应占用 GPU；记录“专用 GPU 内存”。
 5. **大文档**：打开一份 1–16 MiB 的 Markdown。顶部应说明以纯文本显示；滚动、查找、复制应流畅，键入文字不应改变内容。
+6. **混合显卡**：按用户指南“笔记本有两块显卡时”设为“节能”并重新启动 Tenon，确认任务管理器中的“GPU 引擎”换成核显，界面显示正常。
+7. **操作组件**：打开 `fixtures/experience` 中的“两条规则”，按住方向键连续切换参数图解的样本，应没有卡顿。
+8. **大量笔记**：在有约 1 万篇笔记的测试文件夹中打开“整理”并完成扫描，用其他编辑器修改一篇，列表应很快更新，滚动集合应流畅。
 
 ## F. Phase 03 体验（约 10 分钟，部分需要登录）
 
