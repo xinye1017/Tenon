@@ -47,6 +47,13 @@ pub fn start(window: &mut Window, cx: &mut Context<Tenon>) {
         let outcome = match scenario.as_str() {
             "open" => open(&this, cx).await,
             "scroll" => scroll(&this, cx).await,
+            "scroll-stream" => {
+                this.update_in(cx, |this, window, cx| {
+                    this.assistant
+                        .update(cx, |assistant, cx| assistant.ask("测量", window, cx));
+                })?;
+                scroll(&this, cx).await
+            }
             "stream" => stream(&this, cx).await,
             "cycle" => cycle(&this, cx).await,
             _ => {

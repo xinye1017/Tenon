@@ -14,6 +14,9 @@
 | P2-0 样本与基线 | 完成 | 通过 |
 | P2-1 响应式布局与专注阅读 | 完成 | 通过 |
 | P2-2 阅读位置与原文定位 | 完成 | 通过 |
+| P2-3 引用草稿与可信回跳 | 完成 | 自动项通过；真实 Provider 为 NOT RUN（V5） |
+| P2-4 Stepper | 完成 | 自动项通过；真实 Agent 生成演示为 NOT RUN（V5） |
+| P2-5 验收 | 自动项完成 | **未完整通过**：滚动帧间隔为 FAIL，人工体验为 NOT RUN（V5） |
 
 用户决定：
 
@@ -29,6 +32,7 @@
 | V1 | Codex 流式、两轮会话、取消、拒绝权限、选区提问 | `docs/manual-checklist.md` A 节 |
 | V3 | Claude 流式、两轮会话、取消、拒绝权限、与 Codex 切换 | `docs/manual-checklist.md` C 节 |
 | V4 | 真实 Agent 按 Skill 生成笔记与主题 | `docs/manual-checklist.md` D 节 |
+| V5 | Phase 02 布局、输入法、真实问答与演示、离线复制 | `docs/manual-checklist.md` E 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
 ## M0（2026-12-25）
@@ -485,3 +489,33 @@
 ### P2-5 接手入口
 
 - 性能对比使用 `scripts/bench.ps1`；`bench` feature 的场景在 `apps/desktop/src/app/bench.rs`。
+
+## P2-5（2026-12-25）
+
+### 交付
+
+- `scripts/bench.ps1` 新增含演示的文档，以及回复流式输出时滚动的场景
+- `apps/desktop/src/app/tests.rs`：完整阅读过程前后，工作区文件的内容与修改时间不变
+- `docs/performance.md` 的 Phase 02 对比；`docs/manual-checklist.md` E 节；`docs/images/p2-5` 与 `docs/images/p2-0` 同场景对照
+
+### 自动验证
+
+环境：Windows Server 2022 虚拟机，无 GPU，96 DPI。
+
+| 编号 | 结果 | 证据 |
+|---|---|---|
+| A1 布局与阅读 | PASS | `layout::tests`、`app::tests` 的布局、恢复与取消用例 |
+| A2 来源与草稿 | PASS | `anchor::tests`、`context::tests`、`assistant::tests` |
+| A3 原生交互 | PASS | `interactive::tests`、`demonstrations_*`、CLI 测试；实窗跨块复制 |
+| A4 只读与权限 | PASS | `a_reading_session_leaves_the_workspace_unchanged`、`unsafe_images_never_reach_the_renderer`、`process_tree` 测试；真实 Agent 的拒绝权限为 NOT RUN |
+| A5 性能回归 | **FAIL** | 滚动帧间隔 P95 为 17.7–18.4 ms，超过 16.7 ms；其余预算通过 |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### 人工验证
+
+E 节四项全部 NOT RUN：需要 Windows 真机、150% 缩放、中文输入法与已登录的 Provider。Phase 02 尚未完整验收。
+
+### P3-0 接手入口
+
+- `tenon_core::interactive::parse` 目前只认识 `stepper / 1`；`BlockRenderers` 负责挂载、进度与复制。
+- 选区提问目前引用完整围栏。加入自测后，引用与复制都不能带出未提交的答案。

@@ -25,6 +25,9 @@ $ordinary = foreach ($index in 1..4) {
 }
 $long = Join-Path $small "long.md"
 [IO.File]::WriteAllText($long, ($plain * 200))
+$demo = [IO.File]::ReadAllText((Resolve-Path "skills/tenon-markdown/examples/stepper.md"))
+$demos = Join-Path $small "demos.md"
+[IO.File]::WriteAllText($demos, (($plain + "`n" + $demo + "`n") * 30))
 foreach ($folder in 1..100) {
     $directory = Join-Path $large "folder-$folder"
     $null = New-Item $directory -ItemType Directory
@@ -91,6 +94,9 @@ $sorted = $samples | Sort-Object
 Measure-Scenario "打开 90 KiB 文档" "open" $ordinary
 Measure-Scenario "滚动典型文档" "scroll" @($ordinary[0])
 Measure-Scenario ("滚动长文档 {0:n0} KiB" -f ((Get-Item $long).Length / 1KB)) "scroll" @($long)
+Measure-Scenario "滚动含 30 个演示的文档" "scroll" @($demos)
+Measure-Scenario "回复流式输出时滚动典型文档" "scroll-stream" @($ordinary[0])
+Measure-Scenario "回复流式输出时滚动含演示的文档" "scroll-stream" @($demos)
 Measure-Scenario "流式回复" "stream"
 Measure-Scenario "反复切换文档、主题与会话" "cycle" $ordinary
 Measure-Idle "空工作区" ""
