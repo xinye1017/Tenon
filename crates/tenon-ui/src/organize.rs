@@ -2,6 +2,7 @@ mod collections;
 mod learning;
 mod model;
 mod notes;
+mod plan;
 mod review;
 mod setup;
 
@@ -48,6 +49,7 @@ enum Page {
     Notes,
     Collections,
     Rules,
+    Plan,
 }
 
 /// 整理页。只读取用户选择的范围；决定写入应用数据目录，不移动文件。
@@ -76,6 +78,7 @@ pub struct Organizer {
     /// 预览在确认时已经过期，需要重新确认。
     review_updated: bool,
     guidance: Option<review::GuidanceDraft>,
+    plan: plan::State,
     drafting: Task<()>,
     page: Page,
     /// 整理数据损坏时只显示原因，不写入。
@@ -155,6 +158,7 @@ impl Organizer {
             review: Review::default(),
             review_updated: false,
             guidance: None,
+            plan: plan::State::default(),
             drafting: Task::ready(()),
             broken,
             choices: Vec::new(),
@@ -180,6 +184,8 @@ impl Organizer {
         if self.broken.is_some() || !self.scope.is_ready() {
             return;
         }
+        // 任何文件变化都可能影响链接。
+        self.plan.expire();
         let root = self.workspace.root().to_owned();
         let relative = |path: &Path| path.strip_prefix(&root).ok().map(Path::to_owned);
         let mut followed = false;
@@ -284,6 +290,7 @@ impl Organizer {
         if self.broken.is_some() {
             return;
         }
+        self.plan.expire();
         let earlier = std::mem::replace(&mut self.saving, Task::ready(()));
         self.saving = cx.spawn(async move |this, cx| {
             earlier.await;
@@ -322,6 +329,7 @@ impl Organizer {
         self.prompt = learning::Prompt::default();
         self.proposal = None;
         self.guidance = None;
+        self.plan = plan::State::default();
         self.drafting = Task::ready(());
         self.request = None;
         self.asking = None;
@@ -386,6 +394,7 @@ impl Organizer {
                 this.child(tab("notes", "笔记", Page::Notes))
                     .child(tab("collections", "集合", Page::Collections))
                     .child(tab("rules", "规则", Page::Rules))
+                    .child(tab("plan", "计划", Page::Plan))
                     .child(tab("scope", "范围", Page::Setup))
             })
     }
@@ -437,6 +446,7 @@ impl Render for Organizer {
             (None, Page::Setup) => self.render_setup(cx).into_any_element(),
             (None, Page::Notes) => self.render_notes(cx).into_any_element(),
             (None, Page::Rules) => self.render_rules(cx).into_any_element(),
+            (None, Page::Plan) => self.render_plan(cx).into_any_element(),
             (None, Page::Collections) => self.render_collections(cx).into_any_element(),
         };
         v_flex().size_full().child(self.render_header(cx)).child(

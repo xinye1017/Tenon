@@ -4,6 +4,7 @@ pub mod classify;
 pub mod collection;
 pub mod identity;
 pub mod index;
+pub mod plan;
 pub mod policy;
 pub mod proposal;
 pub mod question;
@@ -16,6 +17,7 @@ pub mod store;
 
 pub use collection::{Collection, Filter};
 pub use index::{Index, Note, Progress, Skipped};
+pub use plan::{Plan, Survey};
 pub use policy::{Guidance, Policy};
 pub use proposal::Proposal;
 pub use question::{Question, Round};

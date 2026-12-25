@@ -1306,3 +1306,53 @@ fn drafts_are_enabled_once_and_can_be_rolled_back(cx: &mut TestAppContext) {
     assert!(store.policy().unwrap().rules.current().rules.is_empty());
     assert_eq!(snapshot(&app.data.path().join("vault")), before);
 }
+
+#[gpui_kit::test]
+fn plans_show_what_can_move_and_never_move_it(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    let vault = app.data.path().join("vault");
+    fs::write(vault.join("收件箱/引用.md"), "[接收窗口](U1.md)").unwrap();
+    let before = snapshot(&vault);
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/target/计算机网络");
+    app.click("organizer/start");
+    app.click("organizer/算法/收件箱\\T1.md");
+    app.click("organizer/计算机网络/收件箱\\U1.md");
+
+    // 没有允许读取整个工作区时，不能得出“可以移动”。
+    app.click("organizer/plan");
+    app.click("organizer/make-plan");
+    let movable = |app: &mut App| {
+        app.view.read_with(app.cx, |view, cx| {
+            let organizer = view.session.as_ref().unwrap().organizer.as_ref().unwrap();
+            organizer.read(cx).movable_notes()
+        })
+    };
+    assert_eq!(movable(&mut app), Some(Vec::new()));
+    let boxed = app.bounds("organizer/plan-whole");
+    app.cx
+        .simulate_click(boxed.origin + point(px(8.), px(10.)), Modifiers::default());
+    app.settle();
+    assert!(app.has("organizer/plan-expired"));
+    app.click("organizer/make-plan");
+    assert_eq!(
+        movable(&mut app),
+        Some(vec![PathBuf::from("收件箱\\T1.md")])
+    );
+    app.click("organizer/plan-detail/收件箱\\U1.md");
+    app.click("organizer/problem/收件箱\\U1.md/0");
+    assert!(app.view.read_with(app.cx, |view, _| {
+        view.is_showing(&vault.join("收件箱/引用.md"))
+    }));
+    assert_eq!(snapshot(&vault), before);
+
+    // 归类改变后，旧计划不能继续使用。
+    app.click("toggle-organizer");
+    app.click("organizer/notes");
+    app.click("organizer/withdraw/收件箱\\T1.md");
+    app.click("organizer/plan");
+    assert!(app.has("organizer/plan-expired"));
+}
