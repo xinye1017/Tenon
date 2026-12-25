@@ -7060,10 +7060,13 @@ dependencies = [
  "async-channel",
  "embed-resource",
  "gpui-kit",
+ "raw-window-handle",
  "tempfile",
  "tenon-ai",
  "tenon-core",
  "tenon-ui",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
 ]
 

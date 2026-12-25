@@ -24,7 +24,7 @@ use tenon_core::{
     settings::{HomeModule, RecentFile, Settings},
 };
 
-use super::{OpenFolder, Tenon};
+use super::{OpenFolder, Tenon, captures::CaptureClipboard};
 
 /// 主页内容的最大宽度。
 const WIDTH: Pixels = px(840.);
@@ -140,6 +140,7 @@ impl Tenon {
         self.settings.inbox = Some(path);
         self.save_settings(cx);
         self.check_home(cx);
+        self.resume_capture(cx);
         cx.notify();
     }
 
@@ -207,6 +208,7 @@ impl Tenon {
                             .child(self.home_menu(cx)),
                     )
                     .child(self.render_inbox(cx))
+                    .child(capture_card(cx))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -525,4 +527,31 @@ fn elapsed(seconds: u64) -> String {
         3600..86400 => format!("{} 小时前", seconds / 3600),
         _ => format!("{} 天前", seconds / 86400),
     }
+}
+
+fn capture_card(cx: &mut Context<Tenon>) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    v_flex()
+        .items_center()
+        .gap_3()
+        .p_8()
+        .rounded(theme.radius)
+        .border_1()
+        .border_dashed()
+        .border_color(theme.border)
+        .child("把文件、文件夹、文字或网址拖到窗口中的任意位置")
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("保存的是副本，原文件不变。也可以按 Ctrl+V 粘贴。"),
+        )
+        .child(
+            Button::new("capture-clipboard")
+                .outline()
+                .label("收藏剪贴板内容")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.capture_clipboard(&CaptureClipboard, window, cx);
+                })),
+        )
 }

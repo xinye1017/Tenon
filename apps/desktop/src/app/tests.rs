@@ -5,10 +5,11 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point,
-    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, base::Root, point, px, size,
+    AppContext as _, Bounds, ClipboardItem, Entity, Focusable as _, Modifiers, MouseButton, Pixels,
+    Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, base::Root, point, px,
+    size,
 };
-use tenon_core::{settings::Settings, watcher::Changes};
+use tenon_core::{capture::Payload, settings::Settings, watcher::Changes};
 
 use super::{Display, History, Panel, Place, Quote, Tenon, Visit, rename_path};
 
@@ -1647,4 +1648,120 @@ fn choosing_an_inbox_writes_nothing_into_it(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
     assert_eq!(app.saved().inbox, Some(inbox.clone()));
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+}
+
+impl App<'_> {
+    fn choose_inbox(&mut self) -> PathBuf {
+        let inbox = self.data.path().canonicalize().unwrap().join("收件箱");
+        fs::create_dir(&inbox).unwrap();
+        let target = inbox.clone();
+        self.view
+            .update(self.cx, |view, cx| view.set_inbox(target, cx));
+        self.settle();
+        inbox
+    }
+
+    /// 与真实拖放相同的顺序：进入窗口、查询类型、在指定高度松手。
+    fn drop_files(&mut self, paths: Vec<PathBuf>, height: f32) {
+        let position = point(px(400.), px(800. * height));
+        let single = (paths.len() == 1).then(|| paths[0].clone());
+        self.view.update(self.cx, |view, cx| {
+            view.begin_drag("内容".into(), single, position, cx);
+        });
+        self.settle();
+        assert!(self.has("drop-overlay"));
+        self.view.clone().update_in(self.cx, |view, window, cx| {
+            view.drop_payload(Payload::Files(paths), position, window, cx);
+        });
+        self.settle();
+        assert!(!self.has("drop-overlay"));
+    }
+
+    fn title(&mut self) -> String {
+        self.view
+            .read_with(self.cx, |view, _| view.breadcrumb().to_string())
+    }
+}
+
+fn names(directory: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[gpui_kit::test]
+fn nothing_is_saved_until_an_inbox_is_chosen(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let note = app.data.path().join("vault/双指针.md");
+    let before = names(app.data.path());
+    app.drop_files(vec![note], 0.3);
+    assert!(app.has("capture-waiting"));
+    assert_eq!(names(app.data.path()), before);
+    let inbox = app.choose_inbox();
+    assert!(!app.has("capture-waiting"));
+    assert_eq!(names(&inbox), ["双指针.md"]);
+}
+
+#[gpui_kit::test]
+fn dropping_saves_a_copy_unless_released_over_the_open_zone(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let inbox = app.choose_inbox();
+    let note = app.data.path().join("vault/双指针.md");
+    let source = fs::read(&note).unwrap();
+    let modified = fs::metadata(&note).unwrap().modified().unwrap();
+    app.drop_files(vec![note.clone()], 0.3);
+    app.drop_files(vec![note.clone()], 0.3);
+    assert_eq!(names(&inbox), ["双指针 (2).md", "双指针.md"]);
+    assert_eq!(fs::read(inbox.join("双指针.md")).unwrap(), source);
+    assert_eq!(fs::metadata(&note).unwrap().modified().unwrap(), modified);
+    assert!(app.has("capture-report"));
+    assert!(app.title().contains("滑动窗口.md"));
+
+    app.drop_files(vec![note], 0.9);
+    assert_eq!(names(&inbox).len(), 2);
+    assert!(app.title().contains("双指针.md"));
+}
+
+#[gpui_kit::test]
+fn a_dropped_folder_waits_for_a_decision(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let inbox = app.choose_inbox();
+    let folder = app.data.path().join("资料");
+    fs::create_dir_all(folder.join("子")).unwrap();
+    fs::write(folder.join("子/a.txt"), "甲").unwrap();
+    app.drop_files(vec![folder.clone()], 0.3);
+    assert!(app.has("folder-open") && names(&inbox).is_empty());
+    app.click("folder-import");
+    app.settle();
+    let copy = inbox.join("资料").join("子").join("a.txt");
+    assert_eq!(fs::read_to_string(copy).unwrap(), "甲");
+
+    app.drop_files(vec![folder], 0.9);
+    assert_eq!(app.title(), "资料");
+    app.navigate("子/a.txt");
+    app.settle();
+    let plain = app.view.read_with(app.cx, |view, cx| {
+        view.reader().unwrap().read(cx).document().plain
+    });
+    assert!(plain);
+}
+
+#[gpui_kit::test]
+fn pasting_captures_only_on_the_home_page(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let inbox = app.choose_inbox();
+    let text = "# 想法\n\n正文";
+    app.cx
+        .write_to_clipboard(ClipboardItem::new_string(text.into()));
+    app.press("ctrl-v");
+    app.settle();
+    assert!(names(&inbox).is_empty());
+    app.click("home-button");
+    app.press("ctrl-v");
+    app.settle();
+    assert_eq!(names(&inbox), ["想法.md"]);
+    assert_eq!(fs::read_to_string(inbox.join("想法.md")).unwrap(), text);
 }

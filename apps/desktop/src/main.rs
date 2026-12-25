@@ -2,6 +2,8 @@
 
 mod app;
 mod assets;
+#[cfg(windows)]
+mod exchange;
 mod fatal;
 mod layout;
 mod themes;

@@ -118,9 +118,17 @@ impl Reader {
             .text_sm()
             .text_color(theme.muted_foreground)
             .child(Icon::new(IconName::Info).small().flex_none())
-            .child(div().min_w_0().child(format!(
-                "文档为 {size:.1} MiB，超过 {} KiB。为避免占用过多内存，以纯文本显示。",
-                MAX_FORMATTED_BYTES / 1024
-            )))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(if self.document.source.len() > MAX_FORMATTED_BYTES {
+                        format!(
+                            "文档为 {size:.1} MiB，超过 {} KiB。为避免占用过多内存，以纯文本显示。",
+                            MAX_FORMATTED_BYTES / 1024
+                        )
+                    } else {
+                        "纯文本文件，只读显示。".into()
+                    }),
+            )
     }
 }

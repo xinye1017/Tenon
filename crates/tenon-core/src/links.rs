@@ -123,7 +123,8 @@ pub fn is_image(path: &Path) -> bool {
     })
 }
 
-fn check_image(path: &Path) -> Result<(), &'static str> {
+/// 解码前检查格式、文件大小与像素数。
+pub fn check_image(path: &Path) -> Result<(), &'static str> {
     if !is_image(path) {
         return Err("不支持的图片格式");
     }

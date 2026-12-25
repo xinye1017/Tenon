@@ -30,6 +30,20 @@ thiserror = "2"
 toml = "0.9"
 # M0 锁定：gpui-kit 1.1.0 内部以 "=0.3.0" 固定 gpui，两者必须一起升级。
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
+raw-window-handle = "0.6"
+# 与 gpui 使用同一版本，只用于接收拖放与读取剪贴板的 COM 接口。
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+] }
+# `windows` 的接口宏要求直接依赖它。
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -39,6 +53,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

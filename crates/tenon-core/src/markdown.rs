@@ -13,7 +13,7 @@ use crate::{
     document::read_document,
     interactive::{display_limit_in, is_closed},
     links::{Listing, WIKI_SCHEME, is_image, resolve_image_in},
-    workspace::Workspace,
+    workspace::{Workspace, is_markdown},
 };
 
 const LINK_ESCAPES: &AsciiSet = &CONTROLS
@@ -142,7 +142,7 @@ impl Document {
     pub fn load(workspace: &Workspace, path: &Path) -> Result<Self> {
         workspace.ensure_inside(path)?;
         let source = read_document(path)?;
-        let mut document = if source.len() > MAX_FORMATTED_BYTES {
+        let mut document = if source.len() > MAX_FORMATTED_BYTES || !is_markdown(path) {
             Self {
                 revision: Revision::of(&source),
                 display: source.clone(),

@@ -1,6 +1,7 @@
 //! 与界面无关的工作区、文件系统与设置逻辑。除收件箱外，对工作区只读。
 
 pub mod anchor;
+pub mod capture;
 pub mod check;
 pub mod document;
 pub mod error;
