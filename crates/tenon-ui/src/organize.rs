@@ -84,7 +84,12 @@ pub struct Organizer {
     /// 整理数据损坏时只显示原因，不写入。
     broken: Option<SharedString>,
     /// 可以选择的文件夹与笔记，相对工作区根目录。
-    choices: Vec<setup::Choice>,
+    choices: setup::Choices,
+    filter: Entity<InputState>,
+    /// 展开发送给模型的原始内容。
+    raw_shown: bool,
+    /// 回答归类提问时，同时保存为学习示例。
+    learning: bool,
     progress: Option<Progress>,
     /// 等待核对的路径，以及它是否可能被新建、删除或重命名。
     touched: BTreeMap<PathBuf, bool>,
@@ -130,7 +135,8 @@ impl Organizer {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("集合名称"));
         let heading = cx.new(|cx| InputState::new(window, cx).placeholder("标题包含（可留空）"));
         let reason = cx.new(|cx| InputState::new(window, cx).placeholder("理由（可留空）"));
-        let subscriptions = [&name, &heading]
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("筛选"));
+        let subscriptions = [&name, &heading, &filter]
             .map(|input| {
                 cx.subscribe(input, |_, _, event, cx| {
                     if let InputEvent::Change = event {
@@ -169,7 +175,10 @@ impl Organizer {
             plan: plan::State::default(),
             drafting: Task::ready(()),
             broken,
-            choices: Vec::new(),
+            choices: setup::Choices::default(),
+            filter,
+            raw_shown: false,
+            learning: true,
             progress: None,
             touched: BTreeMap::new(),
             updating: None,
@@ -374,7 +383,13 @@ impl Render for Organizer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match (&self.broken, self.page) {
             (Some(error), _) => div().child(error.clone()).into_any_element(),
-            (None, Page::Setup) => self.render_setup(cx).into_any_element(),
+            (None, Page::Setup) => {
+                return v_flex()
+                    .size_full()
+                    .child(self.render_header(cx))
+                    .child(scrolled(self.render_setup(cx)))
+                    .child(self.render_setup_footer(cx));
+            }
             (None, Page::Notes) => self.render_notes(cx).into_any_element(),
             (None, Page::Rules) => self.render_rules(cx).into_any_element(),
             (None, Page::Plan) => self.render_plan(cx).into_any_element(),
@@ -386,17 +401,22 @@ impl Render for Organizer {
                     .child(div().flex_1().min_h_0().w_full().child(list));
             }
         };
-        v_flex().size_full().child(self.render_header(cx)).child(
-            div()
-                .id("organizer")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .p_4()
-                .child(page(body)),
-        )
+        v_flex()
+            .size_full()
+            .child(self.render_header(cx))
+            .child(scrolled(body))
     }
+}
+
+fn scrolled(body: impl IntoElement) -> impl IntoElement {
+    div()
+        .id("organizer")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scroll()
+        .p_4()
+        .child(page(body))
 }
 
 fn page(content: impl IntoElement) -> Div {

@@ -167,6 +167,15 @@ pub(super) struct Volume {
 }
 
 impl Draft {
+    /// 已勾选附上的全文的总字节数。
+    pub fn attached_document_len(&self) -> Option<usize> {
+        self.attachments
+            .iter()
+            .filter_map(Attachment::full_text)
+            .map(|full| full.text.len())
+            .reduce(|total, length| total + length)
+    }
+
     pub fn volume(&self) -> Volume {
         let mut volume = Volume::default();
         for attachment in &self.attachments {

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
@@ -12,7 +12,7 @@ use gpui_kit::{
 use tenon_ai::task;
 use tenon_core::organize::{classify, refine};
 
-use super::{Organizer, action, section};
+use super::{Organizer, action};
 
 /// 等待用户核对的模型请求。
 #[derive(Clone)]
@@ -36,6 +36,20 @@ impl Outgoing {
             Self::Classify(request) | Self::Verify(request, _) => request.prompt(),
             Self::Refine(request) => request.prompt(),
         }
+    }
+
+    /// 发送内容的一句话说明。
+    fn summary(&self) -> String {
+        let size = (self.instructions().len() + self.prompt().len()) as f64 / 1024.;
+        let content = match self {
+            Self::Classify(_) => format!("{} 篇待整理笔记的文件名、标题与标签", self.paths().len()),
+            Self::Refine(_) => format!("{} 条学习示例与使用中的规则", self.paths().len()),
+            Self::Verify(..) => format!(
+                "{} 篇已确认笔记的文件名、标题与标签，以及新的分类说明",
+                self.paths().len()
+            ),
+        };
+        format!("{content}（共 {size:.1} KiB，不含路径和正文）")
     }
 
     fn check(&self) -> Result<(), String> {
@@ -74,6 +88,7 @@ impl Organizer {
     pub(super) fn prepare_request(&mut self, request: Outgoing, cx: &mut Context<Self>) {
         self.request_error = None;
         self.asking = None;
+        self.raw_shown = false;
         self.request = Some(request);
         cx.notify();
     }
@@ -192,22 +207,16 @@ impl Organizer {
                 .border_1()
                 .border_color(cx.theme().border)
                 .rounded(cx.theme().radius)
-                .child(section(format!("发送给 {name} 的内容")))
-                .child(div().text_sm().text_color(muted).child(
-                    "只包含下面显示的文件名、标题与标签，不含路径和正文。模型没有文件与命令工具，结果仅供参考。",
-                ))
-                .children(rows)
                 .child(
                     div()
-                        .id("request-text")
-                        .w_full()
-                        .max_h(px(240.))
-                        .overflow_y_scroll()
-                        .p_2()
-                        .bg(cx.theme().muted)
-                        .text_xs()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .child(format!("{}\n\n{}", request.instructions(), request.prompt())),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("即将发送给 {name}：{}", request.summary())),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("模型没有文件与命令工具，结果仅供参考。"),
                 )
                 .children(problem.clone().map(|text| div().text_sm().child(text)))
                 .children(
@@ -219,10 +228,17 @@ impl Organizer {
                     h_flex()
                         .gap_2()
                         .child(
-                            action("send-request", if asking { "正在等待回答" } else { "发送" })
-                                .primary()
-                                .disabled(asking || problem.is_some())
-                                .on_click(cx.listener(|this, _, _, cx| this.send_request(cx))),
+                            action(
+                                "send-request",
+                                if asking {
+                                    "正在等待回答"
+                                } else {
+                                    "发送"
+                                },
+                            )
+                            .primary()
+                            .disabled(asking || problem.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.send_request(cx))),
                         )
                         .child(action("cancel-request", "取消").on_click(cx.listener(
                             |this, _, _, cx| {
@@ -233,6 +249,40 @@ impl Organizer {
                             },
                         ))),
                 )
+                .children(rows)
+                .child(
+                    h_flex().child(
+                        action("request-raw", "查看发送给模型的原始指令与数据")
+                            .icon(if self.raw_shown {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.raw_shown = !this.raw_shown;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .when(self.raw_shown, |this| {
+                    this.child(
+                        div()
+                            .id("request-text")
+                            .debug_selector(|| "organizer/request-text".into())
+                            .w_full()
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .p_2()
+                            .bg(cx.theme().muted)
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(format!(
+                                "{}\n\n{}",
+                                request.instructions(),
+                                request.prompt()
+                            )),
+                    )
+                })
                 .into_any_element(),
         )
     }

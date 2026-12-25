@@ -16,6 +16,8 @@ use super::{
 };
 
 const CHART_HEIGHT: Pixels = px(96.);
+/// 柱顶数值所占的高度。
+const VALUE_HEIGHT: Pixels = px(18.);
 const BAR_WIDTH: Pixels = px(44.);
 
 /// 滑块与柱形图的界面状态；所选样本只保存在 `Progress` 中。
@@ -178,10 +180,23 @@ fn render_chart(
                 .child(
                     v_flex()
                         .w_full()
-                        .h(CHART_HEIGHT)
+                        .h(CHART_HEIGHT + VALUE_HEIGHT)
                         .justify_end()
                         .border_b_1()
                         .border_color(theme.border)
+                        .child(
+                            div()
+                                .w_full()
+                                .text_center()
+                                .text_xs()
+                                .truncate()
+                                .text_color(if active {
+                                    theme.foreground
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(explorer.value_text(sample)),
+                        )
                         .child(
                             div()
                                 .w_full()

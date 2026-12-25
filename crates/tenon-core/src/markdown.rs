@@ -61,6 +61,16 @@ pub struct Heading {
     pub range: Range<usize>,
 }
 
+/// 可能宽过正文的代码块或表格。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WideBlock {
+    pub code: bool,
+    /// 代码块最长一行或表格各行的末尾，为 `Document::display` 中的偏移。
+    pub ends: Vec<usize>,
+    /// 在 `Document::display` 中的字节范围。
+    pub range: Range<usize>,
+}
+
 /// 一次读取得到的只读文档。`source` 与磁盘内容一致，`display` 只用于渲染。
 #[derive(Debug, Clone, Default)]
 pub struct Document {
@@ -71,6 +81,7 @@ pub struct Document {
     /// 从 `display` 的此偏移开始，`tenon-ui` 围栏保持源码；`None` 表示没有超出上限。
     pub interactive_limit: Option<usize>,
     pub headings: Vec<Heading>,
+    pub wide_blocks: Vec<WideBlock>,
     /// 图片地址到本地文件；被拒绝的图片已在 `display` 中替换为说明文字。
     pub images: HashMap<String, PathBuf>,
     /// 超过 `MAX_FORMATTED_BYTES`，没有解析；`display` 与 `source` 相同。
@@ -219,9 +230,21 @@ impl Document {
             }
             *range = shown;
         }
+        let mut wide_blocks = Vec::new();
+        if let Some(tree) = &tree {
+            collect_wide_blocks(tree, &source, &mut wide_blocks);
+        }
+        for block in &mut wide_blocks {
+            block.range =
+                display_offset(&edits, block.range.start)..display_offset(&edits, block.range.end);
+            for end in &mut block.ends {
+                *end = display_offset(&edits, *end);
+            }
+        }
         Self {
             id: DocumentId::default(),
             revision: Revision::of(&source),
+            wide_blocks,
             headings: outline(titles),
             interactive_limit: tree
                 .as_ref()
@@ -595,6 +618,48 @@ fn display_offset(edits: &[Edit], offset: usize) -> usize {
     match next.checked_sub(1).map(|index| &edits[index]) {
         Some(edit) => edit.display.end + (offset - edit.source.end),
         None => offset,
+    }
+}
+
+/// 不超过这么多字节的代码行在最窄的正文中也能显示完整。
+const SHORT_LINE: usize = 30;
+
+fn collect_wide_blocks(node: &Node, source: &str, blocks: &mut Vec<WideBlock>) {
+    let Some(range) = range(node) else {
+        return;
+    };
+    let (code, ends) = match node {
+        Node::Code(_) => {
+            let mut start = range.start;
+            let longest = source[range.clone()]
+                .split_inclusive('\n')
+                .map(|line| {
+                    let text = line.trim_end();
+                    let end = start + text.len();
+                    start += line.len();
+                    (text.len(), end)
+                })
+                .filter(|(length, _)| *length > SHORT_LINE)
+                .max_by_key(|(length, _)| *length);
+            (true, longest.map(|(_, end)| end).into_iter().collect())
+        }
+        Node::Table(table) => {
+            let last_text = |row: &Node| {
+                let cell = row.children()?.last()?;
+                self::range(cell.children()?.last()?).map(|range| range.end)
+            };
+            (false, table.children.iter().filter_map(last_text).collect())
+        }
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                collect_wide_blocks(child, source, blocks);
+            }
+            return;
+        }
+    };
+    let ends: Vec<_> = ends;
+    if !ends.is_empty() {
+        blocks.push(WideBlock { code, ends, range });
     }
 }
 

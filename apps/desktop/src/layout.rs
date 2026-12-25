@@ -8,6 +8,19 @@ pub const READING_MIN: Pixels = px(560.);
 pub const TREE_RANGE: Range<Pixels> = px(180.)..px(520.);
 pub const ASSISTANT_RANGE: Range<Pixels> = px(260.)..px(640.);
 const DIVIDER: Pixels = px(1.);
+/// 窗口窄于此宽度时，试验区与整理页暂不显示文件树。
+const TREE_STOWED_BELOW: Pixels = px(1440.);
+/// 窗口窄于此宽度时，试验区暂不显示 AI 侧栏。
+const ASSISTANT_STOWED_BELOW: Pixels = px(1100.);
+
+/// 占据中栏的内容。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Reading,
+    Playground,
+    Organizer,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -95,6 +108,9 @@ pub struct Layout {
     /// 空间只够一侧面板时，优先显示用户最近请求的那个。
     recent: Panel,
     cover: Option<Panel>,
+    view: View,
+    /// 进入 `view` 后用户自己打开过的面板，不再暂时收起。
+    reopened: Vec<Panel>,
     pub focused_reading: bool,
 }
 
@@ -103,18 +119,37 @@ impl Default for Layout {
         Self {
             recent: Panel::Assistant,
             cover: None,
+            view: View::default(),
+            reopened: Vec::new(),
             focused_reading: false,
         }
     }
 }
 
 impl Layout {
+    /// 切换中栏内容；回到阅读后，暂时收起的面板恢复显示。
+    pub fn enter(&mut self, view: View) {
+        if self.view != view {
+            self.view = view;
+            self.reopened.clear();
+        }
+    }
+
+    fn stowed(&self, panel: Panel, width: Pixels) -> bool {
+        let below = match (panel, self.view) {
+            (_, View::Reading) | (Panel::Assistant, View::Organizer) => return false,
+            (Panel::Tree, _) => TREE_STOWED_BELOW,
+            (Panel::Assistant, View::Playground) => ASSISTANT_STOWED_BELOW,
+        };
+        width < below && !self.reopened.contains(&panel)
+    }
+
     pub fn arrange(&self, width: Pixels, settings: &Settings) -> Arrangement {
         let hidden = Arrangement::default();
         if self.focused_reading {
             return hidden;
         }
-        let wanted = |panel: Panel| panel.preferred(settings);
+        let wanted = |panel: Panel| panel.preferred(settings) && !self.stowed(panel, width);
         if wanted(Panel::Tree) && wanted(Panel::Assistant) {
             let docked = Arrangement {
                 tree: Display::Docked,
@@ -140,6 +175,9 @@ impl Layout {
     pub fn show(&mut self, panel: Panel, width: Pixels, settings: &mut Settings) -> bool {
         self.focused_reading = false;
         self.recent = panel;
+        if self.stowed(panel, width) {
+            self.reopened.push(panel);
+        }
         if !fits(panel, width, settings) {
             self.cover = Some(panel);
             return false;
@@ -282,6 +320,25 @@ mod tests {
         // 放宽后不重新打开用户关闭的面板。
         layout.resize(px(720.), px(1280.), &settings, |_| true);
         assert_eq!(shown(&layout, 1280., &settings), (Docked, Hidden));
+    }
+
+    #[test]
+    fn narrow_windows_stow_panels_without_changing_preferences() {
+        let mut settings = settings();
+        let before = settings.clone();
+        let mut layout = Layout::default();
+        layout.enter(View::Organizer);
+        assert_eq!(shown(&layout, 1280., &settings), (Hidden, Docked));
+        assert_eq!(shown(&layout, 1440., &settings), (Docked, Docked));
+        layout.enter(View::Playground);
+        assert_eq!(shown(&layout, 1280., &settings), (Hidden, Docked));
+        assert_eq!(shown(&layout, 1099., &settings), (Hidden, Hidden));
+        // 用户仍可打开，离开后恢复进入前的状态。
+        assert!(!layout.toggle(Panel::Tree, px(1280.), &mut settings));
+        assert_eq!(shown(&layout, 1280., &settings), (Docked, Docked));
+        layout.enter(View::Reading);
+        assert_eq!(shown(&layout, 1280., &settings), (Docked, Docked));
+        assert_eq!(settings, before);
     }
 
     #[test]

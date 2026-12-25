@@ -38,6 +38,7 @@ impl<'a> App<'a> {
         cx.update(|cx| {
             gpui_kit::init(cx);
             tenon_ui::file_tree::init(cx);
+            tenon_ui::quick_open::init(cx);
             tenon_ui::reader::init(cx);
             super::init(cx);
         });
@@ -64,6 +65,18 @@ impl<'a> App<'a> {
             view.navigate(path, None, cx);
         });
         self.cx.run_until_parked();
+    }
+
+    fn document(&self) -> String {
+        self.view.read_with(self.cx, |view, _| {
+            let document = view.session.as_ref().unwrap().document.as_ref().unwrap();
+            document
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
     }
 
     fn resize(&mut self, width: f32) {
@@ -538,6 +551,14 @@ impl App<'_> {
         self.settle();
     }
 
+    /// 打开菜单并用键盘选择第 `item` 项。
+    fn menu(&mut self, selector: &'static str, item: usize) {
+        self.click(selector);
+        self.press(&"down ".repeat(item));
+        self.press("enter");
+        self.settle();
+    }
+
     fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let none = Modifiers::default();
         self.cx.simulate_mouse_down(from, MouseButton::Left, none);
@@ -632,7 +653,7 @@ fn a_component_changing_height_keeps_the_selection_around_it(cx: &mut TestAppCon
     app.drag(start, end);
     let selected = app.source().unwrap();
     let height = app.bounds("One").size.height;
-    app.click("One/source");
+    app.menu("One/more", 1);
     assert!(app.bounds("One").size.height > height);
     assert_eq!(app.source().unwrap(), selected);
 
@@ -641,9 +662,9 @@ fn a_component_changing_height_keeps_the_selection_around_it(cx: &mut TestAppCon
     app.navigate("演示.md");
     app.settle();
     let below = app.bounds("Two").top();
-    app.click("One/source");
+    app.menu("One/more", 1);
     assert!(app.bounds("Two").top() > below);
-    app.click("One/source");
+    app.menu("One/more", 1);
     assert_eq!(app.bounds("Two").top(), below);
 }
 
@@ -1009,7 +1030,7 @@ fn a_draft_is_checked_after_typing_and_keeps_the_last_good_preview(cx: &mut Test
     // 仍可复制当前的原文，而不是旧预览。
     app.click("playground/copy-all");
     assert_eq!(app.copied(""), broken);
-    app.click("差别/copy-source");
+    app.menu("差别/more", 2);
     assert_eq!(app.copied(""), broken);
 
     // 连续修改时，只显示最后一次的内容。
@@ -1383,8 +1404,9 @@ fn one_question_at_a_time_leads_to_a_draft_that_changes_nothing(cx: &mut TestApp
     });
     let store = tenon_core::organize::Store::new(app.data.path(), &workspace);
 
-    // 回答只确认被问的一篇，学习需要另外允许。
+    // 取消勾选后，回答只确认被问的一篇，学习需要另外允许。
     assert!(app.has("organizer/question"));
+    app.click("organizer/also-learn");
     app.click("organizer/answer/计算机网络");
     let records = store.records().unwrap();
     assert_eq!((records.decisions.len(), records.examples.len()), (1, 0));
@@ -1429,9 +1451,10 @@ fn drafts_are_enabled_once_and_can_be_rolled_back(cx: &mut TestAppContext) {
         view.session.as_ref().unwrap().workspace.clone()
     });
     let store = tenon_core::organize::Store::new(app.data.path(), &workspace);
-    // 首问 U1；回答并允许学习。
+    // 首问 U1；默认同时作为学习示例。
     app.click("organizer/answer/计算机网络");
-    app.click("organizer/learn");
+    assert!(!app.has("organizer/learn"));
+    assert_eq!(store.records().unwrap().examples.len(), 1);
     app.click("organizer/rules");
     app.click("organizer/draft");
     assert!(app.has("organizer/change/收件箱\\U2.md"));
@@ -1806,4 +1829,135 @@ fn many_captures_are_all_saved_once(cx: &mut TestAppContext) {
         jobs.filter(|job| job.saved.is_none()).count()
     });
     assert_eq!(unfinished, 0);
+}
+
+#[gpui_kit::test]
+fn quick_open_jumps_with_the_keyboard_and_returns_focus(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.press("f11 f11");
+    app.press("ctrl-p");
+    assert!(app.cx.debug_bounds("quick-open").is_some());
+    app.press("escape");
+    assert!(app.cx.debug_bounds("quick-open").is_none());
+    assert!(app.reading());
+
+    app.press("ctrl-p");
+    app.cx.simulate_input("针");
+    app.press("enter");
+    assert_eq!(app.document(), "双指针.md");
+
+    app.press("ctrl-p");
+    app.cx.simulate_input("md");
+    app.press("down up down down");
+    app.press("enter");
+    assert_eq!(app.document(), "两条规则.md");
+
+    app.press("ctrl-k");
+    app.cx.simulate_input("试验区");
+    app.press("enter");
+    assert!(
+        app.view
+            .read_with(app.cx, |view, _| view.playground_visible)
+    );
+}
+
+#[gpui_kit::test]
+fn tabs_appear_with_the_second_document_and_keep_their_places(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    assert!(app.cx.debug_bounds("tabs").is_none());
+    app.jump("复杂度");
+    let line = "与枚举方法相比";
+    let top = app.assert_visible(line);
+
+    app.press("ctrl-p");
+    app.cx.simulate_input("双指针");
+    app.press("ctrl-enter");
+    app.settle();
+    assert_eq!(app.document(), "双指针.md");
+    assert!(app.cx.debug_bounds("tabs").is_some());
+
+    app.press("ctrl-tab");
+    app.settle();
+    assert_eq!(app.document(), "滑动窗口.md");
+    app.assert_top(line, top);
+
+    app.press("ctrl-shift-tab ctrl-w");
+    app.settle();
+    assert_eq!(app.document(), "滑动窗口.md");
+    assert!(app.cx.debug_bounds("tabs").is_none());
+    app.press("ctrl-w");
+    assert!(app.view.read_with(app.cx, |view, _| {
+        view.session.as_ref().unwrap().document.is_none()
+    }));
+}
+
+#[gpui_kit::test]
+fn the_selection_bar_follows_a_drag_and_leaves_on_scroll(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_demo();
+    let start = app.bounds("One").origin + point(px(1.), px(-24.));
+    app.drag(start, start + point(px(40.), px(0.)));
+    assert!(app.source().is_some());
+    assert!(app.has("selection-bar"));
+    app.scroll(40.);
+    assert!(!app.has("selection-bar"));
+}
+
+#[gpui_kit::test]
+fn matches_stop_in_the_upper_third(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.press("ctrl-f");
+    app.cx.simulate_input("与枚举方法相比");
+    app.settle();
+    let top = app.top_of("与枚举方法相比").unwrap();
+    assert!((150. ..300.).contains(&top), "{top}");
+}
+
+#[gpui_kit::test]
+fn the_start_button_needs_no_scrolling_and_the_tree_returns(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    let vault = app.data.path().join("vault");
+    for number in 0..60 {
+        fs::create_dir(vault.join(format!("文件夹{number:02}"))).unwrap();
+    }
+    let shown = |app: &mut App| {
+        app.view
+            .read_with(app.cx, |view, _| {
+                view.layout.arrange(view.width, &view.settings)
+            })
+            .tree
+    };
+    assert_eq!(shown(&mut app), Display::Hidden);
+    app.click("toggle-organizer");
+    assert_eq!(shown(&mut app), Display::Docked);
+    app.click("toggle-organizer");
+    app.settle();
+    assert!(app.bounds("organizer/start").bottom() <= px(800.));
+
+    // 同一文件夹不能既是来源又是目标。
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/start");
+    let workspace = app.view.read_with(app.cx, |view, _| {
+        view.session.as_ref().unwrap().workspace.clone()
+    });
+    let scope = tenon_core::organize::Store::new(app.data.path(), &workspace)
+        .scope()
+        .unwrap();
+    assert_eq!((scope.sources.len(), scope.targets.len()), (1, 1));
+}
+
+#[gpui_kit::test]
+fn a_missing_agent_offers_the_command_to_install_it(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.click("assistant/copy-install");
+    assert_eq!(app.copied(""), "npm install -g @openai/codex@latest");
+    assert!(app.has("assistant/choose-executable"));
 }

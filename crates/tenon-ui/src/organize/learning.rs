@@ -4,6 +4,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
         h_flex,
         input::Input,
         v_flex,
@@ -71,6 +72,21 @@ impl Organizer {
         }
     }
 
+    fn learn_with_reason(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let reason = self.reason.read(cx).value();
+        self.learn(path, &reason, cx);
+        self.reason
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn render_reason(&self) -> impl IntoElement + use<> {
+        div()
+            .debug_selector(|| "organizer/reason".into())
+            .flex_1()
+            .max_w(px(320.))
+            .child(Input::new(&self.reason).small())
+    }
+
     pub(super) fn examples_changed(&mut self, cx: &mut Context<Self>) {
         // 旧示例不能再留在草稿或待发送的内容里。
         if self.proposal.as_ref().is_some_and(|proposal| {
@@ -128,123 +144,134 @@ impl Organizer {
             action("close-question", "结束")
                 .on_click(cx.listener(|this, _, _, cx| this.skip_question(Prompt::Closed, cx)))
         };
-        let card =
-            match &self.prompt {
-                Prompt::Empty | Prompt::Closed => return None,
-                Prompt::Ask(question) => {
-                    let note = self.index.notes.get(&question.path)?;
-                    let title = note.headings.first().map_or_else(
-                        || question.path.display().to_string(),
-                        |heading| heading.text.clone(),
-                    );
-                    let hint = match (&question.shared, question.related.len()) {
-                        (_, 0) => String::new(),
-                        (Some(shared), count) => format!("另有 {count} 篇也提到“{shared}”"),
-                        (None, count) => format!("另有 {count} 篇可能相关"),
-                    };
-                    let range = note.headings.first().map(|heading| heading.range.clone());
-                    let path = question.path.clone();
-                    let choices = self
-                        .scope
-                        .targets
-                        .iter()
-                        .map(|target| (target.name.clone(), Outcome::Target(target.id.clone())))
-                        .chain([("保留原处".to_owned(), Outcome::Keep)])
-                        .map(|(name, outcome)| {
-                            let path = path.clone();
-                            let selector = format!("organizer/answer/{name}");
-                            Button::new(SharedString::from(selector.clone()))
-                                .outline()
-                                .small()
-                                .debug_selector(move || selector.clone())
-                                .label(name)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.confirm(&path, outcome.clone(), cx);
-                                }))
-                        });
-                    let choices: Vec<_> = choices.collect();
-                    card.child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(div().min_w_0().child(format!("“{title}”应该归到哪里？")))
-                            .child(action("question-source", "看原文").link().on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.open(&path, range.clone(), cx);
-                                }),
-                            )),
-                    )
-                    .when(!hint.is_empty(), |this| {
-                        this.child(div().text_sm().text_color(muted).child(hint))
-                    })
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(choices)
-                            .child(action("skip-question", "稍后").on_click(cx.listener(
-                                |this, _, _, cx| this.skip_question(Prompt::Skipped, cx),
-                            )))
-                            .child(close(cx)),
-                    )
-                }
-                Prompt::Answered(path) => {
-                    let outcome = self.records.outcome(path)?;
-                    let learned = self.records.is_example(path);
-                    let path = path.clone();
-                    card.child(format!("已记录：{}", self.outcome_text(outcome)))
-                        .when(!learned, |this| {
-                            this.child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "organizer/reason".into())
-                                            .flex_1()
-                                            .max_w(px(320.))
-                                            .child(Input::new(&self.reason).small()),
-                                    )
-                                    .child(
-                                        action("learn", "用于学习")
-                                            .outline()
-                                            .tooltip("把文件名、标题与标签保存为示例，用来改进规则")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                let reason = this.reason.read(cx).value();
-                                                this.learn(&path, &reason, cx);
-                                                this.reason.update(cx, |input, cx| {
-                                                    input.set_value("", window, cx);
-                                                });
-                                            })),
-                                    ),
-                            )
-                        })
-                        .when(learned, |this| {
-                            this.child(div().text_sm().text_color(muted).child("已加入示例"))
-                        })
+        let card = match &self.prompt {
+            Prompt::Empty | Prompt::Closed => return None,
+            Prompt::Ask(question) => {
+                let note = self.index.notes.get(&question.path)?;
+                let title = note.headings.first().map_or_else(
+                    || question.path.display().to_string(),
+                    |heading| heading.text.clone(),
+                );
+                let hint = match (&question.shared, question.related.len()) {
+                    (_, 0) => String::new(),
+                    (Some(shared), count) => format!("另有 {count} 篇也提到“{shared}”"),
+                    (None, count) => format!("另有 {count} 篇可能相关"),
+                };
+                let range = note.headings.first().map(|heading| heading.range.clone());
+                let path = question.path.clone();
+                let choices = self
+                    .scope
+                    .targets
+                    .iter()
+                    .map(|target| (target.name.clone(), Outcome::Target(target.id.clone())))
+                    .chain([("保留原处".to_owned(), Outcome::Keep)])
+                    .map(|(name, outcome)| {
+                        let path = path.clone();
+                        let selector = format!("organizer/answer/{name}");
+                        Button::new(SharedString::from(selector.clone()))
+                            .outline()
+                            .small()
+                            .debug_selector(move || selector.clone())
+                            .label(name)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm(&path, outcome.clone(), cx);
+                                if this.learning {
+                                    this.learn_with_reason(&path, window, cx);
+                                }
+                            }))
+                    });
+                let choices: Vec<_> = choices.collect();
+                card.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(div().min_w_0().child(format!("“{title}”应该归到哪里？")))
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .when(!self.round.is_finished(), |this| this.child(more(cx)))
-                                .child(close(cx)),
+                            action("question-source", "看原文")
+                                .link()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open(&path, range.clone(), cx);
+                                })),
+                        ),
+                )
+                .when(!hint.is_empty(), |this| {
+                    this.child(div().text_sm().text_color(muted).child(hint))
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(choices)
+                        .child(action("skip-question", "稍后").on_click(
+                            cx.listener(|this, _, _, cx| this.skip_question(Prompt::Skipped, cx)),
+                        ))
+                        .child(close(cx)),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .debug_selector(|| "organizer/also-learn".into())
+                                .child(
+                                    Checkbox::new("also-learn")
+                                        .small()
+                                        .label("同时作为学习示例")
+                                        .checked(self.learning)
+                                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.learning = *checked;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
-                }
-                Prompt::Skipped => card
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("已跳过，内容不变时不再询问"),
-                    )
+                        .when(self.learning, |this| this.child(self.render_reason())),
+                )
+            }
+            Prompt::Answered(path) => {
+                let outcome = self.records.outcome(path)?;
+                let learned = self.records.is_example(path);
+                let path = path.clone();
+                card.child(format!("已记录：{}", self.outcome_text(outcome)))
+                    .when(!learned, |this| {
+                        this.child(
+                            h_flex().w_full().gap_2().child(self.render_reason()).child(
+                                action("learn", "用于学习")
+                                    .outline()
+                                    .tooltip("把文件名、标题与标签保存为示例，用来改进规则")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.learn_with_reason(&path, window, cx);
+                                    })),
+                            ),
+                        )
+                    })
+                    .when(learned, |this| {
+                        this.child(div().text_sm().text_color(muted).child("已加入示例"))
+                    })
                     .child(
                         h_flex()
                             .gap_2()
                             .when(!self.round.is_finished(), |this| this.child(more(cx)))
                             .child(close(cx)),
-                    ),
-            };
+                    )
+            }
+            Prompt::Skipped => card
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("已跳过，内容不变时不再询问"),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .when(!self.round.is_finished(), |this| this.child(more(cx)))
+                        .child(close(cx)),
+                ),
+        };
         Some(card.into_any_element())
     }
 

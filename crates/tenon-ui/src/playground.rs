@@ -267,7 +267,7 @@ impl Playground {
         let interactive = self.interactive;
         let preview = cx.new(|cx| Reader::new(document, BlockRenderers::new(interactive), cx));
         cx.subscribe(&preview, |_, preview, event, cx| match event {
-            ReaderEvent::OpenLink(url) => cx.emit(PlaygroundEvent::OpenLink(url.clone())),
+            ReaderEvent::OpenLink { url, .. } => cx.emit(PlaygroundEvent::OpenLink(url.clone())),
             ReaderEvent::AskAi(quote) => {
                 let quote = match quote {
                     Some(quote) => Some((**quote).clone()),

@@ -1,3 +1,4 @@
+mod overlay;
 mod place;
 mod plain;
 #[cfg(test)]
@@ -11,12 +12,9 @@ use crate::{
     theme::ReadingStyle,
 };
 use gpui_kit::{
-    base::{
-        ElementExt as _,
-        text::{
-            CodeBlock, MarkdownExtensions, MarkdownNode, RangeHighlight, TextView, TextViewState,
-            markdown_ast,
-        },
+    base::text::{
+        CodeBlock, MarkdownExtensions, MarkdownNode, RangeHighlight, TextView, TextViewState,
+        markdown_ast,
     },
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
@@ -31,7 +29,7 @@ use gpui_kit::{
     *,
 };
 pub use place::Place;
-use place::{LayoutKey, Pending, Restore};
+use place::{LayoutKey, MATCH_TOP, Pending, Restore};
 use tenon_core::{
     interactive::{self, LANGUAGE, contains_answers},
     markdown::{CALLOUTS, Document},
@@ -75,7 +73,11 @@ pub fn init(cx: &mut App) {
 }
 
 pub enum ReaderEvent {
-    OpenLink(SharedString),
+    OpenLink {
+        url: SharedString,
+        /// 按住 Ctrl 点击。
+        new_tab: bool,
+    },
     /// 就选区提问；没有选区时针对整篇文档。
     AskAi(Option<Box<Quote>>),
     /// 用户在文档内跳转，附带跳转前的位置。
@@ -95,6 +97,12 @@ pub struct Reader {
     /// 已提示含有答案的原文；再次复制同样内容时才写入剪贴板。
     warned: Option<String>,
     outline_visible: bool,
+    /// 正在浏览右侧的目录横线。
+    rail_hovered: bool,
+    /// 正在阅读的标题在 `Document::headings` 中的位置。
+    current_heading: Option<usize>,
+    /// 滚动后不再为这个选区显示工具条。
+    scrolled_selection: Option<Range<usize>>,
     available_width: Pixels,
     pending_heading: Option<String>,
     pending_place: Option<Pending>,
@@ -156,6 +164,9 @@ impl Reader {
             find: None,
             warned: None,
             outline_visible: false,
+            rail_hovered: false,
+            current_heading: None,
+            scrolled_selection: None,
             available_width: Pixels::MAX,
             pending_heading: None,
             pending_place: None,
@@ -498,6 +509,9 @@ impl Reader {
             place::source_offset(&self.text.read(cx).rendered_text(), range.start)
         };
         self.scroll_into_view(range, cx);
+        if let Some(offset) = self.target {
+            self.place_at(offset, MATCH_TOP, cx);
+        }
     }
 
     /// 标出查找匹配与刚回跳到的引用。
@@ -614,40 +628,46 @@ impl Reader {
                         "目录"
                     }),
             )
-            .child(
-                uniform_list(
-                    "outline",
-                    headings.len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
-                        range
-                            .map(|index| {
-                                let heading = &this.document.headings[index];
-                                div()
-                                    .id(index)
-                                    .h(px(26.))
-                                    .w_full()
-                                    .pl(px(12.) * f32::from(heading.level - 1) + px(8.))
-                                    .pr_2()
-                                    .text_sm()
-                                    .truncate()
-                                    .rounded(cx.theme().radius)
-                                    .hover(|style| style.bg(cx.theme().foreground.opacity(0.06)))
-                                    .child(SharedString::from(heading.title.clone()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let slug = this.document.headings[index].slug.clone();
-                                        this.jump_to_heading(&slug, cx);
-                                        if this.outline_floats() {
-                                            this.outline_visible = false;
-                                        }
-                                    }))
+            .child(self.render_headings(cx))
+    }
+
+    fn render_headings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let headings = &self.document.headings;
+        uniform_list(
+            "outline",
+            headings.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range
+                    .map(|index| {
+                        let heading = &this.document.headings[index];
+                        div()
+                            .id(index)
+                            .h(px(26.))
+                            .w_full()
+                            .pl(px(12.) * f32::from(heading.level - 1) + px(8.))
+                            .pr_2()
+                            .text_sm()
+                            .truncate()
+                            .rounded(cx.theme().radius)
+                            .hover(|style| style.bg(cx.theme().foreground.opacity(0.06)))
+                            .when(this.current_heading == Some(index), |this| {
+                                this.text_color(cx.theme().primary)
                             })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .flex_1()
-                .min_h_0()
-                .px_2(),
-            )
+                            .child(SharedString::from(heading.title.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let slug = this.document.headings[index].slug.clone();
+                                this.jump_to_heading(&slug, cx);
+                                if this.outline_floats() {
+                                    this.outline_visible = false;
+                                }
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .px_2()
     }
 
     fn render_text(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -666,11 +686,12 @@ impl Reader {
             .image_source(move |url| images.get(url.as_ref()).cloned().unwrap_or_default().into())
             .code_block_actions({
                 let explain = self.renderers.is_enabled();
-                move |block, _, cx| code_block_actions(block, explain, cx)
+                move |block, window, cx| code_block_actions(block, explain, window, cx)
             })
             .link_tooltip(|url, window, cx| Tooltip::new(link_description(url)).build(window, cx))
-            .on_link_click(move |url, _, _, cx| {
-                let _ = reader.update(cx, |_, cx| cx.emit(ReaderEvent::OpenLink(url.clone())));
+            .on_link_click(move |url, _, window, cx| {
+                let (url, new_tab) = (url.clone(), window.modifiers().control);
+                let _ = reader.update(cx, |_, cx| cx.emit(ReaderEvent::OpenLink { url, new_tab }));
             })
     }
 }
@@ -690,6 +711,7 @@ impl Render for Reader {
             cx.on_next_frame(window, Self::fill);
         }
         self.keep_place(window, cx);
+        self.current_heading = self.heading_at_top(cx);
         if self.pending_heading.is_some() {
             // 列表至少布局一次后才能滚动。
             cx.on_next_frame(window, |this, _, cx| this.reveal_pending_heading(cx));
@@ -740,6 +762,9 @@ impl Render for Reader {
                                         None => this.child(self.render_text(cx)),
                                     }),
                             )
+                            .child(self.render_overflow_hints(cx))
+                            .children(self.render_rail(cx))
+                            .children(self.render_selection_bar(cx))
                             .context_menu(move |menu, _, cx| {
                                 // 点击菜单会清除选区，因此在打开时取出内容。
                                 let (plain, markdown) = reader
@@ -792,45 +817,6 @@ fn copy_item(label: &'static str, content: String) -> PopupMenuItem {
         })
 }
 
-/// 有选区时显示在工具栏中，不改变正文布局。
-pub fn selection_bar(reader: &Entity<Reader>, cx: &App) -> Option<impl IntoElement + use<>> {
-    reader.read(cx).selected_source_range(cx)?;
-    let action = |update: fn(&mut Reader, &mut Context<Reader>)| {
-        let reader = reader.downgrade();
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            let _ = reader.update(cx, update);
-        }
-    };
-    Some(
-        h_flex()
-            .relative()
-            .flex_none()
-            .gap_1()
-            // 按下按钮不清除选区，否则工具条会在松开之前消失。
-            .keep_text_selection("selection-bar")
-            .child(
-                Button::new("copy-selection")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Copy)
-                    .label("复制")
-                    .on_click(action(|reader, cx| {
-                        let (plain, _) = reader.selected_content(cx);
-                        cx.write_to_clipboard(ClipboardItem::new_string(plain));
-                    })),
-            )
-            .child(
-                Button::new("ask-selection")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Bot)
-                    .label("询问 AI")
-                    .tooltip("就选区询问 AI（Ctrl+L）")
-                    .on_click(action(Reader::ask_ai)),
-            ),
-    )
-}
-
 pub fn outline_button(reader: &Entity<Reader>, cx: &App) -> Button {
     let target = reader.downgrade();
     Button::new("toggle-outline")
@@ -847,6 +833,7 @@ pub fn outline_button(reader: &Entity<Reader>, cx: &App) -> Button {
 pub(crate) fn code_block_actions(
     block: &CodeBlock,
     explain: bool,
+    window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let code = block.code();
@@ -857,6 +844,8 @@ pub(crate) fn code_block_actions(
         .map(|this| match block.lang() {
             Some(language) if explain && language == LANGUAGE => {
                 let problem = blocks::problem(&code);
+                let open = window.use_keyed_state("problem-open", cx, |_, _| false);
+                let expanded = *open.read(cx);
                 let label = match interactive::declared(&code) {
                     Some(kind) => format!("{}组件未显示", kind.label),
                     None => "组件未显示".to_owned(),
@@ -871,7 +860,17 @@ pub(crate) fn code_block_actions(
                         .gap_1()
                         .text_color(cx.theme().warning)
                         .child(Icon::new(IconName::TriangleAlert).xsmall())
-                        .child(label)
+                        .child(if expanded {
+                            format!("{label}：{problem}")
+                        } else {
+                            label
+                        })
+                        .on_click(move |_, _, cx| {
+                            open.update(cx, |open, cx| {
+                                *open = !*open;
+                                cx.notify();
+                            });
+                        })
                         .tooltip(move |window, cx| Tooltip::new(problem.clone()).build(window, cx)),
                 )
             }
