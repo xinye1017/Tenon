@@ -17,6 +17,8 @@ pub struct Proposal {
     pub question: String,
     /// 不能得出规则的示例。
     pub unresolved: Vec<PathBuf>,
+    /// 用户主动停用规则或回退版本，允许原有建议退为待判断。
+    pub withdraws: bool,
     pub(super) basis: String,
 }
 
@@ -62,6 +64,19 @@ impl Proposal {
             guidance: None,
             question: String::new(),
             unresolved,
+            withdraws: false,
+            basis: basis(records, rules, scope),
+        }
+    }
+
+    /// 用户主动停用一条规则，或回退到以前的规则。
+    pub fn withdraw(proposed: RuleSet, records: &Records, rules: &RuleSet, scope: &Scope) -> Self {
+        Self {
+            rules: proposed,
+            guidance: None,
+            question: String::new(),
+            unresolved: Vec::new(),
+            withdraws: true,
             basis: basis(records, rules, scope),
         }
     }

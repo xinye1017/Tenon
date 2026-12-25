@@ -262,7 +262,13 @@ impl Organizer {
         }
         if expanded {
             for (index, item) in evidence.iter().enumerate() {
-                let rule = self.rules.rules.iter().find(|rule| rule.id == item.rule);
+                let rule = self
+                    .policy
+                    .rules
+                    .current()
+                    .rules
+                    .iter()
+                    .find(|rule| rule.id == item.rule);
                 let text =
                     rule.map_or_else(String::new, |rule| rule.describe(target_name(&rule.target)));
                 content = content
