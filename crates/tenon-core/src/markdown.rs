@@ -73,6 +73,15 @@ pub struct Document {
     edits: Vec<Edit>,
 }
 
+/// 文档中的一处链接或图片。双链已改写为 `WIKI_SCHEME` 地址。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    /// 在 `Document::source` 中的字节范围。
+    pub range: Range<usize>,
+    pub url: String,
+    pub image: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Edit {
     source: Range<usize>,
@@ -82,6 +91,49 @@ struct Edit {
 type ImageResult = std::result::Result<PathBuf, &'static str>;
 
 impl Document {
+    /// 全部链接与图片；无法解析时返回 `None`。图片须在 `prepare` 时全部保留。
+    pub fn references(&self) -> Option<Vec<Reference>> {
+        fn definitions(node: &Node, found: &mut HashMap<String, String>) {
+            if let Node::Definition(definition) = node {
+                found
+                    .entry(definition.identifier.clone())
+                    .or_insert_with(|| definition.url.clone());
+            }
+            for child in node.children().into_iter().flatten() {
+                definitions(child, found);
+            }
+        }
+        fn collect(
+            document: &Document,
+            node: &Node,
+            known: &HashMap<String, String>,
+            found: &mut Vec<Reference>,
+        ) {
+            let reference = match node {
+                Node::Link(link) => Some((&link.url, false)),
+                Node::Image(image) => Some((&image.url, true)),
+                Node::LinkReference(link) => known.get(&link.identifier).map(|url| (url, false)),
+                Node::ImageReference(image) => known.get(&image.identifier).map(|url| (url, true)),
+                _ => None,
+            };
+            if let (Some((url, image)), Some(range)) = (reference, range(node)) {
+                found.push(Reference {
+                    range: document.source_range(range),
+                    url: url.clone(),
+                    image,
+                });
+            }
+            for child in node.children().into_iter().flatten() {
+                collect(document, child, known, found);
+            }
+        }
+        let tree = parse(&self.display)?;
+        let (mut known, mut found) = (HashMap::new(), Vec::new());
+        definitions(&tree, &mut known);
+        collect(self, &tree, &known, &mut found);
+        Some(found)
+    }
+
     pub fn load(workspace: &Workspace, path: &Path) -> Result<Self> {
         workspace.ensure_inside(path)?;
         let source = read_document(path)?;
@@ -463,6 +515,27 @@ fn slugify(title: &str) -> String {
             _ => character.is_alphanumeric().then_some(character),
         })
         .collect()
+}
+
+/// 原始 HTML 的位置。阅读器关闭了 HTML 语法，因此另行解析。
+pub(crate) fn html(source: &str) -> Vec<Range<usize>> {
+    fn collect(node: &Node, found: &mut Vec<Range<usize>>) {
+        if matches!(node, Node::Html(_)) {
+            found.extend(range(node));
+        }
+        for child in node.children().into_iter().flatten() {
+            collect(child, found);
+        }
+    }
+    let mut options = ParseOptions::gfm();
+    options.constructs.frontmatter = true;
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let mut found = Vec::new();
+    if let Ok(tree) = markdown::to_mdast(source, &options) {
+        collect(&tree, &mut found);
+    }
+    found
 }
 
 #[cfg(test)]

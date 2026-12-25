@@ -35,10 +35,26 @@ pub enum LinkTarget {
     Blocked(String),
 }
 
+/// 链接解析所需的文件信息。移动计划用它模拟移动后的工作区。
+pub(crate) trait Files {
+    fn is_file(&self, path: &Path) -> bool;
+    /// 名称（小写）相同的全部文件；省略扩展名时只匹配 Markdown。
+    fn named(&self, name: &str) -> Vec<PathBuf>;
+}
+
 /// 解析 `document` 中的链接。双链需要遍历工作区，应在后台线程调用。
 pub fn resolve_link(workspace: &Workspace, document: &Path, url: &str) -> LinkTarget {
+    resolve_link_in(workspace, workspace, document, url)
+}
+
+pub(crate) fn resolve_link_in(
+    files: &impl Files,
+    workspace: &Workspace,
+    document: &Path,
+    url: &str,
+) -> LinkTarget {
     if let Some(target) = url.strip_prefix(WIKI_SCHEME) {
-        return resolve_wiki(workspace, document, &decode(target));
+        return resolve_wiki(files, document, &decode(target));
     }
     if let Some(scheme) = scheme(url) {
         return if ["http", "https", "mailto"]
@@ -56,7 +72,7 @@ pub fn resolve_link(workspace: &Workspace, document: &Path, url: &str) -> LinkTa
     }
     let path = path.split_once('?').map_or(path, |(path, _)| path);
     match resolve_path(workspace, document, &decode(path)) {
-        Some(path) => existing(path, fragment, url),
+        Some(path) => existing(files, path, fragment, url),
         None => LinkTarget::Blocked(url.to_owned()),
     }
 }
@@ -169,8 +185,8 @@ fn resolve_path(workspace: &Workspace, document: &Path, path: &str) -> Option<Pa
     Some(resolved)
 }
 
-fn existing(path: PathBuf, fragment: Option<String>, url: &str) -> LinkTarget {
-    if path.is_file() {
+fn existing(files: &impl Files, path: PathBuf, fragment: Option<String>, url: &str) -> LinkTarget {
+    if files.is_file(&path) {
         if is_markdown(&path) {
             LinkTarget::Document { path, fragment }
         } else {
@@ -181,7 +197,7 @@ fn existing(path: PathBuf, fragment: Option<String>, url: &str) -> LinkTarget {
     }
 }
 
-fn resolve_wiki(workspace: &Workspace, document: &Path, target: &str) -> LinkTarget {
+fn resolve_wiki(files: &impl Files, document: &Path, target: &str) -> LinkTarget {
     let (name, fragment) = match target.split_once('#') {
         Some((name, fragment)) => (name.trim(), Some(fragment.trim().to_owned())),
         None => (target.trim(), None),
@@ -189,7 +205,7 @@ fn resolve_wiki(workspace: &Workspace, document: &Path, target: &str) -> LinkTar
     if name.is_empty() {
         return LinkTarget::Heading(fragment.unwrap_or_default());
     }
-    let mut paths = find_wiki(workspace, name);
+    let mut paths = find_wiki(files, name);
     // 与当前文档同目录的结果没有歧义。
     if paths.len() > 1
         && let Some(sibling) = paths
@@ -200,13 +216,13 @@ fn resolve_wiki(workspace: &Workspace, document: &Path, target: &str) -> LinkTar
     }
     match paths.len() {
         0 => LinkTarget::Missing(name.to_owned()),
-        1 => existing(paths.remove(0), fragment, name),
+        1 => existing(files, paths.remove(0), fragment, name),
         _ => LinkTarget::Ambiguous { paths, fragment },
     }
 }
 
-/// 按文件名或路径后缀匹配，省略扩展名时只匹配 Markdown。
-fn find_wiki(workspace: &Workspace, name: &str) -> Vec<PathBuf> {
+/// 按文件名或路径后缀匹配。
+fn find_wiki(files: &impl Files, name: &str) -> Vec<PathBuf> {
     let wanted: Vec<String> = name
         .split(['/', '\\'])
         .filter(|part| !part.is_empty())
@@ -215,34 +231,51 @@ fn find_wiki(workspace: &Workspace, name: &str) -> Vec<PathBuf> {
     let Some((file, parents)) = wanted.split_last() else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    let mut pending = vec![workspace.root().to_owned()];
-    let mut visited = 0;
-    while let Some(directory) = pending.pop() {
-        for entry in workspace.list(&directory).unwrap_or_default() {
-            visited += 1;
-            if visited > MAX_WIKI_ENTRIES {
-                return found;
-            }
-            match entry.kind {
-                EntryKind::Directory => pending.push(entry.path),
-                EntryKind::Link => {}
-                EntryKind::Markdown | EntryKind::File => {
-                    let stem = entry
-                        .path
-                        .file_stem()
-                        .map(|stem| stem.to_string_lossy().to_lowercase());
-                    let named = entry.name.to_lowercase() == *file
-                        || (entry.kind == EntryKind::Markdown && stem.as_ref() == Some(file));
-                    if named && has_parents(&entry.path, parents) {
-                        found.push(entry.path);
+    let mut found = files.named(file);
+    found.retain(|path| has_parents(path, parents));
+    found.sort();
+    found
+}
+
+impl Files for Workspace {
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    fn named(&self, name: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![self.root().to_owned()];
+        let mut visited = 0;
+        while let Some(directory) = pending.pop() {
+            for entry in self.list(&directory).unwrap_or_default() {
+                visited += 1;
+                if visited > MAX_WIKI_ENTRIES {
+                    return found;
+                }
+                match entry.kind {
+                    EntryKind::Directory => pending.push(entry.path),
+                    EntryKind::Link => {}
+                    EntryKind::Markdown | EntryKind::File => {
+                        if names(&entry.path).any(|known| known == name) {
+                            found.push(entry.path);
+                        }
                     }
                 }
             }
         }
+        found
     }
-    found.sort();
-    found
+}
+
+/// 双链可以使用的名称（小写）：文件名，以及 Markdown 去掉扩展名的名称。
+pub(crate) fn names(path: &Path) -> impl Iterator<Item = String> + use<> {
+    let stem = is_markdown(path).then(|| path.file_stem()).flatten();
+    [path.file_name(), stem]
+        .into_iter()
+        .flatten()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 fn has_parents(path: &Path, parents: &[String]) -> bool {

@@ -1,10 +1,9 @@
 use std::{
-    collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
 };
 
-use markdown::{ParseOptions, mdast::Node};
+use markdown::mdast::Node;
 use serde::Serialize;
 
 use crate::{
@@ -12,7 +11,7 @@ use crate::{
     document::read_document,
     interactive::{self, Fault, Problem},
     links::{LinkTarget, resolve_image, resolve_link},
-    markdown::{CALLOUTS, Document, parse, range},
+    markdown::{CALLOUTS, Document, html, parse, range},
     workspace::Workspace,
 };
 
@@ -60,11 +59,16 @@ pub fn check_document(workspace: &Workspace, path: &Path) -> Result<Vec<Issue>> 
         workspace,
         path,
         document: &document,
-        definitions: HashMap::new(),
         issues: Vec::new(),
     };
+    for reference in document.references().unwrap_or_default() {
+        if reference.image {
+            checker.check_image(reference.range, &reference.url);
+        } else {
+            checker.check_link(reference.range, &reference.url);
+        }
+    }
     if let Some(tree) = parse(&document.display) {
-        checker.collect_definitions(&tree);
         checker.visit(&tree);
     }
     checker.check_interactive();
@@ -78,41 +82,13 @@ struct Checker<'a> {
     workspace: &'a Workspace,
     path: &'a Path,
     document: &'a Document,
-    definitions: HashMap<String, String>,
     issues: Vec<Issue>,
 }
 
 impl Checker<'_> {
-    fn collect_definitions(&mut self, node: &Node) {
-        if let Node::Definition(definition) = node {
-            self.definitions
-                .entry(definition.identifier.clone())
-                .or_insert_with(|| definition.url.clone());
-        }
-        for child in node.children().into_iter().flatten() {
-            self.collect_definitions(child);
-        }
-    }
-
     fn visit(&mut self, node: &Node) {
-        let source = range(node).map(|range| self.document.source_range(range));
-        if let Some(source) = source {
-            match node {
-                Node::Link(link) => self.check_link(source, &link.url),
-                Node::Image(image) => self.check_image(source, &image.url),
-                Node::LinkReference(link) => {
-                    if let Some(url) = self.definitions.get(&link.identifier).cloned() {
-                        self.check_link(source, &url);
-                    }
-                }
-                Node::ImageReference(image) => {
-                    if let Some(url) = self.definitions.get(&image.identifier).cloned() {
-                        self.check_image(source, &url);
-                    }
-                }
-                Node::Blockquote(_) => self.check_callout(source),
-                _ => {}
-            }
+        if let (Node::Blockquote(_), Some(range)) = (node, range(node)) {
+            self.check_callout(self.document.source_range(range));
         }
         for child in node.children().into_iter().flatten() {
             self.visit(child);
@@ -248,25 +224,8 @@ impl Checker<'_> {
         }
     }
 
-    /// 阅读器关闭了 HTML 语法，因此用启用 HTML 的选项另行解析。
     fn check_html(&mut self) {
-        fn collect(node: &Node, found: &mut Vec<Range<usize>>) {
-            if matches!(node, Node::Html(_)) {
-                found.extend(range(node));
-            }
-            for child in node.children().into_iter().flatten() {
-                collect(child, found);
-            }
-        }
-        let mut options = ParseOptions::gfm();
-        options.constructs.frontmatter = true;
-        options.constructs.math_text = true;
-        options.constructs.math_flow = true;
-        let mut found = Vec::new();
-        if let Ok(tree) = markdown::to_mdast(&self.document.source, &options) {
-            collect(&tree, &mut found);
-        }
-        for source in found {
+        for source in html(&self.document.source) {
             self.report(
                 source,
                 Severity::Warning,

@@ -667,3 +667,143 @@ fn policies_keep_a_previous_version_and_notice_withdrawn_examples() {
     policy.enable_rules(r2, &vault.records);
     assert_eq!(policy.rules.revision(), 3);
 }
+
+/// 完全授权的移动样本，另加若干文件。
+fn move_vault(extra: &[(&str, &str)]) -> Vault {
+    fn copy(from: &Path, to: &Path) {
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                fs::create_dir(&target).unwrap();
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let mut vault = Vault::new();
+    fs::remove_dir_all(vault.path("收件箱")).unwrap();
+    for name in ["算法", "计算机网络", "私人", "主页.md"] {
+        let path = vault.path(name);
+        if path.is_dir() {
+            fs::remove_dir_all(path).unwrap();
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/organize/move");
+    copy(&samples, vault.workspace.root());
+    for (name, text) in extra {
+        let path = vault.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    vault.scan();
+    for path in vault.index.notes.keys().cloned().collect::<Vec<_>>() {
+        vault.records.confirm(&vault.index, &path, target("算法"));
+    }
+    vault
+}
+
+fn plan(vault: &Vault, permitted: impl Fn(&Path) -> bool) -> Plan {
+    let survey = Survey::scan(&vault.workspace, permitted, &AtomicBool::new(false)).unwrap();
+    Plan::new(
+        &vault.workspace,
+        &vault.index,
+        &vault.records,
+        &vault.scope,
+        &survey,
+    )
+}
+
+fn planned<'a>(plan: &'a Plan, name: &str) -> &'a plan::Item {
+    plan.items
+        .iter()
+        .find(|item| item.from == note(name))
+        .unwrap()
+}
+
+#[test]
+fn plans_separate_safe_moves_from_broken_links() {
+    let vault = move_vault(&[]);
+    let plan = plan(&vault, |_| true);
+    let safe = planned(&plan, "无引用");
+    assert!(safe.is_movable());
+    assert_eq!(safe.to, Path::new("算法").join("无引用.md"));
+    let outgoing = &planned(&plan, "示意").problems;
+    assert_eq!(outgoing.len(), 1);
+    assert_eq!(outgoing[0].place.as_ref().unwrap().0, note("示意"));
+    let incoming = &planned(&plan, "摘记").problems;
+    let (document, range) = incoming[0].place.clone().unwrap();
+    assert_eq!(document, Path::new("主页.md"));
+    let source = fs::read_to_string(vault.path("主页.md")).unwrap();
+    assert_eq!(&source[range], "[原文](收件箱/摘记.md)");
+    assert!(vault.path("收件箱/无引用.md").exists());
+    assert!(!vault.path("算法/无引用.md").exists());
+}
+
+#[test]
+fn plans_stay_blocked_without_a_full_link_check() {
+    let vault = move_vault(&[]);
+    let scope = vault.scope.clone();
+    let plan = plan(&vault, |path| scope.allows(path));
+    assert_eq!(plan.unread, 2);
+    assert!(plan.items.iter().all(|item| !item.is_movable()));
+}
+
+#[test]
+fn wiki_links_collisions_and_html_are_checked_in_both_directions() {
+    let vault = move_vault(&[
+        ("收件箱/唯一.md", "[[二分查找]] [[#自己]]"),
+        ("双链.md", "[[唯一]]"),
+        ("收件箱/按路径.md", "正文"),
+        ("路径.md", "[[收件箱/按路径]]"),
+        ("收件箱/重名.md", "正文"),
+        ("其他/重名.md", "正文"),
+        ("其他/引用.md", "[[重名]]"),
+        ("收件箱/旁.md", "[[重名]]"),
+        ("算法/碰撞.md", "已有"),
+        ("收件箱/碰撞.md", "正文"),
+        ("收件箱/网页.md", "<img src=\"图.png\">"),
+        ("收件箱/失效.md", "[无](没有.md)"),
+    ]);
+    let plan = plan(&vault, |_| true);
+    let problems = |name: &str| {
+        planned(&plan, name)
+            .problems
+            .iter()
+            .map(|problem| problem.message.as_str())
+            .collect::<Vec<_>>()
+            .join("；")
+    };
+    assert_eq!(problems("唯一"), "");
+    assert_eq!(problems("按路径"), "移动后“收件箱/按路径”会失效");
+    // 同目录优先的引用不受影响，另一处引用会出现歧义。
+    assert_eq!(problems("重名"), "移动后“重名”会有多个同名文件");
+    assert_eq!(problems("旁"), "移动后“重名”会有多个同名文件");
+    assert_eq!(problems("碰撞"), "目标文件夹中已有同名文件");
+    assert_eq!(problems("网页"), "无法判断 HTML 中的地址");
+    assert_eq!(problems("失效"), "“没有.md”现在就无法打开");
+}
+
+#[test]
+fn recovery_is_rehearsed_without_touching_files() {
+    use plan::Recovery;
+    let vault = move_vault(&[]);
+    let plan = plan(&vault, |_| true);
+    let item = planned(&plan, "无引用");
+    let (from, to) = (vault.path("收件箱/无引用.md"), vault.path("算法/无引用.md"));
+    assert_eq!(item.observe(&vault.workspace), Recovery::NotMoved);
+    // 其他程序抢先创建了目标。
+    fs::write(&to, "竞争者").unwrap();
+    assert_eq!(item.observe(&vault.workspace), Recovery::Hold);
+    fs::remove_file(&to).unwrap();
+    // 由测试模拟已经完成的移动。
+    fs::rename(&from, &to).unwrap();
+    assert_eq!(item.observe(&vault.workspace), Recovery::Moved);
+    fs::write(&to, "改动").unwrap();
+    assert_eq!(item.observe(&vault.workspace), Recovery::Hold);
+    fs::remove_file(&to).unwrap();
+    assert_eq!(item.observe(&vault.workspace), Recovery::Hold);
+}
