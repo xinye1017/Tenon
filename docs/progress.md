@@ -3,7 +3,8 @@
 | 里程碑 | 状态 | Gate |
 |---|---|---|
 | M0 依赖与协议 Spike | 完成 | 通过；需要登录和真机的项目见“待用户验证” |
-| M1–M6 | 未开始 | — |
+| M1 工作台与文件树 | 完成 | 通过 |
+| M2–M6 | 未开始 | — |
 
 用户决定：
 
@@ -58,7 +59,33 @@
 - `TextView` 默认会请求远程图片，必须拦截。
 - 不能依赖父进程退出来清理 `codex.cmd` 的子进程，见 ADR 0003。
 
-### M1 接手入口
+## M1（2026-12-25）
 
-- 在 `apps/`、`crates/` 建立正式工程；`spikes/` 只作参考，对应能力进入正式 crate 后删除。
-- 默认窗口尺寸要按显示器可用区域限制，否则 150% 缩放时标题栏会超出屏幕。
+### 交付
+
+- `crates/tenon-core`：`workspace`（枚举、边界检查）、`file_tree`（展开状态与缓存）、`watcher`（去抖、重命名、溢出重扫）、`document`（UTF-8/BOM，16 MiB 上限）、`settings`（应用数据目录，原子保存）
+- `crates/tenon-ui`：虚拟化文件树，支持方向键与 Enter
+- `apps/desktop`：三栏窗口、面包屑、前进后退、最近工作区、可拖动并保存的分隔线
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 打开含 `.obsidian`、中文与嵌套目录的 Vault | PASS | 自建样例，不是用户的真实 Vault |
+| 外部创建、修改、原子替换、重命名（含目录）、删除 | PASS | 界面与自动测试 |
+| 浏览后全部文件的 SHA-256 与修改时间不变 | PASS | |
+| 不跟随 junction | PASS | 自动测试 |
+| 文件夹选择框、分隔线宽度、快捷键 | PASS | Ctrl+O / Ctrl+B / Ctrl+J / Alt+←→ |
+| 监听溢出后重扫 | NOT RUN | 逻辑已实现，没有触发真实溢出 |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### 限制
+
+- 图片在 M2 接入，此前一律不加载。
+- 重命名只能在系统同时给出新旧路径时追踪；移出工作区按删除处理。
+
+### M2 接手入口
+
+- 阅读区目前在 `apps/desktop/src/app.rs` 的 `reader`，应移入 `tenon-ui`。
+- 桌面程序名为 `tenon-desktop.exe`；`tenon` 留给 M5 的 CLI。
+- `TENON_DATA_DIR` 可以隔离测试用的设置。

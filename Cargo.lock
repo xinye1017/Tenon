@@ -3815,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "m0-agent-transport"
-version = "0.0.0"
+version = "0.1.0-alpha"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3824,7 +3824,7 @@ dependencies = [
 
 [[package]]
 name = "m0-native-shell"
-version = "0.0.0"
+version = "0.1.0-alpha"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -6478,6 +6478,37 @@ dependencies = [
  "futf",
  "mac",
  "utf-8",
+]
+
+[[package]]
+name = "tenon-core"
+version = "0.1.0-alpha"
+dependencies = [
+ "async-channel",
+ "notify",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.24",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "tenon-desktop"
+version = "0.1.0-alpha"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "gpui-kit",
+ "tenon-core",
+ "tenon-ui",
+]
+
+[[package]]
+name = "tenon-ui"
+version = "0.1.0-alpha"
+dependencies = [
+ "gpui-kit",
+ "tenon-core",
 ]
 
 [[package]]

@@ -1,23 +1,30 @@
 [workspace]
 resolver = "3"
-members = ["spikes/agent-transport", "spikes/native-shell"]
+members = ["apps/*", "crates/*", "spikes/*"]
 
 [workspace.package]
 edition = "2024"
 publish = false
-version = "0.0.0"
+version = "0.1.0-alpha"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+tenon-core = { path = "crates/tenon-core" }
+tenon-ui = { path = "crates/tenon-ui" }
 anyhow = "1"
+async-channel = "2"
 serde = { version = "1", features = ["derive"] }
+notify = "9"
 serde_json = "1"
+tempfile = "3"
+thiserror = "2"
 toml = "0.9"
 # M0 锁定：gpui-kit 1.1.0 内部以 "=0.3.0" 固定 gpui，两者必须一起升级。
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_SystemInformation",
