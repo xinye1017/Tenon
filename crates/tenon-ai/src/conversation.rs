@@ -62,6 +62,7 @@ pub struct Conversation {
     /// 等待用户决定的请求，按到达顺序处理。
     approvals: VecDeque<Approval>,
     pub usage: Option<Usage>,
+    pub model: Option<String>,
     /// 最后一项是仍在接收增量的回复。
     streaming: bool,
 }
@@ -73,6 +74,7 @@ impl Default for Conversation {
             status: Status::Connecting,
             approvals: VecDeque::new(),
             usage: None,
+            model: None,
             streaming: false,
         }
     }
@@ -116,6 +118,11 @@ impl Conversation {
                 if self.status == Status::Connecting {
                     self.status = Status::Idle;
                 }
+            }
+            Event::ModelSelected(model) => self.model = Some(model),
+            Event::Stalled(message) => {
+                self.streaming = false;
+                self.notice(message);
             }
             Event::TextDelta(delta) => match self.items.last_mut() {
                 Some(Item::Assistant { text, .. }) if self.streaming => text.push_str(&delta),

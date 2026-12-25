@@ -36,6 +36,10 @@ pub enum Availability {
     Incompatible {
         reason: String,
     },
+    /// 用户的配置无法在 Tenon 中使用。
+    Misconfigured {
+        reason: String,
+    },
     /// 已安装，但无法在不启动会话的情况下确认登录状态。
     Unknown,
 }
@@ -45,6 +49,8 @@ pub struct Detection {
     pub availability: Availability,
     pub version: Option<String>,
     pub executable: Option<PathBuf>,
+    /// 实际使用的模型与接口，不含凭据。
+    pub connection: Option<String>,
 }
 
 /// 提供方不支持的能力在界面中禁用，而不是伪造。
@@ -87,6 +93,10 @@ pub struct Usage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     SessionReady,
+    /// 会话实际使用的模型。
+    ModelSelected(String),
+    /// 长时间没有收到回复；会话仍在等待。
+    Stalled(String),
     TextDelta(String),
     /// 一条完整消息，内容以它为准，取代此前的增量。
     TextCompleted(String),

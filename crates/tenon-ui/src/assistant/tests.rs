@@ -38,6 +38,7 @@ impl AgentProvider for Scripted {
             availability: Availability::Ready,
             version: None,
             executable: None,
+            connection: None,
         }
     }
 

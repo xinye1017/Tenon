@@ -31,6 +31,15 @@ cargo test -p tenon-ai --test claude -- --ignored --skip signed_out --test-threa
 
 然后在 Tenon 侧栏顶部从 Codex 切换到 Claude，重复 A 节的界面步骤 1–4；切换后应是新会话，再切回 Codex 也能正常提问。
 
+### 第三方模型与隔离
+
+已在 Claude Code 或 Codex 中配置第三方模型时，不需要登录：
+
+1. 运行 `tenon doctor`。对应 Agent 的状态应为 `ready`，模型与接口主机应与你的配置一致。
+2. 在 Tenon 中提问一次，回答完成后，输入框下方的模型名应与配置一致。
+3. 再运行 A 节和本节的 `cargo test` 命令。即使用户设置中有 hooks 或允许 `Read`，拒绝审批的测试也应通过，hooks 不应执行。
+4. 出现“45 秒没有收到消息”时，记录诊断的完整文字；它不含密钥。
+
 ## D. Skill（需要登录）
 
 1. 在 Tenon 中不选择文件，向 Codex 提问：“写一篇介绍番茄工作法的 Tenon 笔记，包含表格与提示块，再写一个深色主题。”

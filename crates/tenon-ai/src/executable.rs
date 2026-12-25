@@ -1,6 +1,5 @@
 use std::{
     env,
-    ffi::OsStr,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -53,11 +52,13 @@ pub(crate) struct Probe {
 /// 运行只输出少量信息后退出的命令；超时返回 `None`。
 pub(crate) fn probe(
     executable: &Path,
-    arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    arguments: impl IntoIterator<Item = &'static str>,
+    environment: impl IntoIterator<Item = (String, String)>,
 ) -> Option<Probe> {
     let mut process = ManagedProcess::spawn(
         Command::new(executable)
             .args(arguments)
+            .envs(environment)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
@@ -122,7 +123,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn probes_report_exit_status_and_output() {
-        let result = probe(Path::new("cmd.exe"), ["/d", "/c", "echo 1.2.3& exit 3"]).unwrap();
+        let result = probe(Path::new("cmd.exe"), ["/d", "/c", "echo 1.2.3& exit 3"], []).unwrap();
         assert!(!result.succeeded);
         assert_eq!(result.output, "1.2.3");
     }

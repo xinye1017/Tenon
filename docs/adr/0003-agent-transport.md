@@ -58,3 +58,9 @@ npm 安装的 `codex.cmd` 会产生 `cmd.exe → node.exe → codex.exe` 进程�
 - 只读沙箱不限制读取范围。用户未授权工作区时，通过 `thread/start` 的 `config` 关闭 `shell_tool`、`unified_exec` 与 `view_image`，工作目录为应用数据目录中的空目录。
 - `project_doc_max_bytes` 设为 0：工作区中的 `AGENTS.md` 是不可信资料，不作为指令加载。
 - `item/permissions/requestApproval` 没有拒绝选项，返回空权限等同于拒绝。
+
+## 用户的 `config.toml`（2026-12-25 用户决定）
+
+- 沿用 `model`、`model_provider`、`model_providers` 等设置，会话参数不覆盖它们；沙箱、审批策略与工具开关仍由 Tenon 指定，优先于用户设置。
+- 会话开始前通过 `config/read` 取得 MCP 服务器名称，并在 `thread/start` 中逐个设为 `enabled = false`；传入空的 `mcp_servers` 不会清除已有配置。连接器与插件也关闭。
+- 登录状态通过 `account/read` 与 `config/read` 判断。`codex login status` 不考虑第三方接口，会误报未登录。

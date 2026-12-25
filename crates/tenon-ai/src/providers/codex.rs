@@ -1,21 +1,27 @@
 //! Codex App Server。协议以 `codex app-server generate-ts`（0.180.0）的输出为准，见 ADR 0003。
 
+mod user_config;
+
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{Receiver, sync_channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
+use user_config::UserConfig;
+
+use super::{Patience, STALL_AFTER};
 use crate::{
     executable,
     provider::{
-        AgentProvider, Approval, Capabilities, Command, Decision, Detection, EVENT_CAPACITY, Error,
-        Event, INPUT_CAPACITY, Input, Result, Session, SessionConfig, Usage,
+        AgentProvider, Approval, Availability, Capabilities, Command, Decision, Detection,
+        EVENT_CAPACITY, Error, Event, INPUT_CAPACITY, Input, Result, Session, SessionConfig, Usage,
     },
+    redact::Redactor,
     rpc::{Connection, Dialect, Message},
 };
 
@@ -24,6 +30,7 @@ const INSTALL_HINT: &str =
 const LOGIN_HINT: &str = "请在终端运行 codex login";
 /// 验证过的最低版本；app-server 仍是实验接口，更早的版本可能不兼容。
 const MINIMUM_VERSION: (u32, u32, u32) = (0, 180, 0);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Default)]
@@ -60,12 +67,9 @@ impl AgentProvider for CodexProvider {
     fn detect(&self) -> Detection {
         super::detect(
             self.executable(),
-            &super::Requirements {
-                install_hint: INSTALL_HINT,
-                login_hint: LOGIN_HINT,
-                minimum_version: MINIMUM_VERSION,
-                status_arguments: &["login", "status"],
-            },
+            INSTALL_HINT,
+            MINIMUM_VERSION,
+            query_status,
         )
     }
 
@@ -96,8 +100,88 @@ impl AgentProvider for CodexProvider {
     }
 }
 
+/// `codex login status` 不考虑第三方接口，因此与会话一样询问 App Server。
+fn query_status(executable: &Path) -> (Availability, Option<String>) {
+    let Some((config, account)) = query(executable) else {
+        return (Availability::Unknown, None);
+    };
+    let availability = match unusable(&config, &account) {
+        Some(Unusable::MissingKey(reason)) => Availability::Misconfigured { reason },
+        Some(Unusable::SignedOut) => Availability::Unauthenticated {
+            hint: LOGIN_HINT.into(),
+        },
+        None => Availability::Ready,
+    };
+    (availability, Some(config.summary()))
+}
+
+fn query(executable: &Path) -> Option<(UserConfig, Value)> {
+    let (input, inputs) = sync_channel(INPUT_CAPACITY);
+    let directory = std::env::temp_dir();
+    let mut command = std::process::Command::new(executable);
+    command.arg("app-server").current_dir(&directory);
+    let mut connection = Connection::spawn(&mut command, Dialect::Bare, input).ok()?;
+    let deadline = Instant::now() + QUERY_TIMEOUT;
+    let mut ask = |method: &str, params: Value| {
+        let expected = connection.request(method, params).ok()?;
+        loop {
+            match inputs.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Input::Message(Message::Response { id, result })) if id == expected => {
+                    return result.ok();
+                }
+                Ok(Input::Message(_)) => {}
+                _ => return None,
+            }
+        }
+    };
+    let answers = ask("initialize", initialize_params()).and_then(|_| {
+        let config = ask("config/read", config_params(&directory))?;
+        Some((
+            UserConfig::new(&config),
+            ask("account/read", account_params())?,
+        ))
+    });
+    connection.close(CLOSE_TIMEOUT);
+    answers
+}
+
+enum Unusable {
+    MissingKey(String),
+    SignedOut,
+}
+
+fn unusable(config: &UserConfig, account: &Value) -> Option<Unusable> {
+    if let Some(name) = config.missing_key() {
+        return Some(Unusable::MissingKey(format!(
+            "config.toml 要求从环境变量 {name} 取得密钥，但没有设置它"
+        )));
+    }
+    (account["account"].is_null() && account["requiresOpenaiAuth"] == true)
+        .then_some(Unusable::SignedOut)
+}
+
+fn initialize_params() -> Value {
+    json!({
+        "clientInfo": {
+            "name": "tenon",
+            "title": "Tenon",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "capabilities": null,
+    })
+}
+
+fn config_params(directory: &Path) -> Value {
+    json!({ "includeLayers": false, "excludeOrigins": true, "cwd": directory })
+}
+
+fn account_params() -> Value {
+    json!({ "refreshToken": false })
+}
+
 enum Call {
     Initialize,
+    Config,
     Account,
     StartThread,
     StartTurn,
@@ -119,6 +203,11 @@ type End = Option<String>;
 struct Worker {
     connection: Connection,
     config: SessionConfig,
+    user: UserConfig,
+    redactor: Redactor,
+    patience: Patience,
+    /// Codex 正在重试时报告的最近一次错误。
+    retrying: Option<String>,
     events: async_channel::Sender<Event>,
     calls: HashMap<i64, Call>,
     thread: Option<String>,
@@ -138,6 +227,10 @@ impl Worker {
         Self {
             connection,
             config,
+            user: UserConfig::default(),
+            redactor: Redactor::default(),
+            patience: Patience::new(STALL_AFTER),
+            retrying: None,
             events,
             calls: HashMap::new(),
             thread: None,
@@ -151,31 +244,39 @@ impl Worker {
     fn run(mut self, inputs: &Receiver<Input>) {
         let Err(end) = self.serve(inputs) else { return };
         if let Some(reason) = end {
-            let _ = self.events.send_blocking(Event::Disconnected(reason));
+            let _ = self
+                .events
+                .send_blocking(Event::Disconnected(self.redactor.apply(&reason)));
         }
         self.connection.close(CLOSE_TIMEOUT);
     }
 
     fn serve(&mut self, inputs: &Receiver<Input>) -> Result<(), End> {
-        self.call(
-            Call::Initialize,
-            "initialize",
-            json!({
-                "clientInfo": {
-                    "name": "tenon",
-                    "title": "Tenon",
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-                "capabilities": null,
-            }),
-        )?;
+        self.call(Call::Initialize, "initialize", initialize_params())?;
         loop {
-            match inputs.recv().map_err(|_| None)? {
-                Input::Command(command) => self.command(command)?,
-                Input::Message(message) => self.message(message)?,
-                Input::Closed => return Err(Some("Codex 进程已退出".into())),
+            let running = !matches!(self.turn, Turn::Idle);
+            let waiting = self.thread.is_none() || (running && self.approvals.is_empty());
+            match self.patience.next(inputs, waiting).map_err(|_| None)? {
+                None => self.stalled()?,
+                Some(Input::Command(command)) => self.command(command)?,
+                Some(Input::Message(message)) => self.message(message)?,
+                Some(Input::Closed) => return Err(Some("Codex 进程已退出".into())),
             }
         }
+    }
+
+    fn stalled(&self) -> Result<(), End> {
+        let stage = if self.thread.is_some() {
+            "等待模型回复"
+        } else {
+            "启动会话"
+        };
+        let mut diagnostics = format!("{}；{}", self.user.summary(), self.user.diagnostics());
+        if let Some(error) = &self.retrying {
+            diagnostics.push_str(&format!("；最近的错误：{error}"));
+        }
+        let message = self.patience.message("Codex", stage, &diagnostics);
+        self.emit(Event::Stalled(self.redactor.apply(&message)))
     }
 
     fn emit(&self, event: Event) -> Result<(), End> {
@@ -203,6 +304,8 @@ impl Worker {
 
     fn start_turn(&mut self, prompt: &str) -> Result<(), End> {
         self.turn = Turn::Starting { cancelled: false };
+        self.patience.restart();
+        self.retrying = None;
         let params = json!({
             "threadId": self.thread,
             "input": [{ "type": "text", "text": prompt, "text_elements": [] }],
@@ -259,24 +362,32 @@ impl Worker {
     }
 
     fn response(&mut self, call: &Call, result: Result<Value, Value>) -> Result<(), End> {
-        let result =
-            result.map_err(|error| error["message"].as_str().unwrap_or("未知错误").to_owned());
+        let result = result.map_err(|error| {
+            self.redactor
+                .apply(error["message"].as_str().unwrap_or("未知错误"))
+        });
         match (call, result) {
             (Call::Initialize, Ok(_)) => {
                 self.connection
                     .notify("initialized", None)
                     .map_err(broken)?;
-                self.call(
-                    Call::Account,
-                    "account/read",
-                    json!({ "refreshToken": false }),
-                )
+                let params = config_params(&self.config.working_directory);
+                self.call(Call::Config, "config/read", params)
+            }
+            (Call::Config, Ok(response)) => {
+                self.user = UserConfig::new(&response);
+                self.redactor = self.user.redactor();
+                self.call(Call::Account, "account/read", account_params())
             }
             (Call::Account, Ok(account)) => {
-                if account["account"].is_null() && account["requiresOpenaiAuth"] == true {
-                    return Err(Some(format!("Codex 尚未登录。{LOGIN_HINT}，然后新建会话")));
+                match unusable(&self.user, &account) {
+                    Some(Unusable::MissingKey(reason)) => return Err(Some(reason)),
+                    Some(Unusable::SignedOut) => {
+                        return Err(Some(format!("Codex 尚未登录。{LOGIN_HINT}，然后新建会话")));
+                    }
+                    None => {}
                 }
-                let params = thread_params(&self.config);
+                let params = thread_params(&self.config, &self.user);
                 self.call(Call::StartThread, "thread/start", params)
             }
             (Call::StartThread, Ok(response)) => {
@@ -284,6 +395,9 @@ impl Worker {
                     return Err(Some("Codex 返回了无法识别的会话".into()));
                 };
                 self.thread = Some(id.to_owned());
+                if let Some(model) = response["model"].as_str() {
+                    self.emit(Event::ModelSelected(model.to_owned()))?;
+                }
                 self.emit(Event::SessionReady)?;
                 match self.queue.pop_front() {
                     Some(prompt) => self.start_turn(&prompt),
@@ -341,7 +455,15 @@ impl Worker {
         if params["threadId"].is_string() && params["threadId"].as_str() != self.thread.as_deref() {
             return Ok(());
         }
+        // 用户消息由 Codex 立即回显，不代表模型已经响应。
+        if method.starts_with("item/") && params["item"]["type"] != "userMessage" {
+            self.patience.progress();
+        }
         match method {
+            "error" => {
+                self.retrying = params["error"]["message"].as_str().map(str::to_owned);
+                Ok(())
+            }
             "item/agentMessage/delta" => match params["delta"].as_str() {
                 Some(delta) => self.emit(Event::TextDelta(delta.to_owned())),
                 None => Ok(()),
@@ -368,10 +490,8 @@ impl Worker {
                 self.emit(match turn["status"].as_str() {
                     Some("interrupted") => Event::Cancelled,
                     Some("failed") => Event::Error(
-                        turn["error"]["message"]
-                            .as_str()
-                            .unwrap_or("本轮失败")
-                            .to_owned(),
+                        self.redactor
+                            .apply(turn["error"]["message"].as_str().unwrap_or("本轮失败")),
                     ),
                     _ => Event::TurnCompleted,
                 })
@@ -402,7 +522,8 @@ fn broken(_: std::io::Error) -> End {
 }
 
 /// 只读沙箱仍能读取磁盘上的任意文件，因此未授权工作区时同时关闭命令工具。
-fn thread_params(config: &SessionConfig) -> Value {
+/// 不设置模型与接口，沿用用户的 `config.toml`。
+fn thread_params(config: &SessionConfig, user: &UserConfig) -> Value {
     json!({
         "cwd": config.working_directory,
         "sandbox": "read-only",
@@ -418,6 +539,10 @@ fn thread_params(config: &SessionConfig) -> Value {
             "features.multi_agent": false,
             "features.goals": false,
             "web_search": "disabled",
+            // 用户的 MCP 服务器、连接器与插件可以越过只读边界，也会占用上下文。
+            "mcp_servers": user.disabled_servers(),
+            "features.apps": false,
+            "features.plugins": false,
             // 工作区内容是不可信资料，不作为指令加载。
             "project_doc_max_bytes": 0,
         },
