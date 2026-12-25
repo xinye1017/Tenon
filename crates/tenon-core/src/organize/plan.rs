@@ -1,4 +1,4 @@
-//! 只读的整理计划。在内存中模拟移动，检查链接；没有任何移动文件的代码。
+//! 整理计划。在内存中模拟移动，检查链接；只读，真正的移动在 `moves` 中。
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -57,7 +57,7 @@ pub struct Item {
     pub from: PathBuf,
     pub to: PathBuf,
     pub revision: Revision,
-    identity: Option<FileIdentity>,
+    pub(super) identity: Option<FileIdentity>,
     /// 为空时才可以安全移动。
     pub problems: Vec<Problem>,
 }
@@ -67,15 +67,6 @@ pub struct Problem {
     /// 问题所在的笔记与位置；`None` 表示与具体引用无关。
     pub place: Option<(PathBuf, Range<usize>)>,
     pub message: String,
-}
-
-/// 移动中断后，由两个位置的现状得出的唯一处理方式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Recovery {
-    NotMoved,
-    Moved,
-    /// 保留现场，由用户处理。
-    Hold,
 }
 
 impl Survey {
@@ -152,6 +143,19 @@ impl Survey {
         Some(survey)
     }
 
+    /// 引用某个名称的全部位置，避免逐篇比较整个工作区。
+    fn incoming(&self) -> Incoming<'_> {
+        let mut incoming = Incoming::new();
+        for (path, links) in &self.documents {
+            for reference in &links.references {
+                if let Some(name) = last_name(&reference.url) {
+                    incoming.entry(name).or_default().push((path, reference));
+                }
+            }
+        }
+        incoming
+    }
+
     fn is_complete(&self) -> bool {
         self.unread == 0 && self.skipped.is_empty()
     }
@@ -178,6 +182,8 @@ impl Links {
         })
     }
 }
+
+type Incoming<'a> = HashMap<String, Vec<(&'a PathBuf, &'a Reference)>>;
 
 /// 把一篇笔记放到新位置后的文件信息；`moved` 为 `None` 时就是现状。
 struct View<'a> {
@@ -234,15 +240,7 @@ impl Plan {
         scope: &Scope,
         survey: &Survey,
     ) -> Self {
-        // 引用某个名称的全部位置，避免逐篇比较整个工作区。
-        let mut incoming: HashMap<String, Vec<(&PathBuf, &Reference)>> = HashMap::new();
-        for (path, links) in &survey.documents {
-            for reference in &links.references {
-                if let Some(name) = last_name(&reference.url) {
-                    incoming.entry(name).or_default().push((path, reference));
-                }
-            }
-        }
+        let incoming = survey.incoming();
         let items = index
             .notes
             .iter()
@@ -254,21 +252,14 @@ impl Plan {
                 if to == *from {
                     return None;
                 }
-                let absolute = workspace.root().join(from);
-                let moved = Move {
-                    identity: file_identity(&absolute),
-                    from: absolute,
-                    to: workspace.root().join(&to),
-                };
-                let mut item = Item {
-                    from: from.clone(),
-                    to,
-                    revision: note.revision,
-                    identity: moved.identity,
-                    problems: Vec::new(),
-                };
-                item.check(workspace, survey, &moved, &incoming);
-                Some(item)
+                Some(Item::new(
+                    workspace,
+                    from,
+                    &to,
+                    note.revision,
+                    survey,
+                    &incoming,
+                ))
             })
             .collect();
         Self {
@@ -281,17 +272,66 @@ impl Plan {
 }
 
 impl Item {
+    fn new(
+        workspace: &Workspace,
+        from: &Path,
+        to: &Path,
+        revision: Revision,
+        survey: &Survey,
+        incoming: &Incoming,
+    ) -> Self {
+        let absolute = workspace.root().join(from);
+        let moved = Move {
+            identity: file_identity(&absolute),
+            from: absolute,
+            to: workspace.root().join(to),
+        };
+        let mut item = Self {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            revision,
+            identity: moved.identity,
+            problems: Vec::new(),
+        };
+        item.check(workspace, survey, &moved, incoming);
+        item
+    }
+
+    /// 按现状重新检查同一项移动。与原来的结果不相等时，先前的确认失效。
+    pub(super) fn again(&self, workspace: &Workspace, survey: &Survey) -> Self {
+        Self::new(
+            workspace,
+            &self.from,
+            &self.to,
+            self.revision,
+            survey,
+            &survey.incoming(),
+        )
+    }
+
+    /// 检查 `from` 处的笔记能否移到 `to`，以它现在的内容为准。
+    pub(super) fn current(
+        workspace: &Workspace,
+        from: &Path,
+        to: &Path,
+        survey: &Survey,
+    ) -> Option<Self> {
+        let revision = survey.documents.get(from)?.revision;
+        Some(Self::new(
+            workspace,
+            from,
+            to,
+            revision,
+            survey,
+            &survey.incoming(),
+        ))
+    }
+
     pub fn is_movable(&self) -> bool {
         self.problems.is_empty()
     }
 
-    fn check(
-        &mut self,
-        workspace: &Workspace,
-        survey: &Survey,
-        moved: &Move,
-        incoming: &HashMap<String, Vec<(&PathBuf, &Reference)>>,
-    ) {
+    fn check(&mut self, workspace: &Workspace, survey: &Survey, moved: &Move, incoming: &Incoming) {
         let mut problems = Vec::new();
         let mut report = |place: Option<(PathBuf, Range<usize>)>, message: String| {
             let problem = Problem { place, message };
@@ -375,39 +415,6 @@ impl Item {
             }
         }
         self.problems = problems;
-    }
-
-    /// 演练移动中断后的恢复判断：只查看两个位置，不改变任何文件。
-    pub fn observe(&self, workspace: &Workspace) -> Recovery {
-        #[derive(PartialEq)]
-        enum Place {
-            Empty,
-            Original,
-            Other,
-        }
-        let look = |path: &Path| {
-            let path = workspace.root().join(path);
-            if workspace.ensure_inside(&path).is_err() {
-                return Place::Other;
-            }
-            match fs::symlink_metadata(&path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Place::Empty,
-                Ok(_)
-                    if self.identity.is_some()
-                        && file_identity(&path) == self.identity
-                        && read_document(&path)
-                            .is_ok_and(|source| Revision::of(&source) == self.revision) =>
-                {
-                    Place::Original
-                }
-                _ => Place::Other,
-            }
-        };
-        match (look(&self.from), look(&self.to)) {
-            (Place::Original, Place::Empty) => Recovery::NotMoved,
-            (Place::Empty, Place::Original) => Recovery::Moved,
-            _ => Recovery::Hold,
-        }
     }
 }
 

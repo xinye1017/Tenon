@@ -22,7 +22,10 @@ impl Organizer {
             return;
         }
         // 任何文件变化都可能影响链接。
-        self.plan.expire();
+        let paths = changes.paths.iter().map(AsRef::as_ref);
+        if changes.rescan || !self.moves.is_own(paths) {
+            self.plan.expire();
+        }
         let root = self.workspace.root().to_owned();
         let relative = |path: &Path| path.strip_prefix(&root).ok().map(Path::to_owned);
         let mut followed = false;

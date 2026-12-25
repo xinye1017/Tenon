@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Collection, Field, Index, Judgment, Note, identity::file_identity};
+use super::{Collection, Field, Index, Judgment, MoveRecord, Note, identity::file_identity};
 use crate::{anchor::Revision, workspace::Workspace};
 
 /// 用户做出的决定。索引重建后仍然保留。
@@ -178,6 +178,22 @@ impl Records {
                     members.insert(to.to_owned());
                 }
             }
+        }
+    }
+
+    /// 登记一次已经完成的移动或撤销。重复登记没有影响。
+    pub fn follow_move(&mut self, record: &MoveRecord) {
+        if !record.is_undo() {
+            // 归类已经实现，由移动记录保留，撤销时恢复。
+            self.decisions.remove(&record.from);
+        }
+        self.rename(&record.from, &record.to);
+        if record.is_undo()
+            && let Some(decision) = &record.decision
+        {
+            self.decisions
+                .entry(record.to.clone())
+                .or_insert_with(|| decision.clone());
         }
     }
 

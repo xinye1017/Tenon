@@ -1,6 +1,7 @@
 mod collections;
 mod learning;
 mod model;
+mod moves;
 mod notes;
 mod plan;
 mod refresh;
@@ -52,7 +53,7 @@ enum Page {
     Plan,
 }
 
-/// 整理页。只读取用户选择的范围；决定写入应用数据目录，不移动文件。
+/// 整理页。只读取用户选择的范围；决定写入应用数据目录；只移动用户逐篇确认的笔记。
 pub struct Organizer {
     workspace: Workspace,
     store: Store,
@@ -79,6 +80,7 @@ pub struct Organizer {
     review_updated: bool,
     guidance: Option<review::GuidanceDraft>,
     plan: plan::State,
+    moves: moves::State,
     drafting: Task<()>,
     page: Page,
     /// 整理数据损坏时只显示原因，不写入。
@@ -173,6 +175,7 @@ impl Organizer {
             review_updated: false,
             guidance: None,
             plan: plan::State::default(),
+            moves: moves::State::default(),
             drafting: Task::ready(()),
             broken,
             choices: setup::Choices::default(),
@@ -195,6 +198,7 @@ impl Organizer {
             clearing: false,
             _subscriptions: subscriptions,
         };
+        this.load_moves(cx);
         match this.page {
             Page::Setup => this.load_choices(cx),
             _ => this.scan(cx),
@@ -256,6 +260,12 @@ impl Organizer {
             return cx.notify();
         }
         self.clearing = false;
+        if self.store.has_pending_move() {
+            cx.emit(OrganizerEvent::Failed(
+                "有一次移动等待核对，请先在“计划”中处理".into(),
+            ));
+            return cx.notify();
+        }
         self.stop_scanning();
         self.suspected.clear();
         self.checking_renames = Task::ready(());
@@ -270,6 +280,7 @@ impl Organizer {
         self.proposal = None;
         self.guidance = None;
         self.plan = plan::State::default();
+        self.moves = moves::State::default();
         self.drafting = Task::ready(());
         self.request = None;
         self.asking = None;
@@ -328,7 +339,7 @@ impl Organizer {
                     .flex_1()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("只在本机，不移动文件"),
+                    .child("归类只保存在本机，不会自动移动文件"),
             )
             .when(ready, |this| {
                 this.child(tab("notes", "笔记", Page::Notes))

@@ -806,25 +806,317 @@ fn wiki_links_collisions_and_html_are_checked_in_both_directions() {
     assert_eq!(problems("失效"), "“没有.md”现在就无法打开");
 }
 
+/// 允许移动的样本，以及“无引用”的计划。
+fn ready(extra: &[(&str, &str)]) -> (Vault, Store, plan::Item) {
+    let vault = move_vault(extra);
+    let store = Store::new(&vault.directory.path().join("data"), &vault.workspace);
+    store.allow_moves(true).unwrap();
+    let item = planned(&plan(&vault, |_| true), "无引用").clone();
+    (vault, store, item)
+}
+
+fn survey(vault: &Vault) -> Survey {
+    Survey::scan(&vault.workspace, |_| true, &AtomicBool::new(false)).unwrap()
+}
+
+fn move_note(vault: &Vault, store: &Store, item: &plan::Item) -> crate::Result<Completed> {
+    store.move_note(&vault.workspace, item, None, &vault.records, &survey(vault))
+}
+
+fn register(vault: &mut Vault, store: &Store, completed: Completed) {
+    vault.records.follow_move(&completed.record);
+    store.save_records(&vault.records).unwrap();
+    store.finish_move(completed).unwrap();
+}
+
+const FROM: &str = "收件箱/无引用.md";
+const TO: &str = "算法/无引用.md";
+
 #[test]
-fn recovery_is_rehearsed_without_touching_files() {
-    use plan::Recovery;
-    let vault = move_vault(&[]);
+fn a_confirmed_note_moves_and_returns_unchanged() {
+    let (mut vault, store, item) = ready(&[]);
+    let content = fs::read(vault.path(FROM)).unwrap();
+    let decision = vault.records.decisions[&note("无引用")].clone();
+    let completed = move_note(&vault, &store, &item).unwrap();
+    assert!(!vault.path(FROM).exists());
+    assert_eq!(fs::read(vault.path(TO)).unwrap(), content);
+    let record = completed.record.clone();
+    assert!(
+        record
+            .broken_links(&vault.workspace, &survey(&vault))
+            .is_empty()
+    );
+    register(&mut vault, &store, completed);
+    assert!(!store.has_pending_move());
+    assert!(!vault.records.decisions.contains_key(&note("无引用")));
+    assert_eq!(store.ledger().unwrap().done, [record.clone()]);
+
+    let back = record.undo_item(&vault.workspace, &survey(&vault)).unwrap();
+    assert!(back.is_movable(), "{:?}", back.problems);
+    let completed = store
+        .move_note(
+            &vault.workspace,
+            &back,
+            Some(&record),
+            &vault.records,
+            &survey(&vault),
+        )
+        .unwrap();
+    register(&mut vault, &store, completed);
+    assert_eq!(fs::read(vault.path(FROM)).unwrap(), content);
+    assert!(!vault.path(TO).exists());
+    assert_eq!(vault.records.decisions[&note("无引用")], decision);
+    assert!(store.ledger().unwrap().done.is_empty());
+}
+
+#[test]
+fn nothing_moves_without_permission_or_with_unsafe_links() {
+    let (vault, store, item) = ready(&[]);
     let plan = plan(&vault, |_| true);
-    let item = planned(&plan, "无引用");
-    let (from, to) = (vault.path("收件箱/无引用.md"), vault.path("算法/无引用.md"));
-    assert_eq!(item.observe(&vault.workspace), Recovery::NotMoved);
-    // 其他程序抢先创建了目标。
-    fs::write(&to, "竞争者").unwrap();
-    assert_eq!(item.observe(&vault.workspace), Recovery::Hold);
-    fs::remove_file(&to).unwrap();
-    // 由测试模拟已经完成的移动。
-    fs::rename(&from, &to).unwrap();
-    assert_eq!(item.observe(&vault.workspace), Recovery::Moved);
-    fs::write(&to, "改动").unwrap();
-    assert_eq!(item.observe(&vault.workspace), Recovery::Hold);
-    fs::remove_file(&to).unwrap();
-    assert_eq!(item.observe(&vault.workspace), Recovery::Hold);
+    for name in ["示意", "摘记"] {
+        assert!(move_note(&vault, &store, planned(&plan, name)).is_err());
+        assert!(vault.path(&format!("收件箱/{name}.md")).exists());
+    }
+    store.allow_moves(false).unwrap();
+    assert!(move_note(&vault, &store, &item).is_err());
+    assert!(vault.path(FROM).exists());
+    assert!(!store.has_pending_move());
+}
+
+#[test]
+fn an_unwritable_record_prevents_the_move() {
+    let (vault, store, item) = ready(&[]);
+    // 暂存记录的临时文件与正式文件都无法建立。
+    let locked = store.directory().to_owned();
+    let moved = locked.with_extension("moved");
+    let survey = survey(&vault);
+    let ledger = fs::read(locked.join("moves.json")).unwrap();
+    fs::rename(&locked, &moved).unwrap();
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("moves.json"), ledger).unwrap();
+    let deny = |action: &str| {
+        let mut command = std::process::Command::new("icacls");
+        command.arg(&locked).args([action, "*S-1-1-0:(WD,AD)"]);
+        if action == "/remove:d" {
+            command = std::process::Command::new("icacls");
+            command.arg(&locked).args([action, "*S-1-1-0"]);
+        }
+        assert!(command.output().unwrap().status.success());
+    };
+    deny("/deny");
+    let result = store.move_note(&vault.workspace, &item, None, &vault.records, &survey);
+    deny("/remove:d");
+    assert!(
+        matches!(result, Err(crate::Error::Write { .. })),
+        "{result:?}"
+    );
+    assert!(vault.path(FROM).exists());
+    assert!(!vault.path(TO).exists());
+}
+
+#[test]
+fn anything_changed_after_confirmation_stops_the_move() {
+    // 目标被抢占。
+    let (vault, store, item) = ready(&[]);
+    fs::write(vault.path(TO), "竞争者").unwrap();
+    assert!(move_note(&vault, &store, &item).is_err());
+    assert_eq!(fs::read_to_string(vault.path(TO)).unwrap(), "竞争者");
+    assert!(vault.path(FROM).exists());
+
+    // 内容相同，但换成了另一个文件。
+    let (vault, store, item) = ready(&[]);
+    let content = fs::read(vault.path(FROM)).unwrap();
+    fs::rename(vault.path(FROM), vault.path("原件.txt")).unwrap();
+    fs::write(vault.path(FROM), &content).unwrap();
+    assert!(move_note(&vault, &store, &item).is_err());
+    assert!(!vault.path(TO).exists());
+
+    // 内容改变。
+    let (vault, store, item) = ready(&[]);
+    fs::write(vault.path(FROM), "改动").unwrap();
+    assert!(move_note(&vault, &store, &item).is_err());
+    assert!(!vault.path(TO).exists());
+
+    // 新增了指向它的引用。
+    let (vault, store, item) = ready(&[]);
+    fs::write(vault.path("新.md"), "[原文](收件箱/无引用.md)").unwrap();
+    assert!(move_note(&vault, &store, &item).is_err());
+    assert!(!vault.path(TO).exists());
+
+    // 正被另一个程序写入。
+    let (vault, store, item) = ready(&[]);
+    let survey = survey(&vault);
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .open(vault.path(FROM))
+        .unwrap();
+    let moved = store.move_note(&vault.workspace, &item, None, &vault.records, &survey);
+    assert!(moved.is_err());
+    drop(writer);
+    assert!(vault.path(FROM).exists());
+    assert!(!store.has_pending_move());
+}
+
+/// 检查之后、系统调用之前才出现的目标，由系统调用拒绝。
+#[cfg(windows)]
+#[test]
+fn the_operating_system_refuses_to_replace_a_late_competitor() {
+    let (vault, _, item) = ready(&[]);
+    let opened = moves::open_for_test(&vault.workspace, &item.from, &item.to).unwrap();
+    // 名称只有大小写不同也算占用。
+    fs::write(vault.path("算法/无引用.MD"), "竞争者").unwrap();
+    // 句柄存在期间，文件夹不能被换掉，原文件不能被修改。
+    assert!(fs::rename(vault.path("算法"), vault.path("别处")).is_err());
+    assert!(fs::write(vault.path(FROM), "改动").is_err());
+    let error = opened.rename().unwrap_err().to_string();
+    assert_eq!(error, "目标已存在，原文件未移动");
+    assert_eq!(fs::read_to_string(vault.path(TO)).unwrap(), "竞争者");
+    assert!(vault.path(FROM).exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn moves_never_pass_through_a_junction() {
+    let (vault, store, item) = ready(&[]);
+    let outside = vault.directory.path().join("外部");
+    fs::create_dir(&outside).unwrap();
+    fs::rename(vault.path("算法"), vault.directory.path().join("原算法")).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(vault.path("算法"))
+        .arg(&outside)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    assert!(move_note(&vault, &store, &item).is_err());
+    assert!(moves::open_for_test(&vault.workspace, &item.from, &item.to).is_err());
+    assert!(vault.path(FROM).exists());
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+}
+
+#[test]
+fn interrupted_moves_are_settled_once_from_what_is_on_disk() {
+    // 改名后中断：补登记，不再次移动。
+    let (mut vault, store, item) = ready(&[]);
+    drop(move_note(&vault, &store, &item).unwrap());
+    assert!(store.clear().is_err());
+    assert!(move_note(&vault, &store, &item).is_err());
+    let Recovery::Moved(completed) = store.recover_move(&vault.workspace).unwrap() else {
+        panic!();
+    };
+    // 登记后、清除前再次中断：重复登记没有影响。
+    vault.records.follow_move(&completed.record);
+    let records = vault.records.clone();
+    drop(completed);
+    let Recovery::Moved(completed) = store.recover_move(&vault.workspace).unwrap() else {
+        panic!();
+    };
+    register(&mut vault, &store, completed);
+    assert_eq!(vault.records, records);
+    assert_eq!(store.ledger().unwrap().done.len(), 1);
+    assert!(matches!(
+        store.recover_move(&vault.workspace).unwrap(),
+        Recovery::Nothing
+    ));
+
+    // 写下记录后、改名前中断：视为没有执行。
+    let (vault, store, item) = ready(&[]);
+    drop(move_note(&vault, &store, &item).unwrap());
+    fs::rename(vault.path(TO), vault.path(FROM)).unwrap();
+    assert!(matches!(
+        store.recover_move(&vault.workspace).unwrap(),
+        Recovery::NotMoved
+    ));
+    assert!(vault.path(FROM).exists());
+    assert!(!store.has_pending_move());
+}
+
+#[test]
+fn unclear_interruptions_are_left_for_the_user() {
+    let held = |store: &Store, vault: &Vault| {
+        let recovery = store.recover_move(&vault.workspace).unwrap();
+        assert!(matches!(recovery, Recovery::Hold { .. }), "{recovery:?}");
+        assert!(store.has_pending_move());
+    };
+    let interrupted = || {
+        let (vault, store, item) = ready(&[]);
+        drop(move_note(&vault, &store, &item).unwrap());
+        (vault, store, item)
+    };
+    let (vault, store, item) = interrupted();
+    // 没有允许时不核对。
+    store.allow_moves(false).unwrap();
+    held(&store, &vault);
+    store.allow_moves(true).unwrap();
+    // 两边都有。
+    fs::write(vault.path(FROM), "另一篇").unwrap();
+    held(&store, &vault);
+    assert!(move_note(&vault, &store, &item).is_err());
+    assert_eq!(fs::read_to_string(vault.path(FROM)).unwrap(), "另一篇");
+    // 两边都空。
+    fs::remove_file(vault.path(FROM)).unwrap();
+    fs::remove_file(vault.path(TO)).unwrap();
+    held(&store, &vault);
+    // 内容改变。
+    let (vault, store, _) = interrupted();
+    fs::write(vault.path(TO), "改动").unwrap();
+    held(&store, &vault);
+    assert_eq!(fs::read_to_string(vault.path(TO)).unwrap(), "改动");
+    // 记录损坏，或指向工作区以外。
+    let path = store.directory().join("pending_move.json");
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(&path, source.replace("算法", "..")).unwrap();
+    held(&store, &vault);
+    fs::write(&path, "{").unwrap();
+    held(&store, &vault);
+    store.forget_pending_move().unwrap();
+    assert!(!store.has_pending_move());
+    assert!(vault.path(TO).exists());
+}
+
+#[test]
+fn undo_stays_put_when_the_place_or_the_note_changed() {
+    let (mut vault, store, item) = ready(&[]);
+    let completed = move_note(&vault, &store, &item).unwrap();
+    let record = completed.record.clone();
+    register(&mut vault, &store, completed);
+    let problems = |vault: &Vault| {
+        let item = record.undo_item(&vault.workspace, &survey(vault)).unwrap();
+        assert!(!item.is_movable());
+        let moved = store.move_note(
+            &vault.workspace,
+            &item,
+            Some(&record),
+            &vault.records,
+            &survey(vault),
+        );
+        assert!(moved.is_err());
+        assert!(vault.path(TO).exists());
+        item.problems
+            .into_iter()
+            .map(|problem| problem.message)
+            .collect::<Vec<_>>()
+    };
+    fs::write(vault.path(FROM), "占用").unwrap();
+    assert_eq!(problems(&vault), ["目标文件夹中已有同名文件"]);
+    assert_eq!(fs::read_to_string(vault.path(FROM)).unwrap(), "占用");
+    fs::remove_file(vault.path(FROM)).unwrap();
+    fs::write(vault.path("新.md"), "[原文](算法/无引用.md)").unwrap();
+    assert_eq!(problems(&vault), ["移动后“算法/无引用.md”会失效"]);
+    fs::remove_file(vault.path("新.md")).unwrap();
+    fs::write(vault.path(TO), "改动").unwrap();
+    assert_eq!(problems(&vault), ["移动之后已被编辑"]);
+}
+
+#[test]
+fn only_one_window_moves_at_a_time() {
+    let (vault, store, item) = ready(&[]);
+    let completed = move_note(&vault, &store, &item).unwrap();
+    let other = Store::new(&vault.directory.path().join("data"), &vault.workspace);
+    assert!(other.recover_move(&vault.workspace).is_err());
+    assert!(other.allow_moves(false).is_err());
+    drop(completed);
+    assert!(other.recover_move(&vault.workspace).is_ok());
 }
 
 /// 用 `--release -- --ignored --nocapture` 运行，结果记录在 `docs/performance.md`。
