@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use tenon_core::{
-    markdown::Document,
+    markdown::{Document, MAX_FORMATTED_BYTES},
     workspace::{EntryKind, Workspace},
 };
 
@@ -70,4 +70,30 @@ fn unsafe_images_never_reach_the_renderer() {
             .contains("](https://example.com/tracker.png)")
     );
     assert!(!document.display.contains("secret.png)"));
+}
+
+#[test]
+fn oversized_documents_stay_plain_and_unmodified() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = Workspace::open(directory.path(), Vec::new()).unwrap();
+    let path = workspace.root().join("large.md");
+    let mut source = format!(
+        "# 标题
+[[双链]]
+{}",
+        "a".repeat(MAX_FORMATTED_BYTES)
+    );
+    source.truncate(MAX_FORMATTED_BYTES);
+    fs::write(&path, &source).unwrap();
+    let formatted = Document::load(&workspace, &path).unwrap();
+    assert!(!formatted.plain);
+    assert_eq!(formatted.headings.len(), 1);
+
+    source.push('a');
+    fs::write(&path, &source).unwrap();
+    let plain = Document::load(&workspace, &path).unwrap();
+    assert!(plain.plain && plain.headings.is_empty());
+    assert_eq!(plain.source, source);
+    assert_eq!(plain.display, source);
+    assert_ne!(plain.revision, formatted.revision);
 }

@@ -26,6 +26,9 @@ const LINK_ESCAPES: &AsciiSet = &CONTROLS
     .add(b'\\')
     .add(b'|');
 
+/// 超过此大小的文档只显示纯文本：排版后的内存约为原文的 900 倍。
+pub const MAX_FORMATTED_BYTES: usize = 512 * 1024;
+
 /// 支持的提示块类型及默认标题。
 pub const CALLOUTS: &[(&str, &str)] = &[
     ("note", "备注"),
@@ -70,6 +73,8 @@ pub struct Document {
     pub headings: Vec<Heading>,
     /// 图片地址到本地文件；被拒绝的图片已在 `display` 中替换为说明文字。
     pub images: HashMap<String, PathBuf>,
+    /// 超过 `MAX_FORMATTED_BYTES`，没有解析；`display` 与 `source` 相同。
+    pub plain: bool,
     edits: Vec<Edit>,
 }
 
@@ -137,7 +142,17 @@ impl Document {
     pub fn load(workspace: &Workspace, path: &Path) -> Result<Self> {
         workspace.ensure_inside(path)?;
         let source = read_document(path)?;
-        let mut document = Self::prepare(source, |url| resolve_image(workspace, path, url));
+        let mut document = if source.len() > MAX_FORMATTED_BYTES {
+            Self {
+                revision: Revision::of(&source),
+                display: source.clone(),
+                source,
+                plain: true,
+                ..Self::default()
+            }
+        } else {
+            Self::prepare(source, |url| resolve_image(workspace, path, url))
+        };
         document.id = DocumentId {
             workspace: workspace.root().to_owned(),
             path: path
@@ -213,6 +228,7 @@ impl Document {
             source,
             display,
             images,
+            plain: false,
             edits,
         }
     }

@@ -54,6 +54,7 @@ cargo test -p tenon-ai --test claude -- --ignored --skip signed_out --test-threa
 2. **DPI**：在系统设置中依次使用 100%、150%、200%，窗口保持打开。文字应清晰，布局不重叠。有多台显示器时，在不同缩放的显示器间拖动窗口。
 3. **滚动**：运行 `powershell -ExecutionPolicy Bypass -File scripts/bench.ps1`，记录 `frame_interval_ms` 的 `p95`，60 Hz 显示器上应接近 16.7。
 4. **GPU**：滚动文档时，任务管理器的“详细信息”中 `tenon-desktop.exe` 应占用 GPU；记录“专用 GPU 内存”。
+5. **大文档**：打开一份 1–16 MiB 的 Markdown。顶部应说明以纯文本显示；滚动、查找、复制应流畅，键入文字不应改变内容。
 
 ## F. Phase 03 体验（约 10 分钟，部分需要登录）
 

@@ -1,4 +1,5 @@
 mod place;
+mod plain;
 
 use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
@@ -19,7 +20,7 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, InputEvent, InputState, SelectAll},
+        input::{Input, InputEvent, InputState, SelectAll, TextareaState},
         menu::{ContextMenuExt as _, PopupMenuItem},
         tooltip::Tooltip,
         v_flex,
@@ -82,6 +83,8 @@ pub enum ReaderEvent {
 /// 只读 Markdown 阅读器。
 pub struct Reader {
     text: Entity<TextViewState>,
+    /// 文档过大时代替 `text` 显示。
+    plain: Option<Entity<TextareaState>>,
     document: Arc<Document>,
     images: Arc<HashMap<String, PathBuf>>,
     extensions: MarkdownExtensions,
@@ -132,6 +135,7 @@ impl Reader {
             extensions: extensions(&renderers, text.downgrade()),
             renderers,
             text,
+            plain: None,
             images: Arc::new(document.images.clone()),
             document: Arc::new(document),
             find: None,
@@ -158,6 +162,9 @@ impl Reader {
 
     /// 长文档先显示开头，再在后台解析全文。
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.plain {
+            return self.fill_plain(window, cx);
+        }
         let document = self.document.clone();
         let shown = self.text.read(cx).rendered_text().source().len();
         match document.opening(OPENING_BYTES) {
@@ -182,10 +189,17 @@ impl Reader {
 
     /// 至少已显示文档的开头。
     pub fn has_content(&self, cx: &App) -> bool {
-        self.document.display.is_empty() || !self.text.read(cx).rendered_text().source().is_empty()
+        self.document.display.is_empty()
+            || self.plain.is_some()
+            || !self.text.read(cx).rendered_text().source().is_empty()
     }
 
     pub fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
+        if let Some(plain) = &self.plain {
+            return plain.update(cx, |plain, cx| {
+                plain.scroll_by_y_f64(-f64::from(distance), cx);
+            });
+        }
         self.text.update(cx, |text, cx| {
             text.list_state().scroll_by(distance);
             cx.notify();
@@ -194,6 +208,9 @@ impl Reader {
 
     /// 后台解析完成，当前内容可以显示。
     pub fn is_ready(&self, cx: &App) -> bool {
+        if self.document.plain {
+            return self.filled;
+        }
         self.text.read(cx).rendered_text().source() == self.document.display
     }
 
@@ -213,8 +230,14 @@ impl Reader {
             self.target = None;
             self.restoring = None;
             self.pending_place = place;
-            self.text
-                .update(cx, |text, cx| text.set_text(&document.display, cx));
+            if document.plain {
+                self.filled = false;
+                self.text.update(cx, |text, cx| text.set_text("", cx));
+            } else {
+                self.plain = None;
+                self.text
+                    .update(cx, |text, cx| text.set_text(&document.display, cx));
+            }
         }
         self.document = Arc::new(document);
         self.search(cx);
@@ -274,6 +297,11 @@ impl Reader {
     }
 
     fn scroll_into_view(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if let Some(plain) = &self.plain {
+            return plain.update(cx, |plain, cx| {
+                plain.set_selected_range(range.start..range.start, cx);
+            });
+        }
         self.text.update(cx, |text, cx| {
             // 范围来自当前文本；解析结果恰好更新时放弃这次滚动即可。
             let _ = text.reveal_range(range, cx);
@@ -285,7 +313,7 @@ impl Reader {
         if markdown.is_empty() {
             return;
         }
-        if contains_answers(&markdown) && self.warned.as_ref() != Some(&markdown) {
+        if self.has_answers(&markdown) && self.warned.as_ref() != Some(&markdown) {
             self.warned = Some(markdown);
             self.report(
                 "选区原文含有自测答案，尚未复制。再按一次 Ctrl+Shift+C 复制。",
@@ -314,7 +342,7 @@ impl Reader {
                 })
             })
             .or_else(|| {
-                let text = blocks::expand(&self.text.read(cx).selected_text());
+                let text = self.selected_text(cx);
                 (!text.trim().is_empty()).then(|| Quote::plain(&text))
             })
     }
@@ -324,14 +352,27 @@ impl Reader {
         let markdown = self
             .selected_source_range(cx)
             .map(|range| self.document.source[range].to_owned());
-        (
-            blocks::expand(&self.text.read(cx).selected_text()),
-            markdown.unwrap_or_default(),
-        )
+        (self.selected_text(cx), markdown.unwrap_or_default())
+    }
+
+    fn selected_text(&self, cx: &App) -> String {
+        match &self.plain {
+            Some(plain) => plain.read(cx).selected_text().to_string(),
+            None => blocks::expand(&self.text.read(cx).selected_text()),
+        }
+    }
+
+    /// 复制选区原文前是否需要提示；纯文本中的答案本来就可见。
+    fn has_answers(&self, markdown: &str) -> bool {
+        !self.document.plain && contains_answers(markdown)
     }
 
     /// 当前选区对应的原文范围。
     pub fn selected_source_range(&self, cx: &App) -> Option<Range<usize>> {
+        if let Some(plain) = &self.plain {
+            let range = plain.read(cx).selected_range();
+            return (self.filled && !range.is_empty()).then_some(range);
+        }
         let text = self.text.read(cx);
         if text.rendered_text().source() != self.document.display {
             return None;
@@ -399,15 +440,19 @@ impl Reader {
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
         self.highlight(cx);
-        window.focus(&self.text.read(cx).focus_handle().clone(), cx);
+        window.focus(&self.focus_handle(cx), cx);
         cx.notify();
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
         let Some(find) = &mut self.find else { return };
         let query = find.input.read(cx).value();
-        let rendered = self.text.read(cx).rendered_text();
-        find.matches = find_matches(rendered.as_str(), &query, MAX_MATCHES);
+        find.matches = if self.document.plain {
+            find_matches(&self.document.source, &query, MAX_MATCHES)
+        } else {
+            let rendered = self.text.read(cx).rendered_text();
+            find_matches(rendered.as_str(), &query, MAX_MATCHES)
+        };
         find.current = 0;
         self.show_match(cx);
     }
@@ -432,7 +477,11 @@ impl Reader {
             cx.emit(ReaderEvent::Jumped(origin.into()));
         }
         self.cancel_scroll();
-        self.target = place::source_offset(&self.text.read(cx).rendered_text(), range.start);
+        self.target = if self.document.plain {
+            Some(range.start)
+        } else {
+            place::source_offset(&self.text.read(cx).rendered_text(), range.start)
+        };
         self.scroll_into_view(range, cx);
     }
 
@@ -443,14 +492,21 @@ impl Reader {
         let matches = self.find.iter().flat_map(|find| {
             find.matches.iter().enumerate().map(move |(index, range)| {
                 let opacity = if index == find.current { 0.65 } else { 0.25 };
-                RangeHighlight::new(range.clone(), warning.opacity(opacity))
+                (range.clone(), warning.opacity(opacity))
             })
         });
         let marked = self
             .marked
             .iter()
-            .map(|range| RangeHighlight::new(range.clone(), accent.opacity(0.3)));
+            .map(|range| (range.clone(), accent.opacity(0.3)));
         let highlights: Vec<_> = matches.chain(marked).collect();
+        if self.document.plain {
+            return self.highlight_plain(highlights, cx);
+        }
+        let highlights: Vec<_> = highlights
+            .into_iter()
+            .map(|(range, color)| RangeHighlight::new(range, color))
+            .collect();
         self.text.update(cx, |text, cx| {
             // 解析结果刚好更新时范围可能失效，下一次输入会重新查找。
             if text.set_range_highlights(highlights, cx).is_err() {
@@ -540,7 +596,9 @@ impl Reader {
                     .pb_1()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(if headings.is_empty() {
+                    .child(if self.document.plain {
+                        "纯文本没有目录"
+                    } else if headings.is_empty() {
                         "没有标题"
                     } else {
                         "目录"
@@ -609,7 +667,10 @@ impl Reader {
 
 impl Focusable for Reader {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.text.read(cx).focus_handle().clone()
+        match &self.plain {
+            Some(plain) => plain.focus_handle(cx),
+            None => self.text.read(cx).focus_handle().clone(),
+        }
     }
 }
 
@@ -623,12 +684,15 @@ impl Render for Reader {
             // 列表至少布局一次后才能滚动。
             cx.on_next_frame(window, |this, _, cx| this.reveal_pending_heading(cx));
         }
-        let focus = self.text.read(cx).focus_handle().clone();
+        let focus = self.focus_handle(cx);
         let reader = cx.weak_entity();
         v_flex()
             .size_full()
             .when_some(self.find.as_ref(), |this, find| {
                 this.child(self.render_find(find, cx))
+            })
+            .when(self.document.plain, |this| {
+                this.child(self.plain_notice(cx))
             })
             .child(
                 h_flex()
@@ -661,7 +725,10 @@ impl Render for Reader {
                                     .size_full()
                                     .max_w(ReadingStyle::global(cx).max_width)
                                     .capture_action(blocks::copy_selection)
-                                    .child(self.render_text(cx)),
+                                    .map(|this| match &self.plain {
+                                        Some(plain) => this.child(Self::render_plain(plain, cx)),
+                                        None => this.child(self.render_text(cx)),
+                                    }),
                             )
                             .context_menu(move |menu, _, cx| {
                                 // 点击菜单会清除选区，因此在打开时取出内容。
@@ -678,7 +745,10 @@ impl Render for Reader {
                                 } else {
                                     "就当前文档询问 AI"
                                 };
-                                let copy_markdown = if contains_answers(&markdown) {
+                                let answers = reader
+                                    .upgrade()
+                                    .is_some_and(|reader| reader.read(cx).has_answers(&markdown));
+                                let copy_markdown = if answers {
                                     "复制为 Markdown（含自测答案）"
                                 } else {
                                     "复制为 Markdown"

@@ -491,7 +491,7 @@ impl Tenon {
                 if let Some(fragment) = document.fragment.take()
                     && !reader.update(cx, |reader, cx| reader.go_to_heading(&fragment, cx))
                 {
-                    self.notice = Some(format!("找不到标题“{fragment}”").into());
+                    self.notice = Some(missing_heading(&reader, &fragment, cx).into());
                 }
                 if let Some(place) = document.place.take() {
                     reader.update(cx, |reader, cx| reader.restore(place, cx));
@@ -545,11 +545,10 @@ impl Tenon {
                 }
             }
             LinkTarget::Heading(fragment) => {
-                let found = self.reader().is_some_and(|reader| {
-                    reader.update(cx, |reader, cx| reader.jump_to_heading(&fragment, cx))
-                });
-                if !found {
-                    self.show_notice(format!("找不到标题“{fragment}”"), cx);
+                if let Some(reader) = self.reader()
+                    && !reader.update(cx, |reader, cx| reader.jump_to_heading(&fragment, cx))
+                {
+                    self.show_notice(missing_heading(&reader, &fragment, cx), cx);
                 }
             }
             LinkTarget::File(path) => self.navigate(path, None, cx),
@@ -1420,6 +1419,14 @@ fn providers(settings: &Settings) -> Vec<Arc<dyn AgentProvider>> {
         return vec![provider];
     }
     tenon_ai::providers::all(&settings.executables)
+}
+
+fn missing_heading(reader: &Entity<Reader>, fragment: &str, cx: &App) -> String {
+    if reader.read(cx).document().plain {
+        format!("文档以纯文本显示，不能跳到标题“{fragment}”")
+    } else {
+        format!("找不到标题“{fragment}”")
+    }
 }
 
 fn load_document(workspace: Workspace, path: PathBuf, cx: &mut Context<Tenon>) -> Task<()> {

@@ -327,6 +327,10 @@ pub fn visible_text(
     range: Range<usize>,
     visible: impl Fn(&Fence) -> Option<String>,
 ) -> String {
+    // 纯文本文档中的组件本来就显示为源码。
+    if document.plain {
+        return document.source[range].to_owned();
+    }
     let mut text = String::new();
     let mut copied = range.start;
     for fence in fences(&document.source) {
