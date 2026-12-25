@@ -71,4 +71,22 @@ mod tests {
             .unwrap();
         assert!(matches!(read_document(&path), Err(Error::TooLarge { .. })));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn reports_files_locked_by_other_programs() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("locked.md");
+        fs::write(&path, "正文").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(read_document(&path), Err(Error::Read { .. })));
+        drop(lock);
+        assert_eq!(read_document(&path).unwrap(), "正文");
+    }
 }

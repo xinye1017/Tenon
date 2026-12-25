@@ -85,7 +85,7 @@ impl Themes {
         }
     }
 
-    fn select(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn select(&mut self, id: String, cx: &mut Context<Self>) {
         match self.store.load(&id) {
             Ok(loaded) => {
                 theme::apply(&loaded, cx);

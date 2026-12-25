@@ -10,6 +10,10 @@ publish.workspace = true
 name = "tenon-desktop"
 path = "src/main.rs"
 
+[features]
+# 性能测量驱动，只用于 scripts/bench.ps1，不进入发布版本。
+bench = []
+
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true
@@ -17,3 +21,6 @@ gpui-kit.workspace = true
 tenon-ai.workspace = true
 tenon-core.workspace = true
 tenon-ui.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

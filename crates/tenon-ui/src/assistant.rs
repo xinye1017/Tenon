@@ -239,7 +239,7 @@ impl Assistant {
         }
     }
 
-    fn new_conversation(&mut self, cx: &mut Context<Self>) {
+    pub fn new_conversation(&mut self, cx: &mut Context<Self>) {
         self.save_transcript();
         self.show(Conversation::default(), cx);
         self.load_history(cx);
@@ -301,6 +301,21 @@ impl Assistant {
                 text: format!("无法保存会话记录：{error}"),
             });
         }
+    }
+
+    /// 直接发送一条消息，不经过输入框。
+    pub fn ask(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_value(prompt, window, cx));
+        self.send(window, cx);
+    }
+
+    /// 最后一条回复中已完成解析、可以显示的 Markdown 字节数。
+    pub fn displayed_reply_len(&self, cx: &App) -> usize {
+        self.texts
+            .last()
+            .and_then(Option::as_ref)
+            .map_or(0, |view| view.state.read(cx).rendered_text().source().len())
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {

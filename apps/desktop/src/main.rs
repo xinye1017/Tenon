@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod fatal;
 mod themes;
 
 use std::{env, path::PathBuf};
@@ -24,6 +25,7 @@ fn window_bounds(cx: &App) -> WindowBounds {
 }
 
 fn main() {
+    fatal::report_panics();
     let workspace = env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -42,9 +44,15 @@ fn main() {
                 }),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| app::Tenon::new(data_directory(), workspace, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                if let Err(error) = window.await {
+                    fatal::show(&format!("无法创建窗口，请检查显卡驱动。\n\n{error:#}"));
+                    cx.update(|cx| cx.quit());
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
         });
 }

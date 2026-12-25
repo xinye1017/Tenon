@@ -1,4 +1,10 @@
-use std::path::{Path, PathBuf};
+#[cfg(feature = "bench")]
+mod bench;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use crate::themes::{self, Themes, ThemesEvent};
 use gpui_kit::{
@@ -12,6 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use tenon_ai::AgentProvider;
 use tenon_core::{
     links::{LinkTarget, resolve_link},
     markdown,
@@ -171,7 +178,7 @@ impl Tenon {
         .detach();
         let assistant = cx.new(|cx| {
             Assistant::new(
-                tenon_ai::providers::all(&settings.executables),
+                providers(&settings),
                 &settings.provider,
                 data_directory.clone(),
                 window,
@@ -200,6 +207,8 @@ impl Tenon {
         if let Some(path) = workspace {
             this.open_workspace(&path, window, cx);
         }
+        #[cfg(feature = "bench")]
+        bench::start(window, cx);
         this
     }
 
@@ -794,6 +803,14 @@ impl Tenon {
     }
 }
 
+fn providers(settings: &Settings) -> Vec<Arc<dyn AgentProvider>> {
+    #[cfg(feature = "bench")]
+    if let Some(provider) = bench::provider() {
+        return vec![provider];
+    }
+    tenon_ai::providers::all(&settings.executables)
+}
+
 fn load_document(workspace: Workspace, path: PathBuf, cx: &mut Context<Tenon>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         let target = path.clone();
@@ -871,7 +888,7 @@ impl Render for Tenon {
                     .into_any_element()
             }
         };
-        v_flex()
+        let root = v_flex()
             .size_full()
             .track_focus(&self.focus)
             .bg(cx.theme().background)
@@ -906,7 +923,10 @@ impl Render for Tenon {
             .when_some(self.choices.as_ref(), |this, choices| {
                 this.child(self.render_choices(choices, cx))
             })
-            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(div().flex_1().min_h_0().w_full().child(body));
+        #[cfg(feature = "bench")]
+        let root = root.child(bench::paint_probe());
+        root
     }
 }
 
