@@ -18,6 +18,7 @@
 | P2-4 Stepper | 完成 | 自动项通过；真实 Agent 生成演示为 NOT RUN（V5） |
 | P2-5 验收 | 自动项完成 | **未完整通过**：滚动帧间隔为 FAIL，人工体验为 NOT RUN（V5） |
 | P3-0 组件协议 | 完成 | 通过 |
+| P3-1 对照 | 完成 | 通过 |
 
 用户决定：
 
@@ -552,3 +553,29 @@ E 节四项全部 NOT RUN：需要 Windows 真机、150% 缩放、中文输入�
 ### P3-1 接手入口
 
 - 在 `blocks/frame.rs` 的 `render` 中为 `Component::Compare` 返回专用的 `Content`；筛选状态加入 `Progress`。
+
+## P3-1（2026-12-25）
+
+### 交付
+
+- `crates/tenon-ui/src/blocks/compare.rs`：正文中显示为表格，每列不足 130 像素时改为逐行堆叠
+- “仅看差异”按原始文字逐字符比较；完全一致时明确说明，取消勾选即恢复
+- `blocks/frame.rs`：按组件的实际宽度选择布局
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 宽窄切换后布局改变、筛选保留 | PASS | GPUI 测试 |
+| 纯文本复制包含标题、列名与当前显示的行 | PASS | 同上 |
+| 尾部空白不归并 | PASS | `interactive::tests` |
+| 实窗：正文表格与侧栏堆叠 | PASS | `docs/images/p3-1` |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### 说明
+
+- 宽度取自上一帧，首次显示或改变宽度时可能有一帧使用旧布局。
+
+### P3-2 接手入口
+
+- 当前样本的下标使用 `Progress::index`；序列与范围复用 `stepper::render_items`、`render_range`。

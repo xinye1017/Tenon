@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use tenon_core::interactive::Component;
 
-use super::{Block, Progress, lock, stepper};
+use super::{Block, Progress, compare, lock, stepper};
 
 actions!(interactive_block, [Previous, Next]);
 
@@ -59,6 +59,19 @@ impl Handle {
         let _ = self
             .text
             .update(cx, |text, cx| text.invalidate_inline_layout(cx));
+    }
+
+    pub fn is_narrower_than(&self, width: Pixels) -> bool {
+        px(self.block.width.load(Ordering::Relaxed) as f32) < width
+    }
+
+    /// 宽度改变后按新的宽度重新排版。
+    fn set_width(&self, width: Pixels, window: &Window, cx: &mut App) {
+        let width = f32::from(width) as u32;
+        if self.block.width.swap(width, Ordering::Relaxed) != width {
+            let handle = self.clone();
+            window.defer(cx, move |_, cx| handle.remeasure(cx));
+        }
     }
 
     pub fn button(&self, name: &'static str) -> Button {
@@ -114,6 +127,7 @@ pub(super) fn render(
     let progress = block.progress();
     let content = match component {
         Component::Stepper(stepper) => stepper::render(stepper, progress, &handle, cx),
+        Component::Compare(compare) => compare::render(compare, progress, &handle, cx),
         _ => Content {
             body: component
                 .initial_text()
@@ -182,6 +196,10 @@ pub(super) fn render(
                 })),
         )
         .children(content.body)
+        .on_prepaint({
+            let handle = handle.clone();
+            move |bounds, window, cx| handle.set_width(bounds.size.width, window, cx)
+        })
         .child(
             h_flex()
                 .w_full()
