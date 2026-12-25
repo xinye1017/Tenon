@@ -1119,6 +1119,24 @@ fn only_one_window_moves_at_a_time() {
     assert!(other.recover_move(&vault.workspace).is_ok());
 }
 
+/// 系统把目标路径当作以零结尾的字符串；长度恰好填满缓冲区时也必须正确。
+#[cfg(windows)]
+#[test]
+fn file_names_of_every_length_move() {
+    let vault = move_vault(&[]);
+    for length in 1..=40 {
+        let name = format!("{}.md", "长".repeat(length));
+        let (from, to) = (
+            Path::new("收件箱").join(&name),
+            Path::new("算法").join(&name),
+        );
+        fs::write(vault.workspace.root().join(&from), "正文").unwrap();
+        let opened = moves::open_for_test(&vault.workspace, &from, &to).unwrap();
+        opened.rename().unwrap();
+        assert!(vault.workspace.root().join(&to).exists(), "{length}");
+    }
+}
+
 /// 用 `--release -- --ignored --nocapture` 运行，结果记录在 `docs/performance.md`。
 #[test]
 #[ignore = "一万篇笔记的耗时测量"]

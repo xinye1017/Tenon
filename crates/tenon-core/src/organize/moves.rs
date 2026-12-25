@@ -496,7 +496,8 @@ mod disk {
         /// 由系统保证不覆盖。目标文件夹已由句柄固定，这里的路径仍指向核验过的那一个。
         pub fn rename(&self) -> Result<()> {
             let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-            let bytes = (header + self.target.len() * 2).max(size_of::<FILE_RENAME_INFO>());
+            // 系统按以零结尾的字符串读取文件名，因此多留一个字符。
+            let bytes = (header + (self.target.len() + 1) * 2).max(size_of::<FILE_RENAME_INFO>());
             // `u64` 保证结构所需的对齐；内容为零，因此 `ReplaceIfExists` 是 FALSE。
             let mut buffer = vec![0_u64; bytes.div_ceil(8)];
             let info: *mut FILE_RENAME_INFO = buffer.as_mut_ptr().cast();
