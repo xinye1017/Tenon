@@ -1,4 +1,7 @@
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use gpui_kit::{
     base::text::TextViewStyle,
@@ -12,6 +15,7 @@ use tenon_core::theme::{Color, Markdown, Theme};
 /// 文档与 AI 消息共用的排版样式。
 #[derive(Clone)]
 pub struct ReadingStyle {
+    revision: usize,
     pub max_width: Pixels,
     font: Font,
     font_size: Pixels,
@@ -24,6 +28,11 @@ impl Global for ReadingStyle {}
 impl ReadingStyle {
     pub fn global(cx: &App) -> &Self {
         cx.global()
+    }
+
+    /// 每次应用主题后改变，用于判断正文是否需要重新排版。
+    pub fn revision(&self) -> usize {
+        self.revision
     }
 
     pub fn text(&self) -> TextViewStyle {
@@ -144,7 +153,9 @@ fn reading_style(theme: &Theme, rem_size: Pixels) -> ReadingStyle {
 
     let mut font = font(font_family(&body.font_family));
     font.fallbacks = Some(FontFallbacks::from_fonts(body.cjk_fallback.clone()));
+    static REVISION: AtomicUsize = AtomicUsize::new(0);
     ReadingStyle {
+        revision: REVISION.fetch_add(1, Ordering::Relaxed),
         max_width: px(body.max_width.0),
         font,
         font_size: px(body.font_size.0),

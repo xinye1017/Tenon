@@ -5,10 +5,16 @@ mod fatal;
 mod layout;
 mod themes;
 
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::*;
-use tenon_core::settings::data_directory;
+use tenon_core::{
+    settings::data_directory,
+    watcher::{Changes, WorkspaceWatcher},
+};
 
 const DEFAULT_SIZE: Size<Pixels> = size(px(1280.), px(820.));
 const MINIMUM_SIZE: Size<Pixels> = size(px(720.), px(480.));
@@ -23,6 +29,17 @@ fn window_bounds(cx: &App) -> WindowBounds {
         )
     });
     WindowBounds::centered(None, size, cx)
+}
+
+/// 监听目录。测试中不启动：监听线程会从 GPUI 测试调度器之外唤醒任务。
+fn watch(
+    root: &Path,
+) -> tenon_core::Result<(Option<WorkspaceWatcher>, async_channel::Receiver<Changes>)> {
+    if cfg!(test) {
+        return Ok((None, async_channel::bounded(1).1));
+    }
+    let (watcher, changes) = WorkspaceWatcher::start(root)?;
+    Ok((Some(watcher), changes))
 }
 
 fn main() {

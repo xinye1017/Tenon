@@ -7044,6 +7044,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.24",
  "toml 0.9.12+spec-1.1.0",

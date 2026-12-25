@@ -9,6 +9,7 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 use crate::{
     Result,
+    anchor::{DocumentId, Revision},
     document::read_document,
     links::{WIKI_SCHEME, is_image, resolve_image},
     workspace::Workspace,
@@ -59,6 +60,8 @@ pub struct Heading {
 /// 一次读取得到的只读文档。`source` 与磁盘内容一致，`display` 只用于渲染。
 #[derive(Debug, Clone, Default)]
 pub struct Document {
+    pub id: DocumentId,
+    pub revision: Revision,
     pub source: String,
     pub display: String,
     pub headings: Vec<Heading>,
@@ -79,9 +82,15 @@ impl Document {
     pub fn load(workspace: &Workspace, path: &Path) -> Result<Self> {
         workspace.ensure_inside(path)?;
         let source = read_document(path)?;
-        Ok(Self::prepare(source, |url| {
-            resolve_image(workspace, path, url)
-        }))
+        let mut document = Self::prepare(source, |url| resolve_image(workspace, path, url));
+        document.id = DocumentId {
+            workspace: workspace.root().to_owned(),
+            path: path
+                .strip_prefix(workspace.root())
+                .unwrap_or(path)
+                .to_owned(),
+        };
+        Ok(document)
     }
 
     /// 把 GPUI Kit 不认识的双链、提示块标题和被拒绝的图片改写为标准 Markdown。
@@ -139,6 +148,8 @@ impl Document {
             *range = shown;
         }
         Self {
+            id: DocumentId::default(),
+            revision: Revision::of(&source),
             headings: outline(titles),
             source,
             display,
@@ -147,7 +158,6 @@ impl Document {
         }
     }
 
-    /// 把显示文本的范围换算为原文范围；落在改写处时扩展到整个原始语法。
     /// 可以先单独显示的开头部分，在顶层标题前截断；没有合适位置时返回 `None`。
     pub fn opening(&self, limit: usize) -> Option<&str> {
         if self.display.len() <= limit {
@@ -163,10 +173,16 @@ impl Document {
             .map(|start| &self.display[..start])
     }
 
+    /// 把显示文本的范围换算为原文范围；落在改写处时扩展到整个原始语法。
     pub fn source_range(&self, display: Range<usize>) -> Range<usize> {
         let start = self.source_offset(display.start, false);
         let end = self.source_offset(display.end, true);
         start..end.max(start)
+    }
+
+    /// 原文位置对应的显示位置；落在改写处时取改写结果的起点。
+    pub fn display_offset(&self, source: usize) -> usize {
+        display_offset(&self.edits, source)
     }
 
     fn source_offset(&self, offset: usize, end: bool) -> usize {
@@ -383,6 +399,11 @@ fn escape(text: &str) -> String {
 /// 改写内容之外的原文位置在显示文本中的位置。
 fn display_offset(edits: &[Edit], offset: usize) -> usize {
     let next = edits.partition_point(|edit| edit.source.end <= offset);
+    if let Some(edit) = edits.get(next)
+        && edit.source.start < offset
+    {
+        return edit.display.start;
+    }
     match next.checked_sub(1).map(|index| &edits[index]) {
         Some(edit) => edit.display.end + (offset - edit.source.end),
         None => offset,
