@@ -1339,3 +1339,9 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 - PASS：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo clippy -p tenon-desktop --features bench --locked -- -D warnings`、`cargo build --release --locked`。隔离本机 Claude 配置环境变量后，`cargo test --workspace --locked --no-fail-fast` 为 291 通过、0 失败、11 忽略。保留真实热键注册与释放检查并验证默认键被占用的系统错误。
 - PASS：四组 Release CLI 回测，含预期拒绝的误分反例。Windows Release 隔离工作区两篇笔记，确认一项只新增一个决定，路径、哈希与修改时间不变。
 - NOT RUN：用户推迟真实 Provider 测试，专用服务未选定，完整 V9 待实测。G11 未完整通过。下一入口是补验 V9 和 H06，不推进 Phase 07。
+
+## P7-0 智能文档任务书与边界
+
+P6-5 #56、P6-6 #57 的 Windows CI 均已通过。按 Drive 第 9 节确定 G13，复用原生编辑器、预览和 Skill，不启动 Phase 08。
+
+按用户要求连续编码，不为该包单独跑全量测试。手工验收及真实 Agent 均为 NOT RUN。下一入口：P7-1。
