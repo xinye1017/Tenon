@@ -5,7 +5,8 @@
 | M0 依赖与协议 Spike | 完成 | 通过；需要登录和真机的项目见“待用户验证” |
 | M1 工作台与文件树 | 完成 | 通过 |
 | M2 Markdown 阅读 | 完成 | 通过 |
-| M3–M6 | 未开始 | — |
+| M3 主题 | 完成 | 通过 |
+| M4a–M6 | 未开始 | — |
 
 用户决定：
 
@@ -128,3 +129,37 @@
 
 - 阅读样式目前来自 GPUI Kit 默认主题；`spikes/native-shell/src/theme.rs` 有 TOML 映射原型。
 - 正文宽度是 `reader.rs` 的 `CONTENT_WIDTH`，应改由主题提供。
+
+## M3（2026-12-25）
+
+### 交付
+
+- `tenon-core::theme`：主题 schema、校验、内置与用户主题管理；`schemas/theme-v1.schema.json`
+- `tenon-ui::theme`：映射到 GPUI Kit 主题；`ReadingStyle` 供阅读器和 M4 的 AI 消息共用
+- `themes/`：Paper（默认）、Light、Dark，编译进程序
+- 主题菜单：切换、复制并编辑、导入、导出；用户主题在 `%APPDATA%\Tenon\themes`
+- 删除 `spikes/native-shell` 与 `scripts/m0-bench.ps1`，需要时从提交 `5bba692` 取回
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 三个主题切换，包括代码高亮 | PASS | 截图在 `docs/images/m3/`，作为视觉对照样例 |
+| 手工修改 TOML 后即时生效，保持滚动位置 | PASS | |
+| 无效主题提示行列位置并保留旧样式 | PASS | |
+| 省略字段取 Light 或 Dark 的值；数值范围校验 | PASS | 自动测试 |
+| schema 与代码字段一致 | PASS | 自动测试 |
+| 切换主题不改动工作区文件 | PASS | 哈希 |
+| 导入、导出的系统文件对话框 | NOT RUN | 导入逻辑有自动测试 |
+| 自动像素对比 | NOT RUN | 未实现；软件渲染的结果不适合作为基准 |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### 踩坑
+
+- `ThemeConfig::mode` 不会切换代码高亮，必须同时设置 `highlight`。
+- Windows 默认没有关联 `.toml`，“编辑主题文件”直接使用记事本。
+
+### M4a 接手入口
+
+- `spikes/agent-transport` 的 Job Object 与 stdio 传输移入 `crates/tenon-ai` 后删除。
+- 右侧栏是 `apps/desktop/src/app.rs` 的 `render_assistant`；消息用 `ReadingStyle` 渲染。

@@ -27,6 +27,8 @@ codex login
 
 ## B. 界面
 
+以下步骤需要 M0 的提交（`git switch --detach 5bba692` 后重新构建），界面原型已在 M3 删除。
+
 运行 `.\target\release\m0-native-shell.exe`。
 
 1. **输入法**：在右下输入框用常用的中文输入法输入一句话。候选框应紧跟光标；换行后仍跟随；Esc 可取消组字。

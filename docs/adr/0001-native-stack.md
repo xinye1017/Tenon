@@ -35,7 +35,7 @@
 
 ## 影响
 
-- 升级 GPUI 必须与 GPUI Kit 一起进行，并重跑 `scripts/m0-bench.ps1` 与 `docs/m0-manual-checklist.md`。
+- 升级 GPUI 必须与 GPUI Kit 一起进行，并重新测量性能、重做人工验证。
 - `use gpui_kit::*` 会遮蔽标准的 `#[test]`，测试模块需要显式导入。
 - 首次 release 构建约 4–5 分钟（thin LTO、单 codegen unit）。
 - 1280×800 的默认窗口在 1600×1200、150% 缩放的屏幕上会超出可视区域；M1 需要按显示器可用区域限制窗口尺寸。

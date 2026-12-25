@@ -1,5 +1,6 @@
 use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
+use crate::theme::ReadingStyle;
 use gpui_kit::{
     base::text::{
         CodeBlock, MarkdownExtensions, MarkdownNode, RangeHighlight, TextView, TextViewState,
@@ -36,7 +37,6 @@ actions!(
 
 const FIND_CONTEXT: &str = "ReaderFind";
 const MAX_MATCHES: usize = 5_000;
-const CONTENT_WIDTH: Pixels = px(820.);
 const OUTLINE_WIDTH: Pixels = px(220.);
 const FRONT_MATTER: &str = "front-matter";
 
@@ -405,8 +405,13 @@ impl Reader {
     fn render_text(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let images = self.images.clone();
         let reader = cx.weak_entity();
-        TextView::new(&self.text)
+        let style = ReadingStyle::global(cx);
+        style
+            .apply(TextView::new(&self.text))
+            .style(style.text())
             .pt_4()
+            // 给滚动条留出位置，避免遮住代码块按钮。
+            .pr_4()
             .selectable(true)
             .scrollable(true)
             .markdown_extensions(self.extensions.clone())
@@ -452,7 +457,7 @@ impl Render for Reader {
                             .child(
                                 div()
                                     .size_full()
-                                    .max_w(CONTENT_WIDTH)
+                                    .max_w(ReadingStyle::global(cx).max_width)
                                     .child(self.render_text(cx)),
                             )
                             .context_menu(move |menu, _, cx| {

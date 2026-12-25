@@ -20,4 +20,6 @@ pub enum Error {
     Watch { path: PathBuf, message: String },
     #[error("设置文件 {} 无效：{message}", path.display())]
     InvalidSettings { path: PathBuf, message: String },
+    #[error("主题 {} 无效：{message}", path.display())]
+    InvalidTheme { path: PathBuf, message: String },
 }

@@ -8,6 +8,7 @@
 
 ```powershell
 cargo build --release --locked
+# 脚本只存在于 M0 提交 5bba692
 powershell -File scripts/m0-bench.ps1
 ```
 

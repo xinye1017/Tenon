@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tenon theme v1",
+  "description": "省略的字段取内置 Light（dark = false）或 Dark（dark = true）的值。",
+  "required": [
+    "schema_version"
+  ],
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string"
+    },
+    "dark": {
+      "type": "boolean"
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "font_family": {
+          "type": "string",
+          "description": "system 表示系统界面字体"
+        },
+        "background": {
+          "$ref": "#/$defs/color"
+        },
+        "panel": {
+          "$ref": "#/$defs/color"
+        },
+        "foreground": {
+          "$ref": "#/$defs/color"
+        },
+        "muted": {
+          "$ref": "#/$defs/color"
+        },
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "accent_foreground": {
+          "$ref": "#/$defs/color"
+        },
+        "border": {
+          "$ref": "#/$defs/color"
+        },
+        "selection": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "markdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "font_family": {
+              "type": "string",
+              "description": "system 表示系统界面字体"
+            },
+            "cjk_fallback": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "font_size": {
+              "type": "number",
+              "minimum": 8,
+              "maximum": 72
+            },
+            "line_height": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 3
+            },
+            "max_width": {
+              "type": "number",
+              "minimum": 320,
+              "maximum": 2400
+            },
+            "paragraph_spacing": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 120
+            }
+          }
+        },
+        "heading": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "h1": {
+              "$ref": "#/$defs/heading"
+            },
+            "h2": {
+              "$ref": "#/$defs/heading"
+            },
+            "h3": {
+              "$ref": "#/$defs/heading"
+            },
+            "h4": {
+              "$ref": "#/$defs/heading"
+            },
+            "h5": {
+              "$ref": "#/$defs/heading"
+            },
+            "h6": {
+              "$ref": "#/$defs/heading"
+            }
+          }
+        },
+        "quote": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "foreground": {
+              "$ref": "#/$defs/color"
+            },
+            "border": {
+              "$ref": "#/$defs/color"
+            }
+          }
+        },
+        "table": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "border": {
+              "$ref": "#/$defs/color"
+            },
+            "header_background": {
+              "$ref": "#/$defs/color"
+            }
+          }
+        },
+        "code": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "font_family": {
+              "type": "string"
+            },
+            "font_size": {
+              "type": "number",
+              "minimum": 8,
+              "maximum": 72
+            },
+            "background": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 32
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "color": {
+      "type": "string",
+      "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+    },
+    "heading": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "font_size": {
+          "type": "number",
+          "minimum": 8,
+          "maximum": 72
+        },
+        "font_weight": {
+          "type": "number",
+          "minimum": 100,
+          "maximum": 900
+        },
+        "spacing_before": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "spacing_after": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 120
+        }
+      }
+    }
+  }
+}

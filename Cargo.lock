@@ -3860,17 +3860,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "m0-native-shell"
-version = "0.1.0-alpha"
-dependencies = [
- "anyhow",
- "gpui-kit",
- "serde",
- "toml 0.9.12+spec-1.1.0",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6545,6 +6534,7 @@ dependencies = [
  "notify",
  "percent-encoding",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "toml 0.9.12+spec-1.1.0",

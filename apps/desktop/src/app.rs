@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::themes::{self, Themes, ThemesEvent};
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
@@ -15,6 +16,7 @@ use tenon_core::{
     links::{LinkTarget, resolve_link},
     markdown,
     settings::Settings,
+    theme::ThemeStore,
     watcher::{Changes, WorkspaceWatcher},
     workspace::{EntryKind, Workspace, is_markdown},
 };
@@ -44,6 +46,7 @@ pub fn init(cx: &mut App) {
 pub struct Tenon {
     data_directory: PathBuf,
     settings: Settings,
+    themes: Entity<Themes>,
     session: Option<Session>,
     notice: Option<SharedString>,
     choices: Option<Choices>,
@@ -139,15 +142,37 @@ impl Tenon {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (settings, notice) = match Settings::load(&data_directory) {
+        let (settings, mut notice) = match Settings::load(&data_directory) {
             Ok(settings) => (settings, None),
             Err(error) => (Settings::default(), Some(error.to_string().into())),
         };
+        let store = ThemeStore::new(&data_directory);
+        let theme = settings.theme.clone();
+        let themes = cx.new(|cx| {
+            let (themes, error) = Themes::new(store, theme, cx);
+            notice = notice.take().or(error);
+            themes
+        });
+        cx.subscribe(&themes, |this, _, event, cx| match event {
+            ThemesEvent::Selected(id) => {
+                this.notice = None;
+                this.settings.theme = id.clone();
+                this.save_settings(cx);
+                cx.notify();
+            }
+            ThemesEvent::Reloaded => {
+                this.notice = None;
+                cx.notify();
+            }
+            ThemesEvent::Failed(message) => this.show_notice(message.to_string(), cx),
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut this = Self {
             data_directory,
             settings,
+            themes,
             session: None,
             notice,
             choices: None,
@@ -517,6 +542,7 @@ impl Tenon {
                 self.reader()
                     .map(|reader| reader::outline_button(&reader, cx)),
             )
+            .child(themes::menu_button(&self.themes))
             .child(
                 Button::new("open-folder")
                     .ghost()
