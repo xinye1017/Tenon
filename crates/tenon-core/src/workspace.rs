@@ -124,6 +124,16 @@ impl Workspace {
         Ok(true)
     }
 
+    /// 能否新建这个名称的文件夹：Windows 接受它，并且文件树会显示它。
+    pub(crate) fn accepts_folder(&self, name: &str) -> bool {
+        crate::capture::file_name(name) == name
+            && !name.starts_with('.')
+            && !self
+                .excluded
+                .iter()
+                .any(|excluded| excluded.eq_ignore_ascii_case(name))
+    }
+
     pub(crate) fn is_hidden(&self, name: &str, metadata: &Metadata) -> bool {
         name.starts_with('.')
             || has_hidden_attribute(metadata)

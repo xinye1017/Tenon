@@ -27,13 +27,16 @@ pub struct Source {
     pub recursive: bool,
 }
 
-/// 已有的目标文件夹。规则与模型只能使用 `id`。
+/// 目标文件夹。规则与模型只能使用 `id`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub id: String,
     pub path: PathBuf,
     pub name: String,
+    /// 用户要求新建的文件夹；移动笔记时才建立。
+    #[serde(default)]
+    pub new: bool,
 }
 
 impl Scope {
@@ -75,9 +78,35 @@ impl Scope {
                 || path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
             ),
+            new: false,
         });
         self.revision += 1;
         id
+    }
+
+    /// 把用户填写的位置作为目标，不存在的文件夹在移动时新建。这里不写入工作区。
+    pub fn add_new_target(&mut self, workspace: &Workspace, text: &str) -> Result<(), String> {
+        let names: Vec<_> = text.trim().split(['/', '\\']).map(str::trim).collect();
+        if names.contains(&"") {
+            return Err("请填写工作区内的文件夹，例如“算法/动态规划”".into());
+        }
+        let path: PathBuf = names.into_iter().collect();
+        if missing_folders(workspace, &path)?.is_empty() {
+            return Err("这个文件夹已经存在，请在列表中选择".into());
+        }
+        let text = relative_text(&path).to_lowercase();
+        if let Some(same) = self
+            .targets
+            .iter()
+            .find(|target| relative_text(&target.path).to_lowercase() == text)
+        {
+            return Err(format!("“{}”已在目标中", relative_text(&same.path)));
+        }
+        let id = self.add_target(&path);
+        for target in &mut self.targets {
+            target.new |= target.id == id;
+        }
+        Ok(())
     }
 
     pub fn remove_target(&mut self, id: &str) {
@@ -143,6 +172,47 @@ impl Source {
             || note.parent() == Some(&self.path)
             || self.recursive && note.starts_with(&self.path)
     }
+}
+
+/// `path` 中还不存在的各级文件夹，上级在前。名称不可用、经过链接或只有大小写不同时说明原因。
+pub(super) fn missing_folders(workspace: &Workspace, path: &Path) -> Result<Vec<PathBuf>, String> {
+    if !is_plain(path) || path.as_os_str().is_empty() {
+        return Err("请填写工作区内的文件夹，例如“算法/动态规划”".into());
+    }
+    let mut missing = Vec::new();
+    let mut parent = PathBuf::new();
+    for component in path.components() {
+        let name = component.as_os_str().to_string_lossy();
+        let current = parent.join(component);
+        if missing.is_empty() {
+            let entries = std::fs::read_dir(workspace.root().join(&parent))
+                .map_err(|error| format!("无法读取 {}：{error}", parent.display()))?;
+            let lower = name.to_lowercase();
+            let same = entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .find(|entry| entry.to_lowercase() == lower);
+            match same {
+                Some(same) if same != name => {
+                    return Err(format!("已有只是大小写不同的“{same}”"));
+                }
+                Some(_) => {
+                    let absolute = workspace.root().join(&current);
+                    if workspace.ensure_inside(&absolute).is_err() || !absolute.is_dir() {
+                        return Err(format!("“{name}”是链接或文件，不能作为文件夹"));
+                    }
+                }
+                None => missing.push(current.clone()),
+            }
+        } else {
+            missing.push(current.clone());
+        }
+        if !missing.is_empty() && !workspace.accepts_folder(&name) {
+            return Err(format!("“{name}”不能用作文件夹名称"));
+        }
+        parent = current;
+    }
+    Ok(missing)
 }
 
 /// 只含普通名称的相对路径。

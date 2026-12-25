@@ -726,6 +726,10 @@ fn move_vault(extra: &[(&str, &str)]) -> Vault {
 }
 
 fn plan(vault: &Vault, permitted: impl Fn(&Path) -> bool) -> Plan {
+    plan_without(vault, permitted, &[])
+}
+
+fn plan_without(vault: &Vault, permitted: impl Fn(&Path) -> bool, omitted: &[&str]) -> Plan {
     let survey = Survey::scan(&vault.workspace, permitted, &AtomicBool::new(false)).unwrap();
     Plan::new(
         &vault.workspace,
@@ -733,6 +737,10 @@ fn plan(vault: &Vault, permitted: impl Fn(&Path) -> bool) -> Plan {
         &vault.records,
         &vault.scope,
         &survey,
+        &omitted.iter().map(|name| note(name)).collect(),
+        &Store::new(&vault.directory.path().join("data"), &vault.workspace)
+            .ledger()
+            .unwrap(),
     )
 }
 
@@ -798,9 +806,14 @@ fn wiki_links_collisions_and_html_are_checked_in_both_directions() {
     };
     assert_eq!(problems("唯一"), "");
     assert_eq!(problems("按路径"), "移动后“收件箱/按路径”会失效");
-    // 同目录优先的引用不受影响，另一处引用会出现歧义。
-    assert_eq!(problems("重名"), "移动后“重名”会有多个同名文件");
-    assert_eq!(problems("旁"), "移动后“重名”会有多个同名文件");
+    // 两篇一起移动后仍在同一文件夹，引用不受影响；只移动一篇则会出现歧义。
+    assert_eq!(problems("重名"), "");
+    assert_eq!(problems("旁"), "");
+    for name in ["重名", "旁"] {
+        let alone = planned(&plan, name).again(&vault.workspace, &survey(&vault));
+        assert_eq!(alone.problems.len(), 1);
+        assert_eq!(alone.problems[0].message, "移动后“重名”会有多个同名文件");
+    }
     assert_eq!(problems("碰撞"), "目标文件夹中已有同名文件");
     assert_eq!(problems("网页"), "无法判断 HTML 中的地址");
     assert_eq!(problems("失效"), "“没有.md”现在就无法打开");
@@ -1117,6 +1130,455 @@ fn only_one_window_moves_at_a_time() {
     assert!(other.allow_moves(false).is_err());
     drop(completed);
     assert!(other.recover_move(&vault.workspace).is_ok());
+}
+
+const LINKED: &[(&str, &str)] = &[
+    ("收件箱/甲.md", "[乙](乙.md)"),
+    ("收件箱/乙.md", "[甲](甲.md) [丙](丙.md)"),
+    ("收件箱/丙.md", "正文"),
+];
+
+/// 归入将要新建的“算法/新/深”，已允许移动。
+fn batch_vault(extra: &[(&str, &str)]) -> (Vault, Store) {
+    let mut vault = move_vault(extra);
+    let store = Store::new(&vault.directory.path().join("data"), &vault.workspace);
+    store.allow_moves(true).unwrap();
+    // 固定样本中有两篇不能移动，这里只看独立的几篇。
+    for name in ["示意", "摘记"] {
+        vault.records.withdraw(&note(name));
+    }
+    let workspace = vault.workspace.clone();
+    vault
+        .scope
+        .add_new_target(&workspace, "算法/新/深")
+        .unwrap();
+    let id = vault.scope.targets.last().unwrap().id.clone();
+    for path in vault.records.decisions.keys().cloned().collect::<Vec<_>>() {
+        vault
+            .records
+            .confirm(&vault.index, &path, Outcome::Target(id.clone()));
+    }
+    (vault, store)
+}
+
+fn movable(plan: &Plan) -> Vec<String> {
+    plan.movable()
+        .map(|item| {
+            item.from
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+fn run_batch(
+    vault: &Vault,
+    store: &Store,
+    plan: &Plan,
+    undoes: Option<&BatchRecord>,
+    progress: impl FnMut(usize),
+) -> crate::Result<Settled> {
+    store.move_batch(
+        &vault.workspace,
+        plan,
+        undoes,
+        &vault.records,
+        &survey(vault),
+        &AtomicBool::new(false),
+        progress,
+    )
+}
+
+fn settle(vault: &mut Vault, store: &Store, settled: Settled) -> BatchRecord {
+    let record = settled.record.clone();
+    for moved in &record.moves {
+        vault.records.follow_move(moved);
+    }
+    store.save_records(&vault.records).unwrap();
+    store.finish_batch(settled).unwrap();
+    assert!(!store.has_pending_move());
+    record
+}
+
+/// 全部文件的相对路径与内容。
+fn contents(vault: &Vault) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, directory: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().to_owned();
+            if path.is_dir() {
+                found.insert(name, Vec::new());
+                visit(root, &path, found);
+            } else {
+                found.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    visit(vault.workspace.root(), vault.workspace.root(), &mut found);
+    found
+}
+
+/// 在完成 `count` 篇后让移动崩溃。
+fn crash_after(
+    vault: &Vault,
+    store: &Store,
+    plan: &Plan,
+    undoes: Option<&BatchRecord>,
+    count: usize,
+) {
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_batch(vault, store, plan, undoes, |done| {
+            assert_ne!(done, count, "模拟中断");
+        })
+    }));
+    assert!(crashed.is_err());
+}
+
+fn recovered(store: &Store, vault: &Vault) -> Settled {
+    match store.recover_batch(&vault.workspace, false).unwrap() {
+        BatchRecovery::Settled(settled) => *settled,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn linked_notes_move_and_return_as_one_batch() {
+    let (mut vault, store) = batch_vault(LINKED);
+    let before = contents(&vault);
+    let decisions = vault.records.decisions.clone();
+    let plan = plan(&vault, |_| true);
+    assert_eq!(movable(&plan), ["丙", "乙", "无引用", "甲"]);
+    assert_eq!(
+        plan.folders,
+        [
+            Path::new("算法").join("新"),
+            Path::new("算法").join("新").join("深")
+        ]
+    );
+    assert_eq!(contents(&vault), before);
+
+    let mut seen = Vec::new();
+    let settled = run_batch(&vault, &store, &plan, None, |done| seen.push(done)).unwrap();
+    assert_eq!(settled.stopped, None);
+    assert_eq!(seen, [1, 2, 3, 4]);
+    assert_eq!(
+        (settled.stopped.as_ref(), settled.remaining.len()),
+        (None, 0)
+    );
+    let batch = settle(&mut vault, &store, settled);
+    assert!(vault.path("算法/新/深/甲.md").exists());
+    assert!(vault.records.decisions.is_empty());
+    assert!(
+        batch
+            .broken_links(&vault.workspace, &survey(&vault))
+            .is_empty()
+    );
+    assert_eq!(
+        store.ledger().unwrap().batches,
+        std::slice::from_ref(&batch)
+    );
+
+    let undo = batch.undo_plan(&vault.workspace, &survey(&vault));
+    assert_eq!(movable(&undo), ["甲", "无引用", "乙", "丙"]);
+    let settled = run_batch(&vault, &store, &undo, Some(&batch), |_| {}).unwrap();
+    assert_eq!(settled.removed.len(), 2);
+    settle(&mut vault, &store, settled);
+    assert_eq!(contents(&vault), before);
+    assert_eq!(vault.records.decisions, decisions);
+    assert!(store.ledger().unwrap().batches.is_empty());
+}
+
+#[test]
+fn removing_one_note_rechecks_the_rest() {
+    let (vault, store) = batch_vault(LINKED);
+    // 甲指向乙，乙指向丙：去掉丙，乙和甲都不能移动。
+    let plan = plan_without(&vault, |_| true, &["丙"]);
+    assert_eq!(movable(&plan), ["无引用"]);
+    // 确认后新增引用，整份计划失效。
+    fs::write(vault.path("新.md"), "[原文](收件箱/无引用.md)").unwrap();
+    let before = contents(&vault);
+    assert!(run_batch(&vault, &store, &plan, None, |_| {}).is_err());
+    assert_eq!(contents(&vault), before);
+    assert!(!store.has_pending_move());
+}
+
+#[test]
+fn notes_with_the_same_name_cannot_share_a_target() {
+    let mut vault = move_vault(&[("收件箱/子/无引用.md", "另一篇")]);
+    vault.scope.set_source(Path::new("收件箱"), true);
+    vault.scan();
+    let nested = Path::new("收件箱").join("子").join("无引用.md");
+    vault.records.confirm(&vault.index, &nested, target("算法"));
+    let plan = plan(&vault, |_| true);
+    let same: Vec<_> = plan
+        .items
+        .iter()
+        .filter(|item| item.from.ends_with("无引用.md"))
+        .collect();
+    assert_eq!(same.len(), 2);
+    assert!(same.iter().all(|item| !item.is_movable()));
+}
+
+#[test]
+fn new_folders_need_a_safe_unused_name() {
+    let mut vault = move_vault(&[("Notes/a.md", "正文"), ("文件.txt", "")]);
+    let workspace = vault.workspace.clone();
+    for name in [
+        "",
+        "..",
+        "../外",
+        "C:/外",
+        "/外",
+        "算法",
+        "notes/新",
+        "CON",
+        "算法/NUL.txt",
+        "新.",
+        "新*",
+        ".隐藏",
+        "文件.txt/新",
+    ] {
+        assert!(
+            vault.scope.add_new_target(&workspace, name).is_err(),
+            "{name}"
+        );
+    }
+    vault.scope.add_new_target(&workspace, "Notes/New").unwrap();
+    assert!(vault.scope.add_new_target(&workspace, "Notes/NEW").is_err());
+    assert!(vault.scope.targets.last().unwrap().new);
+    assert!(!vault.path("Notes/New").exists());
+}
+
+#[test]
+fn a_failure_stops_the_batch_and_reports_what_moved() {
+    let (mut vault, store) = batch_vault(LINKED);
+    let before = contents(&vault);
+    let plan = plan(&vault, |_| true);
+    let late = vault.path("算法/新/深/无引用.md");
+    let settled = run_batch(&vault, &store, &plan, None, |done| {
+        if done == 2 {
+            fs::write(&late, "竞争者").unwrap();
+        }
+    })
+    .unwrap();
+    assert!(settled.stopped.as_ref().unwrap().contains("目标已存在"));
+    assert_eq!(settled.record.moves.len(), 2);
+    assert_eq!(settled.remaining.len(), 2);
+    let batch = settle(&mut vault, &store, settled);
+    assert_eq!(fs::read_to_string(&late).unwrap(), "竞争者");
+    assert!(vault.path("收件箱/无引用.md").exists());
+
+    // 新文件夹中有别人的文件：笔记移回，文件夹保留。
+    let undo = batch.undo_plan(&vault.workspace, &survey(&vault));
+    let settled = run_batch(&vault, &store, &undo, Some(&batch), |_| {}).unwrap();
+    assert!(settled.removed.is_empty());
+    settle(&mut vault, &store, settled);
+    assert_eq!(fs::read_to_string(&late).unwrap(), "竞争者");
+    fs::remove_dir_all(vault.path("算法/新")).unwrap();
+    assert_eq!(contents(&vault), before);
+}
+
+#[test]
+fn stopping_leaves_the_rest_in_place() {
+    let (mut vault, store) = batch_vault(LINKED);
+    let plan = plan(&vault, |_| true);
+    let cancelled = AtomicBool::new(false);
+    let settled = store
+        .move_batch(
+            &vault.workspace,
+            &plan,
+            None,
+            &vault.records,
+            &survey(&vault),
+            &cancelled,
+            |_| cancelled.store(true, std::sync::atomic::Ordering::Relaxed),
+        )
+        .unwrap();
+    assert_eq!(
+        (settled.record.moves.len(), settled.remaining.len()),
+        (1, 3)
+    );
+    settle(&mut vault, &store, settled);
+    assert_eq!(vault.records.decisions.len(), 3);
+}
+
+#[test]
+fn interrupted_batches_are_settled_from_the_journal() {
+    // 移动到一半：已完成的登记，其余留在原处，不继续执行。
+    let (mut vault, store) = batch_vault(LINKED);
+    let before = contents(&vault);
+    let plan_all = plan(&vault, |_| true);
+    crash_after(&vault, &store, &plan_all, None, 2);
+    assert!(store.clear().is_err());
+    assert!(run_batch(&vault, &store, &plan_all, None, |_| {}).is_err());
+    let middle = contents(&vault);
+    let settled = recovered(&store, &vault);
+    assert_eq!(
+        (settled.record.moves.len(), settled.remaining.len()),
+        (2, 2)
+    );
+    // 登记之后、清除之前再次中断，结果相同。
+    let records = settled.record.clone();
+    drop(settled);
+    let settled = recovered(&store, &vault);
+    assert_eq!(settled.record, records);
+    let batch = settle(&mut vault, &store, settled);
+    assert_eq!(contents(&vault), middle);
+    // 甲的链接暂时失效，如实报告；其余的仍可以继续移动。
+    assert!(
+        !batch
+            .broken_links(&vault.workspace, &survey(&vault))
+            .is_empty()
+    );
+    assert_eq!(movable(&plan(&vault, |_| true)), ["无引用", "甲"]);
+
+    // 继续移动其余的：没有失效的链接，两次移动作为一批撤销。
+    let rest = plan(&vault, |_| true);
+    let settled = run_batch(&vault, &store, &rest, None, |_| {}).unwrap();
+    settle(&mut vault, &store, settled);
+    let batches = store.ledger().unwrap().batches;
+    assert_eq!(batches.len(), 1);
+    let batch = batches[0].clone();
+    assert_eq!(batch.moves.len(), 4);
+    assert!(
+        batch
+            .broken_links(&vault.workspace, &survey(&vault))
+            .is_empty()
+    );
+    assert_eq!(
+        movable(&batch.undo_plan(&vault.workspace, &survey(&vault))).len(),
+        4
+    );
+
+    // 撤销到一半中断：剩下的仍可以撤销，文件夹在最后删除。
+    let undo = batch.undo_plan(&vault.workspace, &survey(&vault));
+    crash_after(&vault, &store, &undo, Some(&batch), 1);
+    let settled = recovered(&store, &vault);
+    settle(&mut vault, &store, settled);
+    let rest = store.ledger().unwrap().batches[0].clone();
+    assert_eq!((rest.moves.len(), rest.folders.len()), (3, 2));
+    let undo = rest.undo_plan(&vault.workspace, &survey(&vault));
+    let settled = run_batch(&vault, &store, &undo, Some(&rest), |_| {}).unwrap();
+    settle(&mut vault, &store, settled);
+    assert_eq!(contents(&vault), before);
+}
+
+#[test]
+fn unlogged_steps_are_judged_by_what_is_on_disk() {
+    // 改名后没有写下结果。清单依次为：开始、两个文件夹、即将移动、已移动。
+    let (vault, store) = batch_vault(LINKED);
+    let plan_all = plan(&vault, |_| true);
+    crash_after(&vault, &store, &plan_all, None, 1);
+    store.cut_journal(4);
+    assert_eq!(recovered(&store, &vault).record.moves.len(), 1);
+    // 不能判断时保留现场，由用户决定。
+    let moved = vault.path("算法/新/深/丙.md");
+    fs::write(&moved, "改动").unwrap();
+    assert!(matches!(
+        store.recover_batch(&vault.workspace, false).unwrap(),
+        BatchRecovery::Hold { paths: Some(_), .. }
+    ));
+    let BatchRecovery::Settled(settled) = store.recover_batch(&vault.workspace, true).unwrap()
+    else {
+        panic!();
+    };
+    assert_eq!(
+        (settled.record.moves.len(), settled.remaining.len()),
+        (0, 4)
+    );
+    assert_eq!(fs::read_to_string(&moved).unwrap(), "改动");
+    drop(settled);
+    store.allow_moves(false).unwrap();
+    assert!(matches!(
+        store.recover_batch(&vault.workspace, false).unwrap(),
+        BatchRecovery::Hold { .. }
+    ));
+
+    // 新建文件夹后没有写下：不能证明是自己建的，因此不会删除。
+    let (mut vault, store) = batch_vault(&[]);
+    let plan_all = plan(&vault, |_| true);
+    crash_after(&vault, &store, &plan_all, None, 1);
+    store.cut_journal(2);
+    fs::rename(vault.path("算法/新/深/无引用.md"), vault.path(FROM)).unwrap();
+    let settled = recovered(&store, &vault);
+    assert_eq!(settled.record.folders.len(), 1);
+    let batch = settle(&mut vault, &store, settled);
+    let undo = batch.undo_plan(&vault.workspace, &survey(&vault));
+    let settled = run_batch(&vault, &store, &undo, Some(&batch), |_| {}).unwrap();
+    settle(&mut vault, &store, settled);
+    assert!(vault.path("算法/新/深").exists());
+}
+
+#[test]
+fn undoing_a_batch_leaves_changed_notes_and_lists_why() {
+    let (mut vault, store) = batch_vault(LINKED);
+    let plan_all = plan(&vault, |_| true);
+    let settled = run_batch(&vault, &store, &plan_all, None, |_| {}).unwrap();
+    let batch = settle(&mut vault, &store, settled);
+    // 丙被编辑，因此引用它的乙、引用乙的甲也留下；其余照常撤销。
+    fs::write(vault.path("算法/新/深/丙.md"), "改动").unwrap();
+    let undo = batch.undo_plan(&vault.workspace, &survey(&vault));
+    assert_eq!(movable(&undo), ["无引用"]);
+    assert!(
+        undo.items
+            .iter()
+            .filter(|item| !item.is_movable())
+            .all(|item| !item.problems.is_empty())
+    );
+    let settled = run_batch(&vault, &store, &undo, Some(&batch), |_| {}).unwrap();
+    assert!(settled.removed.is_empty());
+    settle(&mut vault, &store, settled);
+    assert_eq!(store.ledger().unwrap().batches[0].moves.len(), 3);
+    assert_eq!(
+        fs::read_to_string(vault.path("算法/新/深/丙.md")).unwrap(),
+        "改动"
+    );
+}
+
+/// 用 `--release -- --ignored --nocapture` 运行。
+#[test]
+#[ignore = "五百篇整批移动的耗时测量"]
+fn five_hundred_notes_in_one_batch() {
+    let (mut vault, store) = batch_vault(&[]);
+    for number in 0..500 {
+        let text = format!(
+            "# 第 {number} 篇\n\n[下一篇](第{}.md)\n",
+            (number + 1) % 500
+        );
+        fs::write(vault.path(&format!("收件箱/第{number}.md")), text).unwrap();
+    }
+    vault.scan();
+    let id = vault.scope.targets.last().unwrap().id.clone();
+    for path in vault.index.notes.keys().cloned().collect::<Vec<_>>() {
+        if path.to_string_lossy().contains('第') {
+            vault
+                .records
+                .confirm(&vault.index, &path, Outcome::Target(id.clone()));
+        }
+    }
+    let start = std::time::Instant::now();
+    let plan = plan(&vault, |_| true);
+    println!("预览 {} 篇: {:?}", movable(&plan).len(), start.elapsed());
+    let start = std::time::Instant::now();
+    let settled = run_batch(&vault, &store, &plan, None, |_| {}).unwrap();
+    println!("移动: {:?}", start.elapsed());
+    assert_eq!(settled.record.moves.len(), 501);
+    let start = std::time::Instant::now();
+    let batch = settle(&mut vault, &store, settled);
+    println!("登记: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    let undo = batch.undo_plan(&vault.workspace, &survey(&vault));
+    println!("撤销预览: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    let settled = run_batch(&vault, &store, &undo, Some(&batch), |_| {}).unwrap();
+    println!("撤销: {:?}", start.elapsed());
+    assert_eq!(
+        (settled.record.moves.len(), settled.removed.len()),
+        (501, 2)
+    );
 }
 
 /// 系统把目标路径当作以零结尾的字符串；长度恰好填满缓冲区时也必须正确。

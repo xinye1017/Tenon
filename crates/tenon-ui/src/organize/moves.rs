@@ -1,4 +1,11 @@
-use std::{path::Path, sync::Arc, sync::atomic::AtomicBool};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use gpui_kit::{
     component::{
@@ -11,7 +18,7 @@ use gpui_kit::{
     *,
 };
 use tenon_core::organize::{
-    Completed, MoveRecord, Recovery, Survey,
+    BatchRecord, BatchRecovery, Completed, MoveRecord, Plan, Recovery, Settled, Survey,
     moves::{Ledger, unsupported},
     plan::{Item, Problem},
 };
@@ -20,17 +27,25 @@ use super::{Organizer, OrganizerEvent, action, section};
 
 /// 最多列出的可撤销的移动。
 const MAX_DONE: usize = 20;
+/// 展开时最多列出的笔记。
+const MAX_ROWS: usize = 500;
 
 /// 等待用户确认的一项；`undoes` 是所撤销的移动。
-pub(super) struct Confirmation {
+struct Confirmation {
     item: Item,
     undoes: Option<MoveRecord>,
 }
 
 impl Confirmation {
-    pub(super) fn new(item: Item, undoes: Option<MoveRecord>) -> Self {
+    fn new(item: Item, undoes: Option<MoveRecord>) -> Self {
         Self { item, undoes }
     }
+}
+
+/// 等待用户确认的一批；`undoes` 是所撤销的一批。
+struct BatchConfirmation {
+    plan: Plan,
+    undoes: Option<BatchRecord>,
 }
 
 #[derive(Default)]
@@ -44,25 +59,59 @@ pub(super) struct State {
     notice: Option<SharedString>,
     /// 等待用户处理的中断；同时暂停新的移动。
     held: Option<SharedString>,
-    /// 刚刚由 Tenon 完成的移动，它引起的文件事件不再使计划失效。
-    own: Option<[std::path::PathBuf; 2]>,
+    /// 刚刚由 Tenon 移动的笔记与所在的文件夹，它们引起的文件事件不再使计划失效。
+    own: BTreeSet<PathBuf>,
+    batch: Option<BatchConfirmation>,
+    /// 整批移动已完成的篇数与总数。
+    progress: Option<(usize, usize)>,
+    cancelled: Arc<AtomicBool>,
+    /// 上一批中没有移动的笔记。
+    remaining: Vec<(PathBuf, PathBuf)>,
+    /// 展开的一批。
+    expanded: Option<String>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        // 不再开始下一篇；已完成的部分在下次打开时登记。
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 impl State {
-    pub(super) fn confirm(&mut self, confirmation: Confirmation) {
+    fn confirm(&mut self, confirmation: Confirmation) {
         self.notice = None;
+        self.batch = None;
         self.confirmation = Some(confirmation);
     }
 
+    pub(super) fn cancel_confirmation(&mut self) {
+        self.confirmation = None;
+        self.batch = None;
+    }
+
+    pub(super) fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
     /// 这批事件是否只来自刚才的移动。只用于保留计划；执行前仍会重新检查。
-    pub(super) fn is_own<'a>(&mut self, mut paths: impl Iterator<Item = &'a Path>) -> bool {
-        let Some(own) = &self.own else {
-            return false;
-        };
-        paths.all(|path| {
-            own.iter()
-                .any(|moved| path == moved || moved.parent() == Some(path))
-        })
+    pub(super) fn is_own<'a>(&self, mut paths: impl Iterator<Item = &'a Path>) -> bool {
+        paths.all(|path| self.own.contains(path))
+    }
+
+    fn expect_changes<'a>(&mut self, root: &Path, paths: impl Iterator<Item = &'a PathBuf>) {
+        self.own.clear();
+        for path in paths {
+            let path = root.join(path);
+            self.own.extend(
+                path.ancestors()
+                    .skip(1)
+                    .take_while(|folder| *folder != root)
+                    .map(Path::to_owned),
+            );
+            self.own.insert(path);
+        }
+        self.own.insert(root.to_owned());
     }
 
     pub(super) fn is_held(&self) -> bool {
@@ -72,15 +121,16 @@ impl State {
 
 impl Organizer {
     /// 读取许可与可撤销的移动，并核对上次中断的移动。
-    pub(super) fn load_moves(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_moves(&mut self, give_up: bool, cx: &mut Context<Self>) {
         let (store, workspace) = (self.store.clone(), self.workspace.clone());
         let load = cx.background_spawn(async move {
             let unsupported = unsupported(&workspace);
             let recovery = store.recover_move(&workspace);
-            (store.ledger(), recovery, unsupported)
+            let batch = store.recover_batch(&workspace, give_up);
+            (store.ledger(), recovery, batch, unsupported)
         });
         self.moves.running = Some(cx.spawn(async move |this, cx| {
-            let (ledger, recovery, unsupported) = load.await;
+            let (ledger, recovery, batch, unsupported) = load.await;
             let _ = this.update(cx, |this, cx| {
                 this.moves.running = None;
                 this.moves.unsupported = unsupported.map(Into::into);
@@ -89,6 +139,12 @@ impl Organizer {
                     Err(error) => cx.emit(OrganizerEvent::Failed(error.to_string().into())),
                 }
                 this.moves.held = None;
+                let held = |paths: Option<(PathBuf, PathBuf)>, reason: String| {
+                    let paths = paths.map_or_else(String::new, |(from, to)| {
+                        format!("\n{}\n{}", from.display(), to.display())
+                    });
+                    Some(format!("{reason}{paths}").into())
+                };
                 match recovery {
                     Ok(Recovery::Nothing) => {}
                     Ok(Recovery::NotMoved) => {
@@ -96,10 +152,15 @@ impl Organizer {
                     }
                     Ok(Recovery::Moved(completed)) => this.register_move(*completed, cx),
                     Ok(Recovery::Hold { paths, reason }) => {
-                        let paths = paths
-                            .map(|(from, to)| format!("\n{}\n{}", from.display(), to.display()));
-                        this.moves.held =
-                            Some(format!("{reason}{}", paths.unwrap_or_default()).into());
+                        this.moves.held = held(paths, reason);
+                    }
+                    Err(error) => this.moves.held = Some(error.to_string().into()),
+                }
+                match batch {
+                    Ok(BatchRecovery::Nothing) => {}
+                    Ok(BatchRecovery::Settled(settled)) => this.register_batch(*settled, cx),
+                    Ok(BatchRecovery::Hold { paths, reason }) => {
+                        this.moves.held = held(paths, reason);
                     }
                     Err(error) => this.moves.held = Some(error.to_string().into()),
                 }
@@ -115,13 +176,17 @@ impl Organizer {
             && self.broken.is_none()
     }
 
+    pub(super) fn is_moving(&self) -> bool {
+        self.moves.running.is_some()
+    }
+
     fn allow_moves(&mut self, enabled: bool, cx: &mut Context<Self>) {
         match self.store.allow_moves(enabled) {
             Ok(ledger) => {
                 self.moves.ledger = ledger;
-                self.moves.confirmation = None;
+                self.moves.cancel_confirmation();
                 if self.moves.is_held() {
-                    self.load_moves(cx);
+                    self.load_moves(false, cx);
                 }
             }
             Err(error) => cx.emit(OrganizerEvent::Failed(error.to_string().into())),
@@ -163,7 +228,7 @@ impl Organizer {
                         this.moves.notice = Some(message.into());
                         this.plan.expire();
                         if this.store.has_pending_move() {
-                            this.load_moves(cx);
+                            this.load_moves(false, cx);
                         }
                     }
                 }
@@ -176,8 +241,10 @@ impl Organizer {
     /// 文件已经移动：更新本地记录，写下撤销凭据，最后清除待核对的记录。
     fn register_move(&mut self, completed: Completed, cx: &mut Context<Self>) {
         let record = completed.record.clone();
-        self.moves.own =
-            Some([&record.from, &record.to].map(|path| self.workspace.root().join(path)));
+        self.moves.expect_changes(
+            self.workspace.root(),
+            [&record.from, &record.to].into_iter(),
+        );
         self.records.follow_move(&record);
         self.refresh_review();
         let (store, records) = (self.store.clone(), self.records.clone());
@@ -212,9 +279,178 @@ impl Organizer {
         }));
     }
 
+    /// 单独检查这一篇，再由用户确认；整份计划中的结果以其他笔记一起移动为前提。
+    pub(super) fn prepare_move(&mut self, item: Item, cx: &mut Context<Self>) {
+        self.moves.cancel_confirmation();
+        self.moves.notice = Some("正在检查链接".into());
+        let (workspace, survey) = (self.workspace.clone(), self.survey());
+        self.check(
+            cx,
+            move || {
+                let item = item.again(&workspace, &survey()?);
+                Some(Confirmation::new(item, None))
+            },
+            |this, confirmation, _| match confirmation {
+                Some(confirmation) => this.moves.confirm(confirmation),
+                None => this.moves.notice = None,
+            },
+        );
+    }
+
+    /// 在后台检查，再回到界面。
+    fn check<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        check: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let check = cx.background_spawn(async move { check() });
+        self.moves.running = Some(cx.spawn(async move |this, cx| {
+            let result = check.await;
+            let _ = this.update(cx, |this, cx| {
+                this.moves.running = None;
+                done(this, result, cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// 检查一批能否撤销，再由用户确认。
+    fn prepare_batch_undo(&mut self, batch: BatchRecord, cx: &mut Context<Self>) {
+        self.moves.cancel_confirmation();
+        if !self.plan.whole_workspace {
+            self.moves.notice = Some("撤销前要检查全部链接，请先允许读取整个工作区的笔记。".into());
+            return cx.notify();
+        }
+        self.moves.notice = Some("正在检查能否撤销".into());
+        let (workspace, survey) = (self.workspace.clone(), self.survey());
+        self.check(
+            cx,
+            move || {
+                Some(BatchConfirmation {
+                    plan: batch.undo_plan(&workspace, &survey()?),
+                    undoes: Some(batch),
+                })
+            },
+            |this, confirmation, _| {
+                this.moves.notice = None;
+                this.moves.batch = confirmation;
+            },
+        );
+    }
+
+    /// 执行用户刚刚确认的整份计划。
+    fn run_batch(&mut self, cx: &mut Context<Self>) {
+        let Some(BatchConfirmation { plan, undoes }) = self.moves.batch.take() else {
+            return;
+        };
+        if self.is_moving() || !self.can_move() {
+            return;
+        }
+        let total = plan.movable().count();
+        let (store, workspace) = (self.store.clone(), self.workspace.clone());
+        let (records, survey) = (self.records.clone(), self.survey());
+        self.moves.cancelled = Arc::default();
+        self.moves.progress = Some((0, total));
+        self.moves.notice = None;
+        self.moves.remaining.clear();
+        let cancelled = self.moves.cancelled.clone();
+        let (sender, receiver) = async_channel::bounded(1);
+        let run = cx.background_spawn(async move {
+            let survey = survey().ok_or_else(|| "已取消".to_owned())?;
+            store
+                .move_batch(
+                    &workspace,
+                    &plan,
+                    undoes.as_ref(),
+                    &records,
+                    &survey,
+                    &cancelled,
+                    |done| {
+                        // 界面来不及显示的中间进度可以丢弃。
+                        let _ = sender.try_send(done);
+                    },
+                )
+                .map_err(|error| error.to_string())
+        });
+        self.moves.running = Some(cx.spawn(async move |this, cx| {
+            while let Ok(done) = receiver.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.moves.progress = Some((done, total));
+                    cx.notify();
+                });
+            }
+            let result = run.await;
+            let _ = this.update(cx, |this, cx| {
+                this.moves.running = None;
+                this.moves.progress = None;
+                match result {
+                    Ok(settled) => this.register_batch(settled, cx),
+                    Err(message) => {
+                        this.moves.notice = Some(message.into());
+                        this.plan.expire();
+                        if this.store.has_pending_move() {
+                            this.load_moves(false, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// 一批移动已经结束或停下：登记实际完成的部分。
+    fn register_batch(&mut self, settled: Settled, cx: &mut Context<Self>) {
+        let record = settled.record.clone();
+        let folders = record.folders.iter().map(|(path, _)| path);
+        let paths = record
+            .moves
+            .iter()
+            .flat_map(|moved| [&moved.from, &moved.to])
+            .chain(folders)
+            .chain(&settled.removed);
+        self.moves.expect_changes(self.workspace.root(), paths);
+        for moved in &record.moves {
+            self.records.follow_move(moved);
+        }
+        self.refresh_review();
+        self.moves.remaining.clone_from(&settled.remaining);
+        let summary = batch_summary(&settled);
+        let (store, records) = (self.store.clone(), self.records.clone());
+        let (workspace, survey) = (self.workspace.clone(), self.survey());
+        let earlier = std::mem::replace(&mut self.saving, Task::ready(()));
+        self.moves.running = Some(cx.spawn(async move |this, cx| {
+            earlier.await;
+            let saved = cx
+                .background_spawn(async move {
+                    store.save_records(&records)?;
+                    let ledger = store.finish_batch(settled)?;
+                    let broken = survey().map(|survey| record.broken_links(&workspace, &survey));
+                    Ok::<_, tenon_core::Error>((ledger, broken.unwrap_or_default()))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.moves.running = None;
+                match saved {
+                    Ok((ledger, broken)) => {
+                        this.moves.ledger = ledger;
+                        this.moves.notice = Some(with_broken(summary, &broken).into());
+                        this.make_plan(cx);
+                    }
+                    Err(error) => {
+                        this.moves.held = Some(format!("{summary}但没有完成登记：{error}").into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     /// 检查能否撤销，再由用户确认。
     fn prepare_undo(&mut self, record: MoveRecord, cx: &mut Context<Self>) {
-        self.moves.confirmation = None;
+        self.moves.cancel_confirmation();
         if !self.plan.whole_workspace {
             self.moves.notice = Some("撤销前要检查全部链接，请先允许读取整个工作区的笔记。".into());
             return cx.notify();
@@ -251,30 +487,254 @@ impl Organizer {
             .w_full()
             .gap_1()
             .child(
-                div().debug_selector(|| "organizer/allow-moves".into()).child(
-                    Checkbox::new("allow-moves")
-                        .label("允许在这个工作区移动笔记")
-                        .checked(self.moves.ledger.enabled)
-                        .disabled(self.moves.unsupported.is_some() || self.moves.running.is_some())
-                        .on_click(cx.listener(|this, enabled: &bool, _, cx| {
-                            this.allow_moves(*enabled, cx);
-                        })),
-                ),
+                div()
+                    .debug_selector(|| "organizer/allow-moves".into())
+                    .child(
+                        Checkbox::new("allow-moves")
+                            .label("允许在这个工作区移动笔记")
+                            .checked(self.moves.ledger.enabled)
+                            .disabled(
+                                self.moves.unsupported.is_some() || self.moves.running.is_some(),
+                            )
+                            .on_click(cx.listener(|this, enabled: &bool, _, cx| {
+                                this.allow_moves(*enabled, cx);
+                            })),
+                    ),
             )
             .child(div().text_sm().text_color(muted).child(
                 self.moves.unsupported.clone().unwrap_or_else(|| {
-                    "每篇都要由你确认。只移到已有的文件夹，不修改内容、不改名、不覆盖，可以撤销。".into()
+                    "移动前由你确认。不修改内容、不改名、不覆盖，可以撤销。".into()
                 }),
             ))
     }
 
-    pub(super) fn render_move_notice(&self) -> Option<impl IntoElement + use<>> {
-        self.moves.notice.clone().map(|notice| {
-            div()
-                .debug_selector(|| "organizer/move-notice".into())
-                .text_sm()
-                .child(notice)
-        })
+    /// 进度、上次操作的结果，以及没有移动的笔记。
+    pub(super) fn render_move_notice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let remaining = &self.moves.remaining;
+        v_flex()
+            .w_full()
+            .gap_1()
+            .text_sm()
+            .children(self.moves.progress.map(|(done, total)| {
+                h_flex()
+                    .gap_2()
+                    .child(format!("已移动 {done} / {total} 篇"))
+                    .child(
+                        action("stop-moving", "停止")
+                            .tooltip("完成正在移动的一篇后停下，其余留在原处")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.moves.cancelled.store(true, Ordering::Relaxed);
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .children(self.moves.notice.clone().map(|notice| {
+                div()
+                    .debug_selector(|| "organizer/move-notice".into())
+                    .child(notice)
+            }))
+            .when(!remaining.is_empty(), |this| {
+                this.child(rows(
+                    "remaining",
+                    remaining
+                        .iter()
+                        .map(|(from, to)| format!("未移动：{} → {}", from.display(), to.display())),
+                    cx,
+                ))
+            })
+    }
+
+    /// 整份计划的概要与确认。
+    pub(super) fn render_batch_entry(
+        &self,
+        plan: &Plan,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let count = plan.movable().count();
+        if count == 0 || !self.can_move() {
+            return None;
+        }
+        if let Some(batch) = &self.moves.batch
+            && batch.undoes.is_none()
+        {
+            return Some(self.render_batch_confirmation(batch, cx));
+        }
+        let folders = plan.folders.len();
+        let folders = if folders == 0 {
+            String::new()
+        } else {
+            format!("，新建 {folders} 个文件夹")
+        };
+        Some(
+            h_flex()
+                .child(
+                    action("move-all", format!("移动这 {count} 篇{folders}…"))
+                        .primary()
+                        .disabled(self.is_moving())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let Some(plan) = this.current_plan().cloned() else {
+                                return;
+                            };
+                            this.moves.cancel_confirmation();
+                            this.moves.notice = None;
+                            this.moves.batch = Some(BatchConfirmation { plan, undoes: None });
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_batch_confirmation(
+        &self,
+        batch: &BatchConfirmation,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let plan = &batch.plan;
+        let count = plan.movable().count();
+        let undo = batch.undoes.as_ref();
+        let removable = undo.map_or(0, |batch| batch.folders.len());
+        let ready = count > 0 || removable > 0;
+        let title = match (undo.is_some(), ready) {
+            (false, _) => format!("移动这 {count} 篇笔记？"),
+            (true, true) => format!("把 {count} 篇笔记移回原处？"),
+            (true, false) => "现在不能撤销，笔记保持原状".into(),
+        };
+        let muted = theme.muted_foreground;
+        v_flex()
+            .debug_selector(|| "organizer/confirm-batch".into())
+            .w_full()
+            .gap_1()
+            .p_2()
+            .rounded(theme.radius)
+            .bg(theme.muted)
+            .text_sm()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .children(
+                plan.folders
+                    .iter()
+                    .map(|folder| format!("新建文件夹 {}", folder.display())),
+            )
+            .when(undo.is_some(), |this| {
+                let (back, kept): (Vec<_>, Vec<_>) =
+                    plan.items.iter().partition(|item| item.is_movable());
+                let folders = undo.into_iter().flat_map(|batch| &batch.folders);
+                this.child(rows("returning",
+                    back.iter()
+                        .map(|item| format!("{} → {}", item.from.display(), item.to.display())),
+                    cx,
+                ))
+                .children(folders.map(|(folder, _)| {
+                    format!("删除本批新建的文件夹 {}（仍为空时）", folder.display())
+                }))
+                .when(!kept.is_empty(), |this| {
+                    this.child(format!("保持原状 {} 篇：", kept.len())).child(rows("staying",
+                        kept.iter().map(|item| {
+                            let reason = item.problems.first().map(problem_text);
+                            format!("{}：{}", item.from.display(), reason.unwrap_or_default())
+                        }),
+                        cx,
+                    ))
+                })
+            })
+            .when(ready, |this| {
+                this.child(div().text_color(muted).child(
+                    "逐篇移动，内容不变，不覆盖同名文件。中途出错会停下，已移动的不会自动搬回，由你决定继续或撤销。",
+                ))
+            })
+            .child(
+                h_flex()
+                    .gap_1()
+                    .when(ready, |this| {
+                        this.child(
+                            action(
+                                "run-batch",
+                                if undo.is_some() {
+                                    "确认撤销"
+                                } else {
+                                    "确认移动"
+                                },
+                            )
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.run_batch(cx))),
+                        )
+                    })
+                    .child(action("cancel-batch", "取消").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.moves.cancel_confirmation();
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .into_any_element()
+    }
+
+    fn render_batch(&self, batch: &BatchRecord, cx: &mut Context<Self>) -> AnyElement {
+        let id = batch.id.clone();
+        let expanded = self.moves.expanded.as_ref() == Some(&id);
+        let undone = batch.clone();
+        let place = batch.moves.first().map_or_else(String::new, |record| {
+            format!("，例如 {}", record.to.display())
+        });
+        let folders = match batch.folders.len() {
+            0 => String::new(),
+            count => format!("，新建 {count} 个文件夹"),
+        };
+        let confirming = self
+            .moves
+            .batch
+            .as_ref()
+            .filter(|open| open.undoes.as_ref().is_some_and(|undone| undone.id == id));
+        v_flex()
+            .w_full()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .text_sm()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(format!("一批 {} 篇{place}{folders}", batch.moves.len())),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("batch-detail-{id}")))
+                            .ghost()
+                            .xsmall()
+                            .label(if expanded { "收起" } else { "详情" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.moves.expanded = (!expanded).then(|| id.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("undo-batch-{}", batch.id)))
+                            .ghost()
+                            .xsmall()
+                            .debug_selector(|| "organizer/undo-batch".into())
+                            .label("撤销整批…")
+                            .disabled(!self.can_move() || self.is_moving())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.prepare_batch_undo(undone.clone(), cx);
+                            })),
+                    ),
+            )
+            .when(expanded, |this| {
+                this.child(rows(
+                    "moved",
+                    batch.moves.iter().map(|record| {
+                        format!("{} → {}", record.from.display(), record.to.display())
+                    }),
+                    cx,
+                ))
+            })
+            .children(confirming.map(|batch| self.render_batch_confirmation(batch, cx)))
+            .into_any_element()
     }
 
     /// 上次的移动没有结束，且不能自动判断。
@@ -299,18 +759,16 @@ impl Organizer {
                         .child(
                             action("recheck-move", "重新核对")
                                 .outline()
-                                .on_click(cx.listener(|this, _, _, cx| this.load_moves(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.load_moves(false, cx))),
                         )
                         .child(
-                            action("forget-move", "已自行处理，删除这条记录")
+                            action("forget-move", "已自行处理，不再核对这一篇")
                                 .tooltip("只删除 Tenon 的记录，不改变笔记")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    match this.store.forget_pending_move() {
-                                        Ok(()) => this.moves.held = None,
-                                        Err(error) => cx
-                                            .emit(OrganizerEvent::Failed(error.to_string().into())),
+                                    if let Err(error) = this.store.forget_pending_move() {
+                                        cx.emit(OrganizerEvent::Failed(error.to_string().into()));
                                     }
-                                    cx.notify();
+                                    this.load_moves(true, cx);
                                 })),
                         ),
                 ),
@@ -386,6 +844,13 @@ impl Organizer {
 
     pub(super) fn render_done(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let done = &self.moves.ledger.done;
+        let batches = &self.moves.ledger.batches;
+        let count = done.len() + batches.iter().map(|batch| batch.moves.len()).sum::<usize>();
+        let batches: Vec<_> = batches
+            .iter()
+            .rev()
+            .map(|batch| self.render_batch(batch, cx))
+            .collect();
         let rows: Vec<_> = done
             .iter()
             .rev()
@@ -423,10 +888,13 @@ impl Organizer {
                     .children(self.render_confirmation(&record.to, Some(&record.plan_id), cx))
             })
             .collect();
-        v_flex().w_full().when(!rows.is_empty(), |this| {
-            this.child(section(format!("移动过的笔记 {}", done.len())))
-                .children(rows)
-        })
+        v_flex()
+            .w_full()
+            .when(!rows.is_empty() || !batches.is_empty(), |this| {
+                this.child(section(format!("移动过的笔记 {count}")))
+                    .children(batches)
+                    .children(rows)
+            })
     }
 }
 
@@ -443,6 +911,55 @@ fn finished(record: &MoveRecord, broken: &[Problem]) -> String {
     } else {
         format!("已移到 {}。", record.to.display())
     };
+    with_broken(done, broken)
+}
+
+fn batch_summary(settled: &Settled) -> String {
+    let verb = if settled.is_undo() {
+        "移回"
+    } else {
+        "移动"
+    };
+    let mut text = format!("已{verb} {} 篇", settled.record.moves.len());
+    match &settled.stopped {
+        None => text += "。",
+        Some(reason) => {
+            text += &format!(
+                "，还有 {} 篇没有{verb}：{reason}。",
+                settled.remaining.len()
+            );
+            text += if settled.is_undo() {
+                "可以再次撤销其余的。"
+            } else {
+                "可以重新确认计划继续，或撤销已移动的。"
+            };
+        }
+    }
+    if !settled.removed.is_empty() {
+        text += &format!("已删除 {} 个空文件夹。", settled.removed.len());
+    }
+    text
+}
+
+/// 较长时在自己的区域内滚动，不把后面的操作挤出屏幕。
+fn rows(id: &'static str, lines: impl Iterator<Item = String>, cx: &App) -> Stateful<Div> {
+    let mut lines: Vec<_> = lines.collect();
+    let hidden = lines.len().saturating_sub(MAX_ROWS);
+    lines.truncate(MAX_ROWS);
+    div()
+        .id(id)
+        .w_full()
+        .max_h(px(200.))
+        .overflow_y_scroll()
+        .text_color(cx.theme().muted_foreground)
+        .child(
+            v_flex()
+                .children(lines)
+                .children((hidden > 0).then(|| format!("另有 {hidden} 篇"))),
+        )
+}
+
+fn with_broken(done: String, broken: &[Problem]) -> String {
     match broken.first() {
         None => done,
         Some(first) => format!(
