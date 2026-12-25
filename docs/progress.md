@@ -418,3 +418,36 @@
 ### P2-3 接手入口
 
 - 引用使用 `TextAnchor::new(document, selected_source_range)`；回跳复用 `Reader::restore` 的恢复流程。
+
+## P2-3（2026-12-25）
+
+### 交付
+
+- `crates/tenon-ui/src/quote.rs`：应用创建的只读引用，带可信 `TextAnchor`；无法对应原文时为纯文本，不能回跳
+- `crates/tenon-ui/src/assistant/draft.rs`：多引用草稿、折叠预览、体积、确认、旧版本处理、已发送引用
+- `crates/tenon-ai/src/context.rs`：`CONFIRM_BYTES`（8 KiB）与 `LIMIT_BYTES`（32 KiB），`compose` 支持多份引用
+- 右键菜单、Ctrl+L 与工具栏选区按钮使用同一个草稿动作
+- 点击已发送的引用回到原文并短暂高亮；来源须在当前工作区内
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 4/5 行、200/201 标量、8 KiB 与 32 KiB 及各多 1 字节 | PASS | `context::tests`、`assistant::tests` |
+| 打开草稿、超限、未确认、切换提供方时请求数为 0；确认后内容逐字一致 | PASS | GPUI 测试，提供方由测试脚本驱动 |
+| 多引用累计超限、只引用预览片段 | PASS | GPUI 测试 |
+| 旧版本保留、更新、目标被删除 | PASS | GPUI 测试 |
+| 迟到事件、断开后重新编辑 | PASS | GPUI 测试 |
+| 回跳、返回、跨文档回跳、拒绝其他工作区与越界路径 | PASS | GPUI 测试 |
+| 实窗：工具栏与 Ctrl+L 建立草稿、全选折叠、旧版本提示 | PASS | `docs/images/p2-3`；外部修改约 0.2 秒后显示 |
+| 真实 Codex、Claude 发送引用 | NOT RUN | 需要登录 |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### 说明
+
+- 工具栏按钮须标记 `keep_text_selection`，否则按下时选区先被清除，按钮随之消失。
+- 模型回答中的链接仍走普通链接规则，不会变成引用。
+
+### P2-4 接手入口
+
+- `BlockRenderers` 目前只在文档阅读器中使用；`selected_source_range` 与 `Quote::plain` 是组件参与选区的接入点。
