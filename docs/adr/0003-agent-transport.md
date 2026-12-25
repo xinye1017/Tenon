@@ -51,3 +51,10 @@ npm 安装的 `codex.cmd` 会产生 `cmd.exe → node.exe → codex.exe` 进程�
 - WebSocket 传输：会开放本地端口，没有必要。
 - `codex exec`：不支持多轮会话与审批交互。
 - 只用 `Child::kill()`：只结束 `cmd.exe`，违反红线。
+
+## M4b 补充
+
+- 会话使用 `ephemeral: true`，记录由 Tenon 保存。
+- 只读沙箱不限制读取范围。用户未授权工作区时，通过 `thread/start` 的 `config` 关闭 `shell_tool`、`unified_exec` 与 `view_image`，工作目录为应用数据目录中的空目录。
+- `project_doc_max_bytes` 设为 0：工作区中的 `AGENTS.md` 是不可信资料，不作为指令加载。
+- `item/permissions/requestApproval` 没有拒绝选项，返回空权限等同于拒绝。

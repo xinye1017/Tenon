@@ -7,7 +7,8 @@
 | M2 Markdown 阅读 | 完成 | 通过 |
 | M3 主题 | 完成 | 通过 |
 | M4a Agent 基础 | 完成 | 通过 |
-| M4b–M6 | 未开始 | — |
+| M4b Codex | 代码完成 | **未通过**：真实登录后的端到端验收为 NOT RUN（V1） |
+| M4c–M6 | 未开始 | — |
 
 用户决定：
 
@@ -19,8 +20,8 @@
 
 | 编号 | 项目 | 步骤 |
 |---|---|---|
-| V1 | Codex 流式、两轮会话、取消、拒绝权限 | `docs/m0-manual-checklist.md` A 节 |
-| V2 | 真机输入法、DPI、GPU 与帧率 | `docs/m0-manual-checklist.md` B 节 |
+| V1 | Codex 流式、两轮会话、取消、拒绝权限、选区提问 | `docs/manual-checklist.md` A 节 |
+| V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
 ## M0（2026-12-25）
 
@@ -28,7 +29,7 @@
 
 - `spikes/agent-transport`：Codex stdio 客户端、Job Object 托管、`m0-codex` 验证命令
 - `spikes/native-shell`：`m0-native-shell` 交互窗口、`m0-baseline` 性能基线、TOML 主题映射
-- `docs/adr/0001`–`0003`、`docs/performance.md`、`docs/m0-manual-checklist.md`、`scripts/m0-bench.ps1`
+- `docs/adr/0001`–`0003`、`docs/performance.md`、`docs/manual-checklist.md`、`scripts/m0-bench.ps1`
 - `Cargo.lock` 与 `rust-toolchain.toml`：Rust 1.100.0、`gpui-kit` 1.1.0、`gpui` 0.3.0
 
 ### 结果
@@ -195,3 +196,43 @@
 - 在 `crates/tenon-ai/src/providers/` 新增 `codex.rs`，加入 `providers::all()`，协议见 ADR 0003。
 - 完成后删除 `spikes/agent-transport`；真实验收改为带 `#[ignore]` 的集成测试。
 - 选区来自 `Reader::selected_source_range`。
+
+## M4b（2026-12-25）
+
+### 交付
+
+- `tenon-ai::providers::codex`：检测、会话、流式、工具事件、用量、审批、取消
+- 选区提问：右键菜单或 Ctrl+L。发送前显示接收方、路径与选区，附带全文需要勾选
+- 工作区读取权限：默认关闭，此时不向 Codex 提供命令与文件工具；开启前弹窗确认，切换工作区后收回
+- `settings.toml` 的 `[executables]` 可指定 Codex 路径
+- 删除 `spikes/agent-transport`；真实验收改为 `crates/tenon-ai/tests/codex.rs`
+
+### 结果
+
+“本地假模型”指真实的 codex-cli 0.180.0 连接本机一个返回固定内容的 HTTP 服务。它验证了 Tenon 与 Codex 之间的协议，**不等于**登录后的真实模型验收。
+
+| 验证项 | 真实账号 | 本地假模型 |
+|---|---|---|
+| 流式、两轮会话 | NOT RUN | PASS |
+| 停止生成 | NOT RUN | PASS |
+| 拒绝权限后命令没有执行 | NOT RUN | PASS（自动测试与界面） |
+| 选区提问，发送内容与预览一致 | NOT RUN | PASS（界面） |
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 未登录时检测状态正确，会话给出登录提示 | PASS | 真实 Codex |
+| 未授权工作区时请求中没有命令与文件工具 | PASS | 检查 Codex 实际发出的请求 |
+| 关闭窗口或强制结束后没有残留 Codex 进程 | PASS | |
+| 工作区文件哈希不变 | PASS | |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### 限制
+
+- Codex 的只读沙箱阻止写入，但不限制读取范围；授权工作区后，工作区以外的文件也可能被读取。弹窗已说明。
+- Codex 请求扩大权限时一律拒绝。
+- 使用 Codex 自身配置的模型，界面不能选择。用户在 Codex 中配置的 MCP 服务器仍会加载。
+
+### M4c 接手入口
+
+- ACP 使用 `Dialect::JsonRpc2`；参照 `providers/codex.rs` 新增 `providers/claude.rs` 并加入 `providers::all()`。
+- Claude 无法可靠限制读取时，按任务书 8.6 不启用工作区工具。

@@ -58,6 +58,9 @@ pub struct Capabilities {
 pub struct SessionConfig {
     /// Agent 的工作目录。未授权访问工作区时指向空目录。
     pub working_directory: PathBuf,
+    /// 用户允许 Agent 读取工作区；否则不提供命令与文件工具。
+    pub workspace_access: bool,
+    pub instructions: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

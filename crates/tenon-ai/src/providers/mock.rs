@@ -134,6 +134,8 @@ mod tests {
         let session = MockProvider
             .start_session(SessionConfig {
                 working_directory: ".".into(),
+                workspace_access: false,
+                instructions: String::new(),
             })
             .unwrap();
         assert_eq!(next(&session), Event::SessionReady);

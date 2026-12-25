@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -13,6 +14,9 @@ use crate::provider::{Approval, Decision, Event, Usage};
 pub enum Item {
     User {
         text: String,
+        /// 随问题发送了哪些文档内容。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
     Assistant {
         text: String,
@@ -52,7 +56,8 @@ pub enum Status {
 pub struct Conversation {
     pub items: Vec<Item>,
     pub status: Status,
-    pub pending_approval: Option<Approval>,
+    /// 等待用户决定的请求，按到达顺序处理。
+    approvals: VecDeque<Approval>,
     pub usage: Option<Usage>,
     /// 最后一项是仍在接收增量的回复。
     streaming: bool,
@@ -63,7 +68,7 @@ impl Default for Conversation {
         Self {
             items: Vec::new(),
             status: Status::Connecting,
-            pending_approval: None,
+            approvals: VecDeque::new(),
             usage: None,
             streaming: false,
         }
@@ -80,17 +85,21 @@ impl Conversation {
         }
     }
 
+    pub fn pending_approval(&self) -> Option<&Approval> {
+        self.approvals.front()
+    }
+
     pub fn is_streaming(&self) -> bool {
         self.streaming
     }
 
-    pub fn push_user(&mut self, text: String) {
-        self.items.push(Item::User { text });
+    pub fn push_user(&mut self, text: String, context: Option<String>) {
+        self.items.push(Item::User { text, context });
         self.status = Status::Running;
     }
 
     pub fn resolve_approval(&mut self, decision: Decision) -> Option<Approval> {
-        let approval = self.pending_approval.take()?;
+        let approval = self.approvals.pop_front()?;
         self.items.push(Item::Approval {
             title: approval.title.clone(),
             decision,
@@ -145,7 +154,7 @@ impl Conversation {
                     }
                 }
             }
-            Event::ApprovalRequested(approval) => self.pending_approval = Some(approval),
+            Event::ApprovalRequested(approval) => self.approvals.push_back(approval),
             Event::UsageUpdated(usage) => self.usage = Some(usage),
             Event::TurnCompleted => self.finish(Status::Idle),
             Event::Cancelled => {
@@ -169,7 +178,7 @@ impl Conversation {
 
     fn finish(&mut self, status: Status) {
         self.streaming = false;
-        self.pending_approval = None;
+        self.approvals.clear();
         self.status = status;
         for item in &mut self.items {
             if let Item::Tool { state, .. } = item
@@ -251,7 +260,7 @@ mod tests {
     fn merges_deltas_and_prefers_the_completed_text() {
         let mut conversation = Conversation::default();
         conversation.apply(Event::SessionReady);
-        conversation.push_user("问".into());
+        conversation.push_user("问".into(), None);
         conversation.apply(Event::TextDelta("答".into()));
         conversation.apply(Event::TextDelta("案".into()));
         assert!(conversation.is_streaming());
@@ -286,7 +295,7 @@ mod tests {
         }));
         conversation.apply(Event::Disconnected("退出".into()));
         assert_eq!(conversation.status, Status::Disconnected);
-        assert!(conversation.pending_approval.is_none());
+        assert!(conversation.pending_approval().is_none());
         assert!(matches!(
             conversation.items[0],
             Item::Tool {
@@ -302,6 +311,7 @@ mod tests {
         let mut transcript = Transcript::create(directory.path(), "mock", 1);
         let mut items = vec![Item::User {
             text: "一\n二".into(),
+            context: Some("笔记.md（仅文件路径）".into()),
         }];
         transcript.append(&items).unwrap();
         items.push(Item::Notice { text: "x".into() });
