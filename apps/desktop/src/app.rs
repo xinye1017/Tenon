@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod background;
 #[cfg(feature = "bench")]
 mod bench;
 mod captures;
@@ -88,6 +90,8 @@ pub struct Tenon {
     organizing: bool,
     home: home::Home,
     captures: captures::Captures,
+    #[cfg(windows)]
+    background: background::Background,
     session: Option<Session>,
     notice: Option<SharedString>,
     /// 与 `notice` 分开：打开文档等操作会清除提示，但主题在修好之前仍然无效。
@@ -289,8 +293,8 @@ impl Tenon {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            this.update(cx, |this, cx| this.can_quit(cx))
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.close_window(window, cx))
                 .unwrap_or(true)
         });
         cx.observe_window_appearance(window, |this, _, cx| {
@@ -310,6 +314,8 @@ impl Tenon {
             organizing: false,
             home: home::Home::default(),
             captures: captures::Captures::default(),
+            #[cfg(windows)]
+            background: background::Background::new(window),
             session: None,
             notice,
             notice_expanded: false,
@@ -328,6 +334,8 @@ impl Tenon {
         this.check_home(cx);
         this.accept_drops(window, cx);
         this.resume_jobs(cx);
+        #[cfg(windows)]
+        this.apply_background(cx);
         #[cfg(feature = "bench")]
         bench::start(window, cx);
         this
@@ -653,7 +661,7 @@ impl Tenon {
                         this.playground = None;
                         this.hide_playground(window, cx);
                     }
-                    PlaygroundEvent::Quit => window.remove_window(),
+                    PlaygroundEvent::Quit => this.quit(cx),
                     PlaygroundEvent::AskAi(quote) => this.ask_about_draft((**quote).clone(), cx),
                     PlaygroundEvent::OpenLink(url) => {
                         // 草稿没有所在位置，只能打开网页。
@@ -719,6 +727,17 @@ impl Tenon {
     }
 
     /// 试验区有未保留的改动时，先让用户决定。
+    #[cfg(not(windows))]
+    fn close_window(&mut self, _: &Window, cx: &mut Context<Self>) -> bool {
+        self.can_quit(cx)
+    }
+
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        self.background.remove_tray();
+        cx.quit();
+    }
+
     fn can_quit(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(playground) = &self.playground else {
             return true;

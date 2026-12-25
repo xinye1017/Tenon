@@ -7,6 +7,8 @@ mod exchange;
 mod fatal;
 mod layout;
 mod themes;
+#[cfg(windows)]
+mod tray;
 
 use std::{
     env,
@@ -47,7 +49,19 @@ fn watch(
 
 fn main() {
     fatal::report_panics();
-    let workspace = env::args_os().nth(1).map(PathBuf::from);
+    let argument = env::args_os().nth(1);
+    #[cfg(windows)]
+    let (argument, background) = {
+        let background = argument.as_deref() == Some(tray::BACKGROUND.as_ref());
+        // 已经在托盘中时显示那个窗口；登录时启动则不必再开一个。
+        if (background || argument.is_none()) && tray::show_running(!background) {
+            return;
+        }
+        (argument.filter(|_| !background), background)
+    };
+    #[cfg(not(windows))]
+    let background = false;
+    let workspace = argument.map(PathBuf::from);
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
@@ -55,8 +69,8 @@ fn main() {
             tenon_ui::file_tree::init(cx);
             tenon_ui::reader::init(cx);
             app::init(cx);
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
             let options = WindowOptions {
+                show: !background,
                 window_bounds: Some(window_bounds(cx)),
                 window_min_size: Some(MINIMUM_SIZE),
                 titlebar: Some(TitlebarOptions {
@@ -66,7 +80,14 @@ fn main() {
                 ..TitleBar::window_options()
             };
             let window = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| app::Tenon::new(data_directory(), workspace, window, cx))
+                cx.new(|cx| {
+                    let tenon = app::Tenon::new(data_directory(), workspace, window, cx);
+                    #[cfg(windows)]
+                    if background {
+                        tenon.stay_reachable(cx);
+                    }
+                    tenon
+                })
             });
             cx.spawn(async move |cx| {
                 if let Err(error) = window.await {

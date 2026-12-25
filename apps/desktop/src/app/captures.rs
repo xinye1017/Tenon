@@ -250,6 +250,24 @@ impl Tenon {
         }
     }
 
+    /// 等待用户选择收件箱，或选择如何处理文件夹。
+    pub(super) fn needs_decision(&self) -> bool {
+        self.captures.waiting.is_some() || self.captures.folders.is_some()
+    }
+
+    /// 最近一次收藏的结果，供收藏小窗显示。
+    pub(super) fn capture_status(&self) -> Option<SharedString> {
+        if self.captures.report.is_none() {
+            return self.notice.clone();
+        }
+        let job = self.captures.jobs.first()?;
+        Some(match (&job.error, &job.saved) {
+            (Some(error), _) => error.clone().into(),
+            (None, Some(path)) => format!("已保存：{}", name(path)).into(),
+            (None, None) => "正在保存…".into(),
+        })
+    }
+
     pub(super) fn capture(&mut self, payload: Payload, cx: &mut Context<Self>) {
         let Some(inbox) = self.settings.inbox.clone() else {
             self.captures.waiting = Some(payload);

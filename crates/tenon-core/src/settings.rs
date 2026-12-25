@@ -70,6 +70,10 @@ pub struct Settings {
     /// 按提供方 id 手动指定的可执行文件。
     pub executables: BTreeMap<String, PathBuf>,
     pub recent_files: Vec<RecentFile>,
+    /// 关闭窗口后留在托盘。
+    pub background: bool,
+    /// 用全局快捷键打开收藏小窗。
+    pub hotkey: bool,
 }
 
 impl Default for Settings {
@@ -88,6 +92,8 @@ impl Default for Settings {
             provider: String::new(),
             executables: BTreeMap::new(),
             recent_files: Vec::new(),
+            background: false,
+            hotkey: false,
         }
     }
 }
