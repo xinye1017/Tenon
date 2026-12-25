@@ -20,7 +20,7 @@ use tenon_core::{
     workspace::{EntryKind, Workspace},
 };
 
-use super::{Organizer, Page, action, section};
+use super::{Organizer, OrganizerEvent, Page, action, section};
 
 /// 选择界面最多列出的条目与层数；更深的内容由“包含子文件夹”覆盖。
 const MAX_CHOICES: usize = 500;
@@ -172,6 +172,32 @@ impl Organizer {
         } else {
             Vec::new()
         };
+        let planned: Vec<_> = self
+            .scope
+            .targets
+            .iter()
+            .filter(|target| {
+                target.new
+                    && !self
+                        .choices
+                        .items
+                        .iter()
+                        .any(|item| item.path == target.path)
+            })
+            .map(|target| {
+                let id = target.id.clone();
+                h_flex().w_full().pl(px(24.)).child(
+                    Checkbox::new(SharedString::from(format!("new-{id}")))
+                        .small()
+                        .label(format!("{}（移动时新建）", target.path.display()))
+                        .checked(true)
+                        .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                            this.scope.remove_target(&id);
+                            this.save_scope(cx);
+                        })),
+                )
+            })
+            .collect();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let card = |title: &'static str| {
@@ -204,7 +230,22 @@ impl Organizer {
                     .child(
                         card("归入目标文件夹")
                             .when(targets.is_empty(), |this| this.child(empty("没有文件夹")))
-                            .children(targets),
+                            .children(targets)
+                            .children(planned)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "organizer/new-folder".into())
+                                            .flex_1()
+                                            .child(Input::new(&self.folder).small()),
+                                    )
+                                    .child(action("add-folder", "添加").on_click(cx.listener(
+                                        |this, _, window, cx| this.add_folder(window, cx),
+                                    ))),
+                            ),
                     ),
             )
             .child(
@@ -228,6 +269,19 @@ impl Organizer {
                 this.child(empty("内容较多，只列出前 500 项"))
             })
             .child(self.render_data(cx))
+    }
+
+    /// 只加入目标，移动笔记时才新建。
+    pub(super) fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.folder.read(cx).value();
+        match self.scope.add_new_target(&self.workspace, &text) {
+            Ok(()) => {
+                self.folder
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.save_scope(cx);
+            }
+            Err(message) => cx.emit(OrganizerEvent::Failed(message.into())),
+        }
     }
 
     /// 固定在底部，文件夹再多也不需要滚动。

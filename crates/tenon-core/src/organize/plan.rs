@@ -1,7 +1,7 @@
 //! 整理计划。在内存中模拟移动，检查链接；只读，真正的移动在 `moves` 中。
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     ops::Range,
     path::{Path, PathBuf},
@@ -11,6 +11,8 @@ use std::{
 use super::{
     Index, Outcome, Records, Scope, Skipped,
     identity::{FileIdentity, file_identity},
+    moves::Ledger,
+    scope::missing_folders,
 };
 use crate::{
     anchor::Revision,
@@ -45,6 +47,9 @@ struct Links {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
     pub items: Vec<Item>,
+    /// 移动之前要新建的文件夹，上级在前。
+    pub folders: Vec<PathBuf>,
+    repairs: Repairs,
     /// 检查过链接的笔记数。
     pub checked: usize,
     pub unread: usize,
@@ -67,6 +72,8 @@ pub struct Problem {
     /// 问题所在的笔记与位置；`None` 表示与具体引用无关。
     pub place: Option<(PathBuf, Range<usize>)>,
     pub message: String,
+    /// 不移动也存在的问题。
+    pub(super) already: bool,
 }
 
 impl Survey {
@@ -156,6 +163,10 @@ impl Survey {
         incoming
     }
 
+    pub(super) fn revision(&self, path: &Path) -> Option<Revision> {
+        self.documents.get(path).map(|links| links.revision)
+    }
+
     fn is_complete(&self) -> bool {
         self.unread == 0 && self.skipped.is_empty()
     }
@@ -185,10 +196,14 @@ impl Links {
 
 type Incoming<'a> = HashMap<String, Vec<(&'a PathBuf, &'a Reference)>>;
 
-/// 把一篇笔记放到新位置后的文件信息；`moved` 为 `None` 时就是现状。
-struct View<'a> {
-    survey: &'a Survey,
-    moved: Option<&'a Move>,
+/// 同时移动的笔记。空的时候就是现状。
+#[derive(Default)]
+struct Moves {
+    list: Vec<Move>,
+    /// 旧位置与新位置（小写）。
+    from: HashMap<String, usize>,
+    to: HashMap<String, usize>,
+    identity: HashMap<FileIdentity, usize>,
 }
 
 /// 绝对路径。
@@ -198,28 +213,65 @@ struct Move {
     identity: Option<FileIdentity>,
 }
 
-impl Move {
-    fn is_source(&self, path: &Path) -> bool {
-        same(path, &self.from) || self.identity.is_some() && file_identity(path) == self.identity
+impl Moves {
+    fn push(&mut self, moved: Move) {
+        let index = self.list.len();
+        self.from.insert(lower(&moved.from), index);
+        self.to.insert(lower(&moved.to), index);
+        if let Some(identity) = moved.identity {
+            self.identity.insert(identity, index);
+        }
+        self.list.push(moved);
     }
+
+    /// 旧位置上的是哪一篇；同一文件的其他路径写法也算。
+    fn source(&self, path: &Path) -> Option<usize> {
+        if self.list.is_empty() {
+            return None;
+        }
+        self.from
+            .get(&lower(path))
+            .copied()
+            .or_else(|| self.identity.get(&file_identity(path)?).copied())
+    }
+
+    fn find(&self, path: &Path) -> Option<usize> {
+        self.to
+            .get(&lower(path))
+            .copied()
+            .or_else(|| self.source(path))
+    }
+
+    fn involves(&self, target: &LinkTarget, index: usize) -> bool {
+        let is_moved = |path: &PathBuf| self.find(path) == Some(index);
+        match target {
+            LinkTarget::Document { path, .. } | LinkTarget::File(path) => is_moved(path),
+            LinkTarget::Ambiguous { paths, .. } => paths.iter().any(is_moved),
+            LinkTarget::External(_)
+            | LinkTarget::Heading(_)
+            | LinkTarget::Missing(_)
+            | LinkTarget::Blocked(_) => false,
+        }
+    }
+}
+
+/// 全部移动完成后的文件信息。
+struct View<'a> {
+    survey: &'a Survey,
+    moves: &'a Moves,
 }
 
 impl Files for View<'_> {
     fn is_file(&self, path: &Path) -> bool {
-        match self.moved {
-            Some(moved) if same(path, &moved.to) => true,
-            Some(moved) if moved.is_source(path) => false,
-            _ => path.is_file(),
-        }
+        self.moves.to.contains_key(&lower(path))
+            || self.moves.source(path).is_none() && path.is_file()
     }
 
     fn named(&self, name: &str) -> Vec<PathBuf> {
         let mut found = self.survey.files.get(name).cloned().unwrap_or_default();
-        if let Some(moved) = self.moved {
-            for path in &mut found {
-                if *path == moved.from {
-                    path.clone_from(&moved.to);
-                }
+        for path in &mut found {
+            if let Some(index) = self.moves.from.get(&lower(path)) {
+                path.clone_from(&self.moves.list[*index].to);
             }
         }
         found
@@ -227,152 +279,321 @@ impl Files for View<'_> {
 }
 
 /// Windows 路径不区分大小写。
-fn same(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+fn lower(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// 现在就无法打开、但移动后能打开的链接，哪些可以算作修复。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) enum Repairs {
+    /// 不允许：移动后可能指向另一篇同名笔记。
+    #[default]
+    None,
+    /// 指向 Tenon 先前移走的笔记，或在这样的笔记中（绝对路径，小写）。整批移动中途停下后，可以继续其余的。
+    Moved(HashSet<String>),
+    /// 移回原处，恢复原来的链接。
+    Any,
+}
+
+impl Repairs {
+    /// `document` 是链接所在的笔记现在的位置。
+    fn allows(&self, document: &Path, old: &LinkTarget, new: &LinkTarget) -> bool {
+        let (LinkTarget::Missing(_), LinkTarget::Document { path, .. } | LinkTarget::File(path)) =
+            (old, new)
+        else {
+            return false;
+        };
+        match self {
+            Self::None => false,
+            Self::Moved(notes) => notes.contains(&lower(path)) || notes.contains(&lower(document)),
+            Self::Any => true,
+        }
+    }
+}
+
+/// 准备移动的一篇，以及已知的不能移动的原因。
+pub(super) struct Candidate {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    pub revision: Revision,
+    pub problems: Vec<String>,
+}
+
+/// 在内存中移动全部候选，检查最终状态；去掉有问题的，再检查其余的，直到结果稳定。
+/// `folders` 是移动前会新建的文件夹。
+fn solve(
+    workspace: &Workspace,
+    survey: &Survey,
+    candidates: Vec<Candidate>,
+    folders: &[PathBuf],
+    repairs: &Repairs,
+) -> Vec<Item> {
+    let mut targets: HashMap<String, usize> = HashMap::new();
+    for candidate in &candidates {
+        *targets.entry(lower(&candidate.to)).or_default() += 1;
+    }
+    let mut items: Vec<_> = candidates
+        .into_iter()
+        .map(|candidate| {
+            let mut messages = candidate.problems;
+            if targets[&lower(&candidate.to)] > 1 {
+                messages.push("计划中有另一篇同名笔记移到同一个文件夹".into());
+            }
+            Item {
+                identity: file_identity(&workspace.root().join(&candidate.from)),
+                from: candidate.from,
+                to: candidate.to,
+                revision: candidate.revision,
+                problems: messages
+                    .into_iter()
+                    .map(|message| Problem {
+                        place: None,
+                        message,
+                        already: false,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    let incoming = survey.incoming();
+    loop {
+        let mut moves = Moves::default();
+        let active: Vec<_> = (0..items.len())
+            .filter(|index| items[*index].is_movable())
+            .collect();
+        for index in &active {
+            let item = &items[*index];
+            moves.push(Move {
+                from: workspace.root().join(&item.from),
+                to: workspace.root().join(&item.to),
+                identity: item.identity,
+            });
+        }
+        let found: Vec<_> = active
+            .iter()
+            .enumerate()
+            .map(|(moved, index)| {
+                items[*index].check(
+                    workspace, survey, &moves, moved, &incoming, folders, repairs,
+                )
+            })
+            .collect();
+        if found.iter().all(Vec::is_empty) {
+            return items;
+        }
+        for (index, problems) in active.into_iter().zip(found) {
+            items[index].problems = problems;
+        }
+    }
 }
 
 impl Plan {
-    /// 只为已确认归入目标、且不在目标文件夹中的笔记生成计划。
+    /// 只为已确认归入目标、且不在目标文件夹中的笔记生成计划。`omitted` 是用户去掉的笔记。
     pub fn new(
         workspace: &Workspace,
         index: &Index,
         records: &Records,
         scope: &Scope,
         survey: &Survey,
+        omitted: &BTreeSet<PathBuf>,
+        ledger: &Ledger,
     ) -> Self {
-        let incoming = survey.incoming();
-        let items = index
+        let mut planned = Vec::new();
+        let mut unusable = HashMap::new();
+        for target in scope.targets.iter().filter(|target| target.new) {
+            match missing_folders(workspace, &target.path) {
+                Ok(missing) => planned.extend(missing),
+                Err(reason) => {
+                    unusable.insert(target.id.as_str(), reason);
+                }
+            }
+        }
+        let candidates = index
             .notes
             .iter()
+            .filter(|(from, _)| !omitted.contains(*from))
             .filter_map(|(from, note)| {
                 let Some(Outcome::Target(id)) = records.outcome(from) else {
                     return None;
                 };
                 let to = scope.target(id)?.path.join(from.file_name()?);
-                if to == *from {
-                    return None;
-                }
-                Some(Item::new(
-                    workspace,
-                    from,
-                    &to,
-                    note.revision,
-                    survey,
-                    &incoming,
-                ))
+                (to != *from).then(|| Candidate {
+                    from: from.clone(),
+                    to,
+                    revision: note.revision,
+                    problems: unusable.get(id.as_str()).cloned().into_iter().collect(),
+                })
             })
             .collect();
+        let moved = ledger
+            .batches
+            .iter()
+            .flat_map(|batch| &batch.moves)
+            .map(|record| lower(&workspace.root().join(&record.to)))
+            .collect();
+        Self::of(
+            workspace,
+            survey,
+            candidates,
+            planned,
+            Repairs::Moved(moved),
+        )
+    }
+
+    /// 检查一批候选。`planned` 是可以新建的文件夹。
+    pub(super) fn of(
+        workspace: &Workspace,
+        survey: &Survey,
+        candidates: Vec<Candidate>,
+        mut planned: Vec<PathBuf>,
+        repairs: Repairs,
+    ) -> Self {
+        // 排序后上级在前。
+        planned.sort();
+        planned.dedup();
+        let items = solve(workspace, survey, candidates, &planned, &repairs);
+        // 只新建可以移动的笔记所需的文件夹。
+        planned.retain(|folder| {
+            items
+                .iter()
+                .any(|item| item.is_movable() && item.to.starts_with(folder))
+        });
         Self {
             items,
+            folders: planned,
+            repairs,
             checked: survey.documents.len(),
             unread: survey.unread,
             skipped: survey.skipped.clone(),
         }
     }
+
+    pub fn movable(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|item| item.is_movable())
+    }
+
+    /// 按现状重新检查同一批移动。与原来的结果不同时，先前的确认失效。
+    pub(super) fn again(&self, workspace: &Workspace, survey: &Survey) -> Self {
+        let candidates = self
+            .movable()
+            .map(|item| Candidate {
+                from: item.from.clone(),
+                to: item.to.clone(),
+                revision: item.revision,
+                problems: Vec::new(),
+            })
+            .collect();
+        let planned = self
+            .folders
+            .iter()
+            .filter_map(|folder| missing_folders(workspace, folder).ok())
+            .flatten()
+            .collect();
+        Self::of(workspace, survey, candidates, planned, self.repairs.clone())
+    }
 }
 
 impl Item {
-    fn new(
-        workspace: &Workspace,
-        from: &Path,
-        to: &Path,
-        revision: Revision,
-        survey: &Survey,
-        incoming: &Incoming,
-    ) -> Self {
-        let absolute = workspace.root().join(from);
-        let moved = Move {
-            identity: file_identity(&absolute),
-            from: absolute,
-            to: workspace.root().join(to),
-        };
-        let mut item = Self {
-            from: from.to_owned(),
-            to: to.to_owned(),
-            revision,
-            identity: moved.identity,
-            problems: Vec::new(),
-        };
-        item.check(workspace, survey, &moved, incoming);
-        item
-    }
-
-    /// 按现状重新检查同一项移动。与原来的结果不相等时，先前的确认失效。
-    pub(super) fn again(&self, workspace: &Workspace, survey: &Survey) -> Self {
-        Self::new(
+    /// 只移动这一篇时的结果。与原来的结果不相等时，先前的确认失效。
+    pub fn again(&self, workspace: &Workspace, survey: &Survey) -> Self {
+        Self::alone(
             workspace,
+            survey,
             &self.from,
             &self.to,
             self.revision,
-            survey,
-            &survey.incoming(),
+            &Repairs::None,
         )
     }
 
-    /// 检查 `from` 处的笔记能否移到 `to`，以它现在的内容为准。
-    pub(super) fn current(
+    pub(super) fn alone(
         workspace: &Workspace,
+        survey: &Survey,
         from: &Path,
         to: &Path,
-        survey: &Survey,
-    ) -> Option<Self> {
-        let revision = survey.documents.get(from)?.revision;
-        Some(Self::new(
-            workspace,
-            from,
-            to,
+        revision: Revision,
+        repairs: &Repairs,
+    ) -> Self {
+        let candidate = Candidate {
+            from: from.to_owned(),
+            to: to.to_owned(),
             revision,
-            survey,
-            &survey.incoming(),
-        ))
+            problems: Vec::new(),
+        };
+        solve(workspace, survey, vec![candidate], &[], repairs).remove(0)
     }
 
     pub fn is_movable(&self) -> bool {
         self.problems.is_empty()
     }
 
-    fn check(&mut self, workspace: &Workspace, survey: &Survey, moved: &Move, incoming: &Incoming) {
+    /// 全部移动完成后，与这一篇有关的问题。`index` 是它在 `moves` 中的位置。
+    #[expect(clippy::too_many_arguments)]
+    fn check(
+        &self,
+        workspace: &Workspace,
+        survey: &Survey,
+        moves: &Moves,
+        index: usize,
+        incoming: &Incoming,
+        folders: &[PathBuf],
+        repairs: &Repairs,
+    ) -> Vec<Problem> {
+        let moved = &moves.list[index];
         let mut problems = Vec::new();
-        let mut report = |place: Option<(PathBuf, Range<usize>)>, message: String| {
-            let problem = Problem { place, message };
+        let mut add = |place: Option<(PathBuf, Range<usize>)>, message: String, already: bool| {
+            let problem = Problem {
+                place,
+                message,
+                already,
+            };
             if !problems.contains(&problem) {
                 problems.push(problem);
             }
         };
         let directory = moved.to.parent().unwrap_or(workspace.root());
-        if workspace.ensure_inside(directory).is_err() || !directory.is_dir() {
-            report(None, "目标文件夹不存在或是链接".into());
+        let is_planned = folders
+            .iter()
+            .any(|folder| Some(folder.as_path()) == self.to.parent());
+        // 将要新建的文件夹是空的，不会有同名文件。
+        if is_planned {
+        } else if workspace.ensure_inside(directory).is_err() || !directory.is_dir() {
+            add(None, "目标文件夹不存在或是链接".into(), false);
         } else if fs::symlink_metadata(&moved.to).is_ok() {
-            report(None, "目标文件夹中已有同名文件".into());
+            add(None, "目标文件夹中已有同名文件".into(), false);
         }
         if !survey.is_complete() {
-            report(None, "没有检查全部笔记，无法排除其他引用".into());
+            add(None, "没有检查全部笔记，无法排除其他引用".into(), false);
         }
         let before = View {
             survey,
-            moved: None,
+            moves: &Moves::default(),
         };
-        let after = View {
-            survey,
-            moved: Some(moved),
-        };
+        let after = View { survey, moves };
         match survey.documents.get(&self.from) {
-            None => report(None, "没有读取这篇笔记的链接".into()),
+            None => add(None, "没有读取这篇笔记的链接".into(), false),
             Some(links) if links.revision != self.revision => {
-                report(None, "笔记已改变，请重新扫描".into());
+                add(None, "笔记已改变，请重新扫描".into(), false);
             }
             Some(links) => {
                 for reference in &links.references {
                     let old = resolve_link_in(&before, workspace, &moved.from, &reference.url);
                     let new = resolve_link_in(&after, workspace, &moved.to, &reference.url);
-                    if let Some(message) = compare(&old, &new, moved, &reference.url) {
-                        report(Some((self.from.clone(), reference.range.clone())), message);
+                    if !repairs.allows(&moved.from, &old, &new)
+                        && let Some((already, message)) = compare(&old, &new, moves, &reference.url)
+                    {
+                        add(
+                            Some((self.from.clone(), reference.range.clone())),
+                            message,
+                            already,
+                        );
                     }
                 }
                 for (range, _) in &links.html {
-                    report(
+                    add(
                         Some((self.from.clone(), range.clone())),
                         "无法判断 HTML 中的地址".into(),
+                        false,
                     );
                 }
             }
@@ -386,15 +607,22 @@ impl Item {
             }
             let path = workspace.root().join(document);
             let old = resolve_link_in(&before, workspace, &path, &reference.url);
-            let new = resolve_link_in(&after, workspace, &path, &reference.url);
+            // 引用它的笔记也可能在同一批中移动。
+            let place = moves
+                .source(&path)
+                .map_or(&path, |index| &moves.list[index].to);
+            let new = resolve_link_in(&after, workspace, place, &reference.url);
             // 与这篇笔记无关的同名引用不受影响。
-            if !involves(&old, moved) && !involves(&new, moved) {
+            if !moves.involves(&old, index) && !moves.involves(&new, index) {
                 continue;
             }
-            if let Some(message) = compare(&old, &new, moved, &reference.url) {
-                report(
+            if !repairs.allows(&path, &old, &new)
+                && let Some((already, message)) = compare(&old, &new, moves, &reference.url)
+            {
+                add(
                     Some(((*document).clone(), reference.range.clone())),
                     message,
+                    already,
                 );
             }
         }
@@ -407,14 +635,15 @@ impl Item {
         for (document, links) in &survey.documents {
             for (range, text) in &links.html {
                 if *document != self.from && text.contains(&name) {
-                    report(
+                    add(
                         Some((document.clone(), range.clone())),
                         "无法判断 HTML 中的地址".into(),
+                        false,
                     );
                 }
             }
         }
-        self.problems = problems;
+        problems
     }
 }
 
@@ -427,43 +656,27 @@ fn last_name(url: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn involves(target: &LinkTarget, moved: &Move) -> bool {
-    let is_moved = |path: &PathBuf| same(path, &moved.to) || moved.is_source(path);
-    match target {
-        LinkTarget::Document { path, .. } | LinkTarget::File(path) => is_moved(path),
-        LinkTarget::Ambiguous { paths, .. } => paths.iter().any(is_moved),
-        LinkTarget::External(_)
-        | LinkTarget::Heading(_)
-        | LinkTarget::Missing(_)
-        | LinkTarget::Blocked(_) => false,
-    }
-}
-
 /// 移动前后指向同一个文件时返回 `None`；原来就不能确定的引用同样报告。
-fn compare(old: &LinkTarget, new: &LinkTarget, moved: &Move, url: &str) -> Option<String> {
+fn compare(old: &LinkTarget, new: &LinkTarget, moves: &Moves, url: &str) -> Option<(bool, String)> {
     let url = decode(url.strip_prefix(WIKI_SCHEME).unwrap_or(url));
-    let key = |path: &PathBuf| {
-        if same(path, &moved.to) || moved.is_source(path) {
-            None
-        } else {
-            Some(path.to_string_lossy().to_lowercase())
-        }
-    };
+    let key = |path: &PathBuf| moves.find(path).ok_or_else(|| lower(path));
     match (old, new) {
         (LinkTarget::External(_), LinkTarget::External(_))
         | (LinkTarget::Heading(_), LinkTarget::Heading(_)) => None,
         (LinkTarget::Blocked(_) | LinkTarget::Missing(_), _) => {
-            Some(format!("“{url}”现在就无法打开"))
+            Some((true, format!("“{url}”现在就无法打开")))
         }
-        (LinkTarget::Ambiguous { .. }, _) => Some(format!("“{url}”现在就有多个同名文件")),
-        (_, LinkTarget::Ambiguous { .. }) => Some(format!("移动后“{url}”会有多个同名文件")),
+        (LinkTarget::Ambiguous { .. }, _) => Some((true, format!("“{url}”现在就有多个同名文件"))),
+        (_, LinkTarget::Ambiguous { .. }) => {
+            Some((false, format!("移动后“{url}”会有多个同名文件")))
+        }
         (
             LinkTarget::Document { path: old, .. } | LinkTarget::File(old),
             LinkTarget::Document { path: new, .. } | LinkTarget::File(new),
         ) if key(old) == key(new) => None,
         (_, LinkTarget::Document { .. } | LinkTarget::File(_)) => {
-            Some(format!("移动后“{url}”会指向另一个文件"))
+            Some((false, format!("移动后“{url}”会指向另一个文件")))
         }
-        _ => Some(format!("移动后“{url}”会失效")),
+        _ => Some((false, format!("移动后“{url}”会失效"))),
     }
 }

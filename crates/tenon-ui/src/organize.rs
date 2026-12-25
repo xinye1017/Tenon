@@ -88,6 +88,8 @@ pub struct Organizer {
     /// 可以选择的文件夹与笔记，相对工作区根目录。
     choices: setup::Choices,
     filter: Entity<InputState>,
+    /// 将要新建的目标文件夹。
+    folder: Entity<InputState>,
     /// 展开发送给模型的原始内容。
     raw_shown: bool,
     /// 回答归类提问时，同时保存为学习示例。
@@ -138,6 +140,8 @@ impl Organizer {
         let heading = cx.new(|cx| InputState::new(window, cx).placeholder("标题包含（可留空）"));
         let reason = cx.new(|cx| InputState::new(window, cx).placeholder("理由（可留空）"));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("筛选"));
+        let folder =
+            cx.new(|cx| InputState::new(window, cx).placeholder("新建文件夹，例如 算法/动态规划"));
         let subscriptions = [&name, &heading, &filter]
             .map(|input| {
                 cx.subscribe(input, |_, _, event, cx| {
@@ -147,6 +151,16 @@ impl Organizer {
                 })
             })
             .into();
+        let mut subscriptions: Vec<Subscription> = subscriptions;
+        subscriptions.push(cx.subscribe_in(
+            &folder,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.add_folder(window, cx);
+                }
+            },
+        ));
         let mut this = Self {
             index: store.index(),
             page: if scope.is_ready() {
@@ -180,6 +194,7 @@ impl Organizer {
             broken,
             choices: setup::Choices::default(),
             filter,
+            folder,
             raw_shown: false,
             learning: true,
             progress: None,
@@ -198,7 +213,7 @@ impl Organizer {
             clearing: false,
             _subscriptions: subscriptions,
         };
-        this.load_moves(cx);
+        this.load_moves(false, cx);
         match this.page {
             Page::Setup => this.load_choices(cx),
             _ => this.scan(cx),

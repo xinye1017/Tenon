@@ -2017,3 +2017,67 @@ fn a_note_moves_only_after_consent_and_can_be_returned(cx: &mut TestAppContext) 
     assert!(!to.exists());
     assert!(!app.has("organizer/undo/算法\\独立.md"));
 }
+
+#[gpui_kit::test]
+fn a_whole_plan_moves_into_a_new_folder_and_returns(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    let vault = app.data.path().join("vault");
+    for name in ["收件箱", "算法"] {
+        fs::create_dir(vault.join(name)).unwrap();
+    }
+    for (name, text) in [("甲", "[乙](乙.md)"), ("乙", "[甲](甲.md)"), ("丙", "正文")] {
+        fs::write(vault.join(format!("收件箱/{name}.md")), text).unwrap();
+    }
+    let before = snapshot(&vault);
+    app.click("toggle-organizer");
+    app.click("organizer/source/收件箱");
+    app.type_into("organizer/new-folder", "算法/新");
+    app.click("organizer/add-folder");
+    app.click("organizer/start");
+    for note in [
+        "organizer/新/收件箱\\甲.md",
+        "organizer/新/收件箱\\乙.md",
+        "organizer/新/收件箱\\丙.md",
+    ] {
+        app.click(note);
+    }
+    app.click("organizer/plan");
+    for selector in ["organizer/plan-whole", "organizer/allow-moves"] {
+        let boxed = app.bounds(selector);
+        app.cx
+            .simulate_click(boxed.origin + point(px(8.), px(10.)), Modifiers::default());
+        app.settle();
+    }
+    app.click("organizer/make-plan");
+    let movable = |app: &mut App| {
+        app.view.read_with(app.cx, |view, cx| {
+            let organizer = view.session.as_ref().unwrap().organizer.as_ref().unwrap();
+            organizer.read(cx).movable_notes().unwrap().len()
+        })
+    };
+    assert_eq!(movable(&mut app), 3);
+    // 去掉乙之后，甲的链接会失效，因此也不能移动。
+    app.click("organizer/plan-omit/收件箱\\乙.md");
+    assert_eq!(movable(&mut app), 1);
+    app.click("organizer/plan-restore/收件箱\\乙.md");
+    assert_eq!(movable(&mut app), 3);
+    assert_eq!(snapshot(&vault), before);
+
+    app.click("organizer/move-all");
+    app.click("organizer/cancel-batch");
+    assert_eq!(snapshot(&vault), before);
+    app.click("organizer/move-all");
+    app.click("organizer/run-batch");
+    app.settle();
+    for name in ["甲", "乙", "丙"] {
+        assert!(vault.join(format!("算法/新/{name}.md")).exists());
+    }
+    app.click("organizer/undo-batch");
+    app.settle();
+    app.click("organizer/run-batch");
+    app.settle();
+    assert_eq!(snapshot(&vault), before);
+    assert!(!vault.join("算法/新").exists());
+    assert!(!app.has("organizer/undo-batch"));
+}

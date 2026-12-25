@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -21,7 +22,7 @@ use tenon_core::organize::{
     plan::{Item, Problem},
 };
 
-use super::{Organizer, action, moves, section};
+use super::{Organizer, action, section};
 
 /// 每组最多显示的行数。
 const MAX_ROWS: usize = 200;
@@ -36,11 +37,18 @@ pub(super) struct State {
     /// 用户允许为检查链接读取整个工作区的笔记。只在本次有效。
     pub(super) whole_workspace: bool,
     expanded: Option<PathBuf>,
+    /// 用户从计划中去掉的笔记。
+    omitted: BTreeSet<PathBuf>,
+    /// 生成计划时读到的链接；计划过期后不再使用。
+    survey: Option<Arc<Survey>>,
+    /// 显示全部行，而不只是前 `MAX_ROWS` 行。
+    all_rows: bool,
 }
 
 impl State {
     pub(super) fn expire(&mut self) {
         self.expired = true;
+        self.survey = None;
     }
 }
 
@@ -51,33 +59,61 @@ impl Drop for State {
 }
 
 impl Organizer {
+    /// 重新检查全部链接并生成计划。
     pub(super) fn make_plan(&mut self, cx: &mut Context<Self>) {
+        self.plan.survey = None;
+        self.build_plan(cx);
+    }
+
+    /// 去掉或重新列入一篇之后，其余的结果也可能改变；链接没有变化时不再读取文件。
+    fn omit(&mut self, path: &Path, omitted: bool, cx: &mut Context<Self>) {
+        if omitted {
+            self.plan.omitted.insert(path.to_owned());
+        } else {
+            self.plan.omitted.remove(path);
+        }
+        self.moves.cancel_confirmation();
+        self.build_plan(cx);
+    }
+
+    fn build_plan(&mut self, cx: &mut Context<Self>) {
         self.plan.cancelled = Arc::default();
         self.plan.expired = false;
         self.plan.plan = None;
         let (workspace, scope) = (self.workspace.clone(), self.scope.clone());
         let (index, records) = (self.index.clone(), self.records.clone());
         let (cancelled, whole) = (self.plan.cancelled.clone(), self.plan.whole_workspace);
+        let (survey, omitted) = (self.plan.survey.clone(), self.plan.omitted.clone());
+        let ledger = self.moves.ledger().clone();
         let plan = cx.background_spawn(async move {
             let permitted = |path: &Path| whole || scope.allows(path);
-            let survey = Survey::scan(&workspace, permitted, &cancelled)?;
-            Some(Plan::new(&workspace, &index, &records, &scope, &survey))
+            let survey = match survey {
+                Some(survey) => survey,
+                None => Arc::new(Survey::scan(&workspace, permitted, &cancelled)?),
+            };
+            let plan = Plan::new(
+                &workspace, &index, &records, &scope, &survey, &omitted, &ledger,
+            );
+            Some((plan, survey))
         });
         self.plan.running = Some(cx.spawn(async move |this, cx| {
             let plan = plan.await;
             let _ = this.update(cx, |this, cx| {
                 this.plan.running = None;
-                this.plan.plan = plan;
+                (this.plan.plan, this.plan.survey) = plan.unzip();
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
+    pub(super) fn current_plan(&self) -> Option<&Plan> {
+        self.plan.plan.as_ref().filter(|_| !self.plan.expired)
+    }
+
     /// 当前计划中可以移动的笔记；没有有效计划时返回 `None`。
     pub fn movable_notes(&self) -> Option<Vec<PathBuf>> {
-        let plan = self.plan.plan.as_ref().filter(|_| !self.plan.expired)?;
-        let movable = plan.items.iter().filter(|item| item.is_movable());
+        let movable = self.current_plan()?.movable();
         Some(movable.map(|item| item.from.clone()).collect())
     }
 
@@ -123,7 +159,7 @@ impl Organizer {
                     )
                 }
             }))
-            .children(self.render_move_notice())
+            .child(self.render_move_notice(cx))
             .children(self.plan.plan.as_ref().map(|plan| {
                 if self.plan.expired {
                     div()
@@ -156,18 +192,34 @@ impl Organizer {
         let (movable, kept): (Vec<_>, Vec<_>) =
             plan.items.iter().partition(|item| item.is_movable());
         let group = |title: &str, items: Vec<&Item>, cx: &mut Context<Self>| {
-            let hidden = items.len().saturating_sub(MAX_ROWS);
+            let shown = if self.plan.all_rows {
+                usize::MAX
+            } else {
+                MAX_ROWS
+            };
+            let hidden = items.len().saturating_sub(shown);
             let count = items.len();
             let rows: Vec<_> = items
                 .into_iter()
-                .take(MAX_ROWS)
+                .take(shown)
                 .map(|item| self.render_plan_item(item, cx))
                 .collect();
             v_flex()
                 .w_full()
                 .child(section(format!("{title} {count}")))
                 .children(rows)
-                .children((hidden > 0).then(|| format!("另有 {hidden} 篇")))
+                .children((hidden > 0).then(|| {
+                    h_flex().child(
+                        Button::new(SharedString::from(format!("all-{title}")))
+                            .ghost()
+                            .small()
+                            .label(format!("另有 {hidden} 篇，全部显示"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan.all_rows = true;
+                                cx.notify();
+                            })),
+                    )
+                }))
         };
         v_flex()
             .debug_selector(|| "organizer/plan-items".into())
@@ -177,9 +229,44 @@ impl Organizer {
             .when(plan.items.is_empty(), |this| {
                 this.child("没有需要移动的笔记。先在“笔记”中确认归类。")
             })
+            .children(self.render_batch_entry(plan, cx))
             .child(group("可以移动", movable, cx))
             .child(group("保留在原处", kept, cx))
+            .children(self.render_omitted(cx))
             .into_any_element()
+    }
+
+    fn render_omitted(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let omitted = &self.plan.omitted;
+        let rows: Vec<_> = omitted
+            .iter()
+            .take(MAX_ROWS)
+            .map(|path| {
+                let selector = format!("organizer/plan-restore/{}", path.display());
+                let restored = path.clone();
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().flex_1().min_w_0().child(path.display().to_string()))
+                    .child(
+                        Button::new(SharedString::from(selector.clone()))
+                            .ghost()
+                            .xsmall()
+                            .debug_selector(move || selector.clone())
+                            .label("重新列入")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.omit(&restored, false, cx);
+                            })),
+                    )
+            })
+            .collect();
+        (!omitted.is_empty()).then(|| {
+            v_flex()
+                .w_full()
+                .child(section(format!("已去掉 {}", omitted.len())))
+                .children(rows)
+        })
     }
 
     fn render_plan_item(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
@@ -221,11 +308,10 @@ impl Organizer {
                     .children(self.can_move().then(|| {
                         let item = item.clone();
                         button("move", "移动…")
-                            .disabled(!item.is_movable())
+                            .disabled(!item.is_movable() || self.is_moving())
+                            .tooltip("只移动这一篇")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.moves
-                                    .confirm(moves::Confirmation::new(item.clone(), None));
-                                cx.notify();
+                                this.prepare_move(item.clone(), cx);
                             }))
                     }))
                     .child(
@@ -240,10 +326,7 @@ impl Organizer {
                         button("plan-omit", "不列入")
                             .tooltip("只从这份计划中去掉，归类保持不变")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(plan) = &mut this.plan.plan {
-                                    plan.items.retain(|item| item.from != omitted);
-                                    cx.notify();
-                                }
+                                this.omit(&omitted, true, cx);
                             })),
                     ),
             )

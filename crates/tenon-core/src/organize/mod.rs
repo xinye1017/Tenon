@@ -1,6 +1,7 @@
 //! 知识整理。只读取用户授权的范围；结果只写入应用数据目录。
 //! 唯一改变工作区的是 `moves`：用户逐篇确认后，把一篇笔记移到已有的文件夹。
 
+pub mod batch;
 pub mod classify;
 pub mod collection;
 pub mod evaluate;
@@ -18,6 +19,7 @@ pub mod rules;
 pub mod scope;
 pub mod store;
 
+pub use batch::{BatchRecord, BatchRecovery, Settled};
 pub use collection::{Collection, Filter};
 pub use index::{Found, Index, Note, Progress, Skipped, Touched};
 pub use moves::{Completed, MoveRecord, Recovery};

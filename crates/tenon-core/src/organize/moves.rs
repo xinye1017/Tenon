@@ -11,9 +11,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Decision, Records, Store, Survey,
+    BatchRecord, Decision, Records, Store, Survey,
     identity::{FileIdentity, file_identity},
-    plan::{Item, Problem},
+    plan::{Candidate, Item, Problem, Repairs},
     store::digest,
 };
 use crate::{
@@ -27,18 +27,20 @@ use crate::{
 const PENDING: &str = "pending_move.json";
 const LEDGER: &str = "moves.json";
 const MAX_DONE: usize = 100;
+const MISSING: &str = "没有读到移动后的笔记，它可能已被移走、删除或未获允许读取";
 
 /// 一次移动或撤销。路径相对工作区根目录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveRecord {
     pub plan_id: String,
     /// 所撤销的移动的 `plan_id`。
-    undoes: Option<String>,
+    pub(super) undoes: Option<String>,
     workspace: String,
     pub from: PathBuf,
     pub to: PathBuf,
     identity: FileIdentity,
     sha256: String,
+    revision: Revision,
     from_directory: FileIdentity,
     to_directory: FileIdentity,
     /// 移动前的归类，撤销时恢复。
@@ -52,6 +54,8 @@ pub struct Ledger {
     pub enabled: bool,
     /// 可以撤销的移动，最近的在最后。
     pub done: Vec<MoveRecord>,
+    /// 可以撤销的整批移动，最近的在最后。
+    pub batches: Vec<BatchRecord>,
 }
 
 /// 文件已经移动，还没有登记。丢弃时保留待核对的记录。
@@ -76,11 +80,11 @@ pub enum Recovery {
     },
 }
 
-fn refuse<T>(message: impl Into<String>) -> Result<T> {
+pub(super) fn refuse<T>(message: impl Into<String>) -> Result<T> {
     Err(Error::Move(message.into()))
 }
 
-fn workspace_id(workspace: &Workspace) -> String {
+pub(super) fn workspace_id(workspace: &Workspace) -> String {
     workspace.root().to_string_lossy().to_lowercase()
 }
 
@@ -90,7 +94,7 @@ impl MoveRecord {
     }
 
     /// 记录来自磁盘，使用前重新检查边界。
-    fn is_sound(&self, workspace: &Workspace) -> bool {
+    pub(super) fn is_sound(&self, workspace: &Workspace) -> bool {
         let inside = |path: &Path| {
             is_markdown(path)
                 && path
@@ -111,32 +115,75 @@ impl MoveRecord {
         if !self.is_sound(workspace) {
             return refuse("移动记录与当前工作区不符");
         }
-        let Some(mut item) = Item::current(workspace, &self.to, &self.from, survey) else {
-            return refuse("没有读到移动后的笔记，它可能已被移走、删除或未获允许读取");
+        let Some(revision) = survey.revision(&self.to) else {
+            return refuse(MISSING);
         };
-        let path = workspace.root().join(&self.to);
-        let mut report = |message: &str| {
-            item.problems.push(Problem {
+        let mut item = Item::alone(
+            workspace,
+            survey,
+            &self.to,
+            &self.from,
+            revision,
+            &Repairs::Any,
+        );
+        item.problems
+            .extend(self.changed(workspace).map(|message| Problem {
                 place: None,
                 message: message.into(),
-            });
-        };
-        if file_identity(&path) != Some(self.identity) {
-            report("这里已经是另一个文件");
-        } else if hash(&path)? != self.sha256 {
-            report("移动之后已被编辑");
-        }
+                already: false,
+            }));
         Ok(item)
     }
 
-    /// 移动后再次检查链接；返回受影响的引用。
+    /// 作为整批撤销中的一项。
+    pub(super) fn undo_candidate(&self, workspace: &Workspace, survey: &Survey) -> Candidate {
+        let revision = survey.revision(&self.to);
+        let problem = if !self.is_sound(workspace) {
+            Some("移动记录与当前工作区不符")
+        } else if revision.is_none() {
+            Some(MISSING)
+        } else {
+            self.changed(workspace)
+        };
+        Candidate {
+            from: self.to.clone(),
+            to: self.from.clone(),
+            revision: revision.unwrap_or(self.revision),
+            problems: problem.map(Into::into).into_iter().collect(),
+        }
+    }
+
+    /// 移动之后，这个位置上的文件有什么改变。
+    fn changed(&self, workspace: &Workspace) -> Option<&'static str> {
+        let path = workspace.root().join(&self.to);
+        if file_identity(&path) != Some(self.identity) {
+            Some("这里已经是另一个文件")
+        } else {
+            match hash(&path) {
+                Ok(sha256) if sha256 == self.sha256 => None,
+                Ok(_) => Some("移动之后已被编辑"),
+                Err(_) => Some("无法读取"),
+            }
+        }
+    }
+
+    /// 移动后再次检查链接；返回现在已经失效的引用。
     pub fn broken_links(&self, workspace: &Workspace, survey: &Survey) -> Vec<Problem> {
-        Item::current(workspace, &self.to, &self.from, survey)
-            .map(|item| item.problems)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|problem| problem.place.is_some())
-            .collect()
+        let Some(revision) = survey.revision(&self.to) else {
+            return Vec::new();
+        };
+        Item::alone(
+            workspace,
+            survey,
+            &self.to,
+            &self.from,
+            revision,
+            &Repairs::None,
+        )
+        .problems
+        .into_iter()
+        .filter(|problem| problem.already)
+        .collect()
     }
 }
 
@@ -154,8 +201,9 @@ impl Store {
         Ok(ledger)
     }
 
+    /// 有没有登记的单篇或整批移动。
     pub fn has_pending_move(&self) -> bool {
-        fs::symlink_metadata(self.pending_path()).is_ok()
+        fs::symlink_metadata(self.pending_path()).is_ok() || self.has_batch()
     }
 
     /// 用户自行处理之后丢弃待核对的记录，不改变任何笔记。
@@ -192,64 +240,28 @@ impl Store {
                 .map_or("文件已改变", |problem| problem.message.as_str());
             return refuse(format!("确认之后情况有变，没有移动：{reason}"));
         }
-        let Some(identity) = confirmed.identity else {
-            return refuse("无法核对文件身份，没有移动");
+        let decision = match undoes {
+            None => records.decisions.get(&confirmed.from).cloned(),
+            Some(record) => record.decision.clone(),
         };
-        let opened = disk::Opened::new(workspace, &confirmed.from, &confirmed.to)?;
-        let source = workspace.root().join(&confirmed.from);
-        // 句柄禁止其他程序修改，此后按路径读到的就是同一份内容。
-        if opened.identity != identity || file_identity(&source) != Some(identity) {
-            return refuse("原文件已被替换，没有移动");
-        }
-        let sha256 = hash(&source)?;
-        if Revision::of(&read_document(&source)?) != confirmed.revision
-            || undoes.is_some_and(|record| record.sha256 != sha256)
-        {
-            return refuse("笔记内容已改变，没有移动");
-        }
-        let started = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let record = MoveRecord {
-            plan_id: digest(
-                &format!("{started} {confirmed:?} {}", std::process::id()),
-                16,
-            ),
-            undoes: undoes.map(|record| record.plan_id.clone()),
-            workspace: workspace_id(workspace),
-            from: confirmed.from.clone(),
-            to: confirmed.to.clone(),
-            identity,
-            sha256,
-            from_directory: opened.from_directory,
-            to_directory: opened.to_directory,
-            decision: match undoes {
-                None => records.decisions.get(&confirmed.from).cloned(),
-                Some(record) => record.decision.clone(),
-            },
-        };
-        self.save(PENDING, &record)?;
-        if let Err(error) = opened.rename() {
-            // 没有移动。清除失败时，下次按现状核对会得到相同的结论。
-            let _ = self.clear_pending();
-            return Err(error);
-        }
-        drop(opened);
-        match observe(workspace, &record) {
-            Observed::Moved => Ok(Completed {
+        let write = |record: &MoveRecord| self.save(PENDING, record);
+        match transfer(workspace, confirmed, undoes, decision, write) {
+            Ok(record) => Ok(Completed {
                 record,
                 _lock: lock,
             }),
-            Observed::NotMoved | Observed::Other(_) => {
-                refuse("移动后的核对没有通过，已保留现场，请在“计划”中查看")
+            Err(Failure::NotMoved(error)) => {
+                // 清除失败时，下次按现状核对会得到相同的结论。
+                let _ = self.clear_pending();
+                Err(error)
             }
+            Err(Failure::Unclear(error)) => Err(error),
         }
     }
 
     /// 核对上次中断的移动。没有允许移动时不读取任何笔记。
     pub fn recover_move(&self, workspace: &Workspace) -> Result<Recovery> {
-        if !self.has_pending_move() {
+        if fs::symlink_metadata(self.pending_path()).is_err() {
             return Ok(Recovery::Nothing);
         }
         let lock = self.lock_moves()?;
@@ -262,7 +274,9 @@ impl Store {
         let record = match self.load::<Option<MoveRecord>>(PENDING) {
             Ok(Some(record)) => record,
             // 取得锁之前，另一个窗口已经处理完。
-            Ok(None) if !self.has_pending_move() => return Ok(Recovery::Nothing),
+            Ok(None) if fs::symlink_metadata(self.pending_path()).is_err() => {
+                return Ok(Recovery::Nothing);
+            }
             Ok(None) => return hold(None, "移动记录是空的".into()),
             Err(error) => return hold(None, error.to_string()),
         };
@@ -304,6 +318,10 @@ impl Store {
         Ok(ledger)
     }
 
+    pub(super) fn save_ledger(&self, ledger: &Ledger) -> Result<()> {
+        self.save(LEDGER, ledger)
+    }
+
     fn pending_path(&self) -> PathBuf {
         self.directory().join(PENDING)
     }
@@ -341,14 +359,81 @@ impl Store {
     }
 }
 
-enum Observed {
+pub(super) enum Failure {
+    /// 文件仍在原处。
+    NotMoved(Error),
+    /// 已写下记录，但不能确定结果。
+    Unclear(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::NotMoved(error)
+    }
+}
+
+/// 移动一篇。`write` 在改名之前保存记录，失败就不移动。调用者已经检查过链接并取得锁。
+pub(super) fn transfer(
+    workspace: &Workspace,
+    item: &Item,
+    undoes: Option<&MoveRecord>,
+    decision: Option<Decision>,
+    write: impl FnOnce(&MoveRecord) -> Result<()>,
+) -> std::result::Result<MoveRecord, Failure> {
+    let refused = |message: &str| Err(Failure::NotMoved(Error::Move(message.into())));
+    let opened = disk::Opened::new(workspace, &item.from, &item.to)?;
+    let source = workspace.root().join(&item.from);
+    // 句柄禁止其他程序修改，此后按路径读到的就是同一份内容。
+    if item.identity != Some(opened.identity) || file_identity(&source) != item.identity {
+        return refused("原文件已被替换，没有移动");
+    }
+    let sha256 = hash(&source)?;
+    if Revision::of(&read_document(&source)?) != item.revision
+        || undoes.is_some_and(|record| record.sha256 != sha256)
+    {
+        return refused("笔记内容已改变，没有移动");
+    }
+    let record = MoveRecord {
+        plan_id: new_id(&format!("{item:?}")),
+        undoes: undoes.map(|record| record.plan_id.clone()),
+        workspace: workspace_id(workspace),
+        from: item.from.clone(),
+        to: item.to.clone(),
+        identity: opened.identity,
+        sha256,
+        revision: item.revision,
+        from_directory: opened.from_directory,
+        to_directory: opened.to_directory,
+        decision,
+    };
+    write(&record)?;
+    opened.rename()?;
+    drop(opened);
+    match observe(workspace, &record) {
+        Observed::Moved => Ok(record),
+        Observed::NotMoved | Observed::Other(_) => Err(Failure::Unclear(Error::Move(
+            "移动后的核对没有通过，已保留现场，请在“计划”中查看".into(),
+        ))),
+    }
+}
+
+/// 不重复的编号。
+pub(super) fn new_id(text: &str) -> String {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    digest(&format!("{now} {} {text}", std::process::id()), 16)
+}
+
+pub(super) enum Observed {
     NotMoved,
     Moved,
     Other(&'static str),
 }
 
 /// 只查看两个位置，不改变任何文件。
-fn observe(workspace: &Workspace, record: &MoveRecord) -> Observed {
+pub(super) fn observe(workspace: &Workspace, record: &MoveRecord) -> Observed {
     #[derive(PartialEq)]
     enum Place {
         Empty,
@@ -399,7 +484,7 @@ pub(super) fn open_for_test(workspace: &Workspace, from: &Path, to: &Path) -> Re
 }
 
 #[cfg(windows)]
-mod disk {
+pub(super) mod disk {
     use std::{
         fs::{File, OpenOptions},
         io,
@@ -411,13 +496,13 @@ mod disk {
     use windows_sys::Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_SHARING_VIOLATION},
         Storage::FileSystem::{
-            DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+            DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_INFO,
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
             FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_REMOTE_PROTOCOL_INFO,
             FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-            FileAttributeTagInfo, FileRemoteProtocolInfo, FileRenameInfo, FileStandardInfo,
-            GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-            SetFileInformationByHandle,
+            FileAttributeTagInfo, FileDispositionInfo, FileRemoteProtocolInfo, FileRenameInfo,
+            FileStandardInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+            GetVolumeInformationByHandleW, SetFileInformationByHandle,
         },
     };
 
@@ -529,6 +614,52 @@ mod disk {
         }
     }
 
+    /// 新建一个文件夹，已有同名的文件或文件夹时失败。返回它的身份。
+    pub fn create_folder(workspace: &Workspace, relative: &Path) -> Result<FileIdentity> {
+        let path = workspace.root().join(relative);
+        let _parents = directories(workspace.root(), relative.parent())?;
+        std::fs::create_dir(&path).map_err(|source| Error::Write {
+            path: path.clone(),
+            source,
+        })?;
+        match handle_identity(&directory(&path)?) {
+            Some(identity) => Ok(identity),
+            None => refuse("无法核对新建的文件夹"),
+        }
+    }
+
+    /// 删除本批新建的文件夹。身份不同或不是空的时返回 `false`，不删除其中的内容。
+    pub fn remove_folder(
+        workspace: &Workspace,
+        relative: &Path,
+        identity: FileIdentity,
+    ) -> Result<bool> {
+        let path = workspace.root().join(relative);
+        let _parents = directories(workspace.root(), relative.parent())?;
+        let folder = OpenOptions::new()
+            .access_mode(FILE_GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&path);
+        let Ok(folder) = folder else {
+            return Ok(false);
+        };
+        if is_link(&folder).unwrap_or(true) || handle_identity(&folder) != Some(identity) {
+            return Ok(false);
+        }
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: 句柄有效；指针与长度描述同一个有效结构。文件夹不是空的时，系统拒绝删除。
+        let removed = unsafe {
+            SetFileInformationByHandle(
+                folder.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        Ok(removed != 0)
+    }
+
     /// 打开 `root` 到 `relative` 的每一级文件夹；任何一级是链接时拒绝。
     fn directories(root: &Path, relative: Option<&Path>) -> Result<Vec<File>> {
         let mut path = root.to_owned();
@@ -630,7 +761,7 @@ mod disk {
 }
 
 #[cfg(not(windows))]
-mod disk {
+pub(super) mod disk {
     use std::path::Path;
 
     use super::super::identity::FileIdentity;
@@ -651,6 +782,14 @@ mod disk {
         pub fn rename(&self) -> Result<()> {
             refuse("只支持在 Windows 上移动笔记")
         }
+    }
+
+    pub fn create_folder(_: &Workspace, _: &Path) -> Result<FileIdentity> {
+        refuse("只支持在 Windows 上移动笔记")
+    }
+
+    pub fn remove_folder(_: &Workspace, _: &Path, _: FileIdentity) -> Result<bool> {
+        refuse("只支持在 Windows 上移动笔记")
     }
 
     pub fn check_volume(_: &Path) -> Result<()> {

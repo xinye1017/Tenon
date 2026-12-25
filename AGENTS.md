@@ -16,11 +16,11 @@
 ## 1. 项目定位与当前阶段
 - **项目**：Tenon（榫）— 本地优先、AI 原生的个人知识工作台（Windows x64 首发）。
 - **技术栈**：Pure Rust + GPUI（优先复用 `gpui-kit`）+ TOML 主题 + 本地 Agent（Codex App Server / Claude Agent ACP）。
-- **当前阶段**：Phase 05（主页与收藏），任务书为 `docs/phase-05-home-capture.md`，用户已授权 P5-0 至 P5-9 连续推进，每个工作包一个堆叠 PR。Phase 01–04 与真机报告的修复已完成；真实 Provider 与真机体验仍待用户验收，步骤见 `docs/manual-checklist.md`。P4-5b（移动单篇已有笔记）已由用户在 2026-12-25 批准。自动归档、修改已有笔记与 Phase 06 及以后未获授权，禁止实现。
+- **当前阶段**：Phase 05（主页与收藏），任务书为 `docs/phase-05-home-capture.md`，用户已授权 P5-0 至 P5-9 连续推进，每个工作包一个堆叠 PR。Phase 01–04 与真机报告的修复已完成；真实 Provider 与真机体验仍待用户验收，步骤见 `docs/manual-checklist.md`。P4-5b（移动单篇已有笔记）与 P4-5c（确认整份计划后批量移动、新建文件夹与整批撤销）已由用户在 2026-12-25 批准。自动归档、修改已有笔记与 Phase 06 及以后未获授权，禁止实现。
 - **进度追踪**：每次开始与结束任务前，必须读写 `docs/progress.md`。
 
 ## 2. 不可违背的红线（Hard Constraints）
-1. **Files First & Read-only by default**：已有文件一律不修改、不重命名、不覆盖、不删除，也不移动，唯一的例外是用户开启并逐篇确认的笔记移动与撤销，边界见 `docs/adr/0008-controlled-moves.md`；不强制注入 Front Matter，不建正文数据库。新建文件的唯一例外：用户主动收藏的内容，可以在用户选定的收件箱中**新建**文件，边界见 `docs/adr/0006-inbox-writes.md`。没有选定收件箱时不得写入任何位置；模型、网页内容、文件事件、CLI 与 Agent 都不能触发写入或移动。
+1. **Files First & Read-only by default**：已有文件一律不修改、不重命名、不覆盖、不删除，也不移动，唯一的例外是用户开启并确认的笔记移动与撤销（单篇或整份计划），以及撤销时非递归删除本批新建且仍为空的文件夹，边界见 `docs/adr/0008-controlled-moves.md`；不强制注入 Front Matter，不建正文数据库。新建文件的唯一例外：用户主动收藏的内容，可以在用户选定的收件箱中**新建**文件，边界见 `docs/adr/0006-inbox-writes.md`。没有选定收件箱时不得写入任何位置；模型、网页内容、文件事件、CLI 与 Agent 都不能触发写入或移动。
 2. **No WebView**：严禁引入 Electron、Tauri、WebView、Chromium 或 HTML/CSS 渲染作为核心 UI。
 3. **No MCP Required**：Agent 协作走 `Skill First + CLI First`，不搭建 MCP Server。
 4. **Windows 进程清理**：`tenon-ai` 启动的外部 Agent 子进程树必须由 **Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)** 托管，禁止仅靠 `Child::kill()`。
