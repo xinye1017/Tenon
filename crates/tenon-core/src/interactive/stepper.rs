@@ -5,7 +5,7 @@ use serde::{
     de::{Error as _, MapAccess, Visitor},
 };
 
-use super::{Object, check_count, check_length, check_range, check_title};
+use super::{Fault, Object, check_count, check_length, check_range, check_title};
 
 /// 逐步演示：一个序列，以及每一步高亮的区间、变量与说明。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +48,7 @@ impl Stepper {
 }
 
 /// Stepper 与 Explorer 共用的序列约束。
-pub(super) fn check_items(items: &[String]) -> Result<(), String> {
+pub(super) fn check_items(items: &[String]) -> Result<(), Fault> {
     check_count("items", items.len(), 1..=64)?;
     for (index, item) in items.iter().enumerate() {
         check_length(&format!("items[{index}]"), item, 1..=32)?;
@@ -142,7 +142,7 @@ impl<'de> Deserialize<'de> for Value {
 }
 
 impl Raw {
-    pub(super) fn check(self) -> Result<Stepper, String> {
+    pub(super) fn check(self) -> Result<Stepper, Fault> {
         check_title(&self.title)?;
         check_items(&self.items)?;
         check_count("steps", self.steps.len(), 1..=128)?;

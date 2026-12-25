@@ -20,7 +20,7 @@ fn read_stepper(code: &str) -> Stepper {
 
 fn reason(code: &str) -> String {
     match parse(code) {
-        Err(Problem::Invalid(message)) => message,
+        Err(Problem::Invalid(fault)) => fault.to_string(),
         other => panic!("{other:?}"),
     }
 }
@@ -398,4 +398,72 @@ fn only_the_first_blocks_are_displayed() {
         document.interactive_limit,
         Some(display_limit(&document.display))
     );
+}
+
+#[test]
+fn diagnoses_locate_the_field_without_quoting_content() {
+    let quiz = |answer: &str| {
+        format!(
+            "```tenon-ui\n{{\"version\":1,\"type\":\"quiz\",\"title\":\"题\",\"question\":\"问\",\n\
+             \"options\":[{{\"text\":\"甲\",\"feedback\":\"一\"}},{{\"text\":\"乙\",\"feedback\":\"二\"}}],\n\
+             \"answer\":{answer}}}\n```\n"
+        )
+    };
+    let source = format!("{}\n{}\n{}", quiz("1"), quiz("2"), quiz("\"机密\""));
+    let found = diagnose(&source);
+    let faults: Vec<_> = found
+        .iter()
+        .map(|diagnosis| match &diagnosis.problem {
+            Some(Problem::Invalid(fault)) => (diagnosis.number, fault.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(faults[0].0, 2);
+    assert_eq!(faults[0].1.path.as_deref(), Some("answer"));
+    assert_eq!((faults[1].0, faults[1].1.line), (3, Some(3)));
+    assert!(!faults[1].1.to_string().contains("机密"));
+    assert!(source[found[0].range.clone()].starts_with("```tenon-ui"));
+
+    let many = quiz("1").repeat(MAX_BLOCKS + 1);
+    let found = diagnose(&many);
+    assert_eq!((found.len(), found[0].number), (1, MAX_BLOCKS + 1));
+    assert_eq!(found[0].problem, None);
+}
+
+#[test]
+fn wrapped_json_survives_backticks() {
+    let code = r#"{"version":1,"type":"quiz","title":"````","question":"问","options":[
+        {"text":"甲","feedback":"一"},{"text":"乙","feedback":"二"}],"answer":0}"#;
+    let source = wrap(code).unwrap();
+    assert_eq!(fences(&source)[0].code, code);
+    assert!(diagnose(&source).is_empty());
+    assert_eq!(wrap(r#"{"version":2,"type":"quiz"}"#), None);
+    assert_eq!(wrap(r#"{"name":"普通 JSON"}"#), None);
+}
+
+#[test]
+fn syntax_errors_say_how_to_fix_them() {
+    let valid = r#"{"version":1,"type":"compare","title":"题","columns":["甲","乙"],"rows":[{"label":"行","cells":["1","2"]}]}"#;
+    let reason = |from: &str, to: &str| match parse(&valid.replacen(from, to, 1)) {
+        Err(Problem::Invalid(fault)) => fault.reason,
+        other => panic!("{other:?}"),
+    };
+    for (from, to, expected) in [
+        (r#""2"]}]}"#, r#""2"]"#, "JSON 不完整"),
+        (r#""甲","乙""#, r#""甲" "乙""#, "缺少逗号"),
+        (r#""甲","乙""#, r#""甲",,"乙""#, "多了一个逗号"),
+        (r#""2"]"#, r#""2",]"#, "多了一个逗号"),
+        (r#""rows""#, "rows", "双引号"),
+        (r#""rows""#, r#""row""#, "没有字段 row"),
+        (r#""title":"题","#, "", "缺少字段 title"),
+        (
+            r#""title":"题""#,
+            r#""title":"题","title":"题""#,
+            "字段 title 重复",
+        ),
+        (r#""题""#, "1", "类型不符"),
+    ] {
+        let found = reason(from, to);
+        assert!(found.contains(expected), "{found}");
+    }
 }

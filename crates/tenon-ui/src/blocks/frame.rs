@@ -5,7 +5,7 @@ use std::sync::{Arc, atomic::Ordering};
 use gpui_kit::{
     base::{ElementExt as _, text::TextViewState},
     component::{
-        ActiveTheme as _, IconName, Selectable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
@@ -143,6 +143,7 @@ impl Handle {
 pub(super) fn render(
     block: &Arc<Block>,
     text: &WeakEntity<TextViewState>,
+    outdated: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -266,6 +267,7 @@ pub(super) fn render(
                 .child(
                     handle
                         .button("copy-source")
+                        .disabled(outdated)
                         .icon(IconName::Copy)
                         .label(if has_answer {
                             "复制源码（含答案）"

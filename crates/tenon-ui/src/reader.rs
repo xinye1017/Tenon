@@ -342,6 +342,12 @@ impl Reader {
     }
 
     /// 由外层在渲染前提供；不触发通知。
+    /// 作为预览使用时，标明内容与正在编辑的原文不一致。
+    pub fn set_outdated(&mut self, outdated: bool, cx: &mut Context<Self>) {
+        self.renderers.set_outdated(outdated);
+        cx.notify();
+    }
+
     pub fn set_available_width(&mut self, width: Pixels) {
         self.available_width = width;
     }

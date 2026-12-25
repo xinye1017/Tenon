@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use super::{Object, check_count, check_length, check_name, check_title};
+use super::{Fault, Object, check_count, check_length, check_name, check_title};
 
 /// 对照：若干对象按相同维度逐行比较。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +60,7 @@ struct RawRow {
 }
 
 impl Raw {
-    pub(super) fn check(self) -> Result<Compare, String> {
+    pub(super) fn check(self) -> Result<Compare, Fault> {
         check_title(&self.title)?;
         check_count("columns", self.columns.len(), 2..=4)?;
         let mut names = Vec::new();
@@ -74,10 +74,13 @@ impl Raw {
             check_name(&format!("rows[{index}].label"), &row.label, &labels, 40)?;
             labels.push(&row.label);
             if row.cells.len() != self.columns.len() {
-                return Err(format!(
-                    "rows[{index}].cells 有 {} 格，应与 {} 列对应",
-                    row.cells.len(),
-                    self.columns.len()
+                return Err(Fault::new(
+                    format!("rows[{index}].cells"),
+                    format!(
+                        "有 {} 格，应与 {} 列对应",
+                        row.cells.len(),
+                        self.columns.len()
+                    ),
                 ));
             }
             for (column, cell) in row.cells.iter().enumerate() {

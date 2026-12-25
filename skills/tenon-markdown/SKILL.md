@@ -17,9 +17,22 @@ Tenon 是只读的本地 Markdown 阅读器。笔记是普通的 `.md` 文件，
 
 完整语法见 `references/markdown-support.md`。
 
-## 逐步演示
+## 选择表达方式
 
-过程需要逐步查看时，可以加入 `tenon-ui` 围栏。演示之外的正文仍要能独立读懂，因为其他阅读器只显示 JSON。
+先用文字写出结论。文字、列表或静态表格能讲清楚时，不使用组件。
+
+| 读者需要 | 使用 | 示例 |
+|---|---|---|
+| 并排辨别二到四个对象的差异 | `compare` | `examples/compare.md` |
+| 逐步回放一个过程 | `stepper` | `examples/stepper.md` |
+| 改变一个参数，观察结果 | `explorer` | `examples/explorer.md` |
+| 先作答，再看理由 | `quiz` | `examples/quiz.md` |
+
+组件写在语言为 `tenon-ui` 的围栏中，只使用这四种类型与版本 1。组件之外的正文要能独立读懂，因为其他阅读器只显示 JSON。数据不足时说明缺少什么，不补造数值。
+
+`compare`、`explorer`、`quiz` 的字段见 `references/components.md`。要让其他 Agent 生成同样的内容，见 `references/for-other-agents.md`。
+
+## 逐步演示
 
 ```tenon-ui
 {
@@ -59,6 +72,9 @@ Tenon 是只读的本地 Markdown 阅读器。笔记是普通的 `.md` 文件，
 ```text
 tenon markdown check <文件> --json
 tenon theme validate <主题.toml> --json
+tenon ui capabilities --json
 ```
+
+`ui capabilities` 列出已安装版本支持的组件与上限。问题中的 `block.path` 是出错的字段。
 
 退出码 0 表示通过，1 表示有问题，2 表示参数错误或无法读取文件。不能运行命令时，如实告诉用户尚未校验。

@@ -37,6 +37,8 @@ pub struct BlockRenderers {
     enabled: bool,
     /// 从此偏移开始的围栏保持源码。
     limit: Arc<AtomicUsize>,
+    /// 内容已过时，不提供源码复制。
+    outdated: Arc<AtomicBool>,
     blocks: Arc<Mutex<Blocks>>,
 }
 
@@ -46,6 +48,7 @@ impl BlockRenderers {
         Self {
             enabled,
             limit: Arc::new(AtomicUsize::new(usize::MAX)),
+            outdated: Arc::default(),
             blocks: Arc::default(),
         }
     }
@@ -55,6 +58,10 @@ impl BlockRenderers {
         lock(&self.blocks)
             .values()
             .any(|block| matches!(block.component, Some(Component::Quiz(_))))
+    }
+
+    pub fn set_outdated(&self, outdated: bool) {
+        self.outdated.store(outdated, Ordering::Relaxed);
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -88,6 +95,7 @@ impl BlockRenderers {
             return extensions;
         }
         let (blocks, limit) = (self.blocks.clone(), self.limit.clone());
+        let outdated = self.outdated.clone();
         extensions
             .block_parser(move |node, context| {
                 let markdown_ast::Node::Code(code) = node else {
@@ -117,7 +125,10 @@ impl BlockRenderers {
             })
             .block_renderer(LANGUAGE, move |node, window, cx| {
                 match node.data::<Arc<Block>>() {
-                    Some(block) => frame::render(block, &text, window, cx).into_any_element(),
+                    Some(block) => {
+                        frame::render(block, &text, outdated.load(Ordering::Relaxed), window, cx)
+                            .into_any_element()
+                    }
                     None => Empty.into_any_element(),
                 }
             })
