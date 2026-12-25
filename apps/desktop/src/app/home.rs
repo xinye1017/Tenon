@@ -23,8 +23,10 @@ use tenon_core::{
     inbox,
     settings::{HomeModule, RecentFile, Settings},
 };
+use tenon_ui::surface::{self, Tone};
 
 use super::{OpenFolder, Tenon, captures::CaptureClipboard};
+use crate::assets;
 
 /// 主页内容的最大宽度。
 const WIDTH: Pixels = px(840.);
@@ -171,8 +173,141 @@ impl Tenon {
 
     pub(super) fn render_home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let modules = self.settings.home_modules.clone();
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let (title_bar, border, foreground, muted, primary) = {
+            let theme = cx.theme();
+            (
+                theme.title_bar,
+                theme.border,
+                theme.foreground,
+                theme.muted_foreground,
+                theme.primary,
+            )
+        };
+        let has_workspace = self.session.is_some();
+        let command_hint = if has_workspace {
+            "搜索工作区文件或运行命令…"
+        } else {
+            "运行命令、打开文件夹或进入试验区…"
+        };
+        let command_bar = h_flex()
+            .id("home-command-bar")
+            .debug_selector(|| "home-command-bar".into())
+            .w_full()
+            .h(px(42.))
+            .px_3p5()
+            .gap_2p5()
+            .items_center()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(border)
+            .bg(cx.theme().background)
+            .shadow_xs()
+            .hover(|style| style.border_color(primary.opacity(0.5)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_jump(!has_workspace, window, cx);
+            }))
+            .child(Icon::new(IconName::Search).small().text_color(muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(command_hint),
+            )
+            .when(has_workspace, |this| this.child(surface::kbd("Ctrl+P", cx)))
+            .child(surface::kbd("Ctrl+K", cx));
+        let quick_actions = h_flex()
+            .flex_wrap()
+            .justify_center()
+            .pt_1()
+            .gap_2()
+            .child(
+                Button::new("capture-clipboard")
+                    .outline()
+                    .label("收藏剪贴板内容")
+                    .tooltip("Ctrl+V")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.capture_clipboard(&CaptureClipboard, window, cx);
+                    })),
+            )
+            .children(self.return_button(cx))
+            .child(
+                Button::new("home-open")
+                    .outline()
+                    .icon(IconName::FolderOpen)
+                    .label("打开文件夹")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.prompt_for_folder(&OpenFolder, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("home-playground")
+                    .outline()
+                    .label("试验区")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_playground(None, window, cx);
+                    })),
+            );
+        let hero = h_flex()
+            .justify_between()
+            .items_center()
+            .gap_4()
+            .child(
+                h_flex()
+                    .gap_3p5()
+                    .items_center()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .size_10()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(title_bar)
+                            .shadow_xs()
+                            .child(assets::brand_mark(px(22.), foreground)),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(foreground)
+                                    .child("Tenon · 榫"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child("普通文件，保存在本机。已有的文件不会被修改。"),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .map(|this| {
+                        #[cfg(windows)]
+                        let this = this.child(self.background_menu(cx));
+                        this
+                    })
+                    .child(self.home_menu(cx)),
+            );
+        let capture_hub = v_flex()
+            .gap_3()
+            .child(self.render_inbox(cx))
+            .child(capture_card(quick_actions, cx));
         div()
             .id("home")
             .debug_selector(|| "home".into())
@@ -184,64 +319,11 @@ impl Tenon {
                     .w_full()
                     .max_w(WIDTH)
                     .px_6()
-                    .py_10()
-                    .gap_8()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_end()
-                            .gap_4()
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_2xl()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Tenon · 榫"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(muted)
-                                            .child("普通文件，保存在本机。已有的文件不会被修改。"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .map(|this| {
-                                        #[cfg(windows)]
-                                        let this = this.child(self.background_menu(cx));
-                                        this
-                                    })
-                                    .child(self.home_menu(cx)),
-                            ),
-                    )
-                    .child(self.render_inbox(cx))
-                    .child(capture_card(cx))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(self.return_button(cx))
-                            .child(
-                                Button::new("home-open")
-                                    .outline()
-                                    .icon(IconName::FolderOpen)
-                                    .label("打开文件夹")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.prompt_for_folder(&OpenFolder, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("home-playground")
-                                    .outline()
-                                    .label("试验区")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_playground(None, window, cx);
-                                    })),
-                            ),
-                    )
+                    .py_6()
+                    .gap_4()
+                    .child(hero)
+                    .child(command_bar)
+                    .child(capture_hub)
                     .children(modules.into_iter().filter_map(|module| match module {
                         HomeModule::Captures => self.render_jobs(cx),
                         HomeModule::Workspaces => self.render_workspaces(cx),
@@ -269,33 +351,98 @@ impl Tenon {
     }
 
     fn render_inbox(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
         let inbox = self.settings.inbox.clone();
         let error = self.home.inbox_error.clone();
-        let (text, color): (SharedString, _) = match (&inbox, error) {
-            (None, _) => (
-                "收藏的内容会作为普通文件新建在收件箱中。选定之前，Tenon 不写入任何位置。".into(),
+        let (title_bar, border, muted, mono, primary, danger, muted_bg) = {
+            let theme = cx.theme();
+            (
+                theme.title_bar,
+                theme.border,
                 theme.muted_foreground,
+                theme.mono_font_family.clone(),
+                theme.primary,
+                theme.danger,
+                theme.muted,
+            )
+        };
+        let (status_label, status_tone, icon_bg, icon_fg, text, text_color, is_path): (
+            &'static str,
+            Tone,
+            Hsla,
+            Hsla,
+            SharedString,
+            Hsla,
+            bool,
+        ) = match (&inbox, error) {
+            (None, _) => (
+                "未选定",
+                Tone::Neutral,
+                muted_bg,
+                muted,
+                "收藏的内容会作为普通文件新建在收件箱中。选定之前，Tenon 不写入任何位置。".into(),
+                muted,
+                false,
             ),
-            (Some(_), Some(error)) => (error, theme.danger),
-            (Some(path), None) => (path.display().to_string().into(), theme.muted_foreground),
+            (Some(_), Some(error)) => (
+                "不可用",
+                Tone::Danger,
+                danger.opacity(0.12),
+                danger,
+                error,
+                danger,
+                false,
+            ),
+            (Some(path), None) => (
+                "已就绪",
+                Tone::Success,
+                primary.opacity(0.12),
+                primary,
+                path.display().to_string().into(),
+                muted,
+                true,
+            ),
         };
         h_flex()
             .debug_selector(|| "inbox".into())
-            .gap_4()
-            .p_4()
-            .rounded(theme.radius)
+            .gap_3p5()
+            .px_4()
+            .py_3p5()
+            .items_center()
+            .rounded(px(10.))
             .border_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .child(Icon::new(LucideName::Inbox).text_color(theme.muted_foreground))
+            .border_color(border)
+            .bg(title_bar.opacity(0.6))
+            .child(
+                div()
+                    .size_9()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .bg(icon_bg)
+                    .child(Icon::new(LucideName::Inbox).small().text_color(icon_fg)),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::MEDIUM).child("收件箱"))
-                    .child(div().text_sm().text_color(color).child(text)),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("收件箱"))
+                            .child(surface::badge(status_label, status_tone, cx)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(text_color)
+                            .when(is_path, |this| this.font_family(mono))
+                            .child(text),
+                    ),
             )
             .map(|this| match inbox {
                 None => this.child(
@@ -307,16 +454,23 @@ impl Tenon {
                 Some(path) => this
                     .child(
                         Button::new("open-inbox")
-                            .ghost()
+                            .outline()
+                            .small()
                             .label("打开")
                             .tooltip("作为工作区打开")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_workspace(&path, window, cx);
                             })),
                     )
-                    .child(Button::new("change-inbox").ghost().label("更换…").on_click(
-                        cx.listener(|this, _, window, cx| this.choose_inbox(window, cx)),
-                    )),
+                    .child(
+                        Button::new("change-inbox")
+                            .ghost()
+                            .small()
+                            .label("更换…")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.choose_inbox(window, cx)),
+                            ),
+                    ),
             })
     }
 
@@ -324,9 +478,19 @@ impl Tenon {
         if self.settings.recent_workspaces.is_empty() {
             return None;
         }
-        let theme = cx.theme();
-        let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.list_hover);
-        let radius = theme.radius;
+        let count = self.settings.recent_workspaces.len();
+        let (bg, border, title_bar, muted, primary, muted_bg, mono) = {
+            let theme = cx.theme();
+            (
+                theme.background,
+                theme.border,
+                theme.title_bar,
+                theme.muted_foreground,
+                theme.primary,
+                theme.muted,
+                theme.mono_font_family.clone(),
+            )
+        };
         let paths = self.settings.recent_workspaces.iter().enumerate();
         let cards = paths
             .map(|(index, path)| {
@@ -336,35 +500,67 @@ impl Tenon {
                     .file_name()
                     .map_or(location.clone(), |name| name.to_string_lossy().into_owned());
                 let (target, removed) = (path.clone(), path.clone());
+                let icon_bg = if missing {
+                    muted_bg
+                } else {
+                    primary.opacity(0.1)
+                };
+                let icon_fg = if missing { muted } else { primary };
                 h_flex()
                     .id(("workspace", index))
                     .debug_selector(move || format!("workspace-{index}"))
-                    .w(px(256.))
-                    .p_3()
-                    .gap_2()
+                    .w(px(252.))
+                    .p_3p5()
+                    .gap_3()
                     .items_start()
-                    .rounded(radius)
+                    .rounded(px(10.))
                     .border_1()
                     .border_color(border)
+                    .bg(bg)
                     .when(missing, |this| this.text_color(muted))
                     .when(!missing, |this| {
-                        this.hover(|this| this.bg(hover)).on_click(cx.listener(
-                            move |this, _, window, cx| this.open_workspace(&target, window, cx),
-                        ))
+                        this.cursor_pointer()
+                            .hover(|this| {
+                                this.bg(title_bar.opacity(0.6))
+                                    .border_color(primary.opacity(0.35))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_workspace(&target, window, cx)
+                            }))
                     })
+                    .child(
+                        div()
+                            .size_8()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.))
+                            .bg(icon_bg)
+                            .child(Icon::new(IconName::Folder).small().text_color(icon_fg)),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .child(div().truncate().child(name))
-                            .child(div().truncate().text_xs().text_color(muted).child(
-                                if missing {
-                                    "路径不存在".into()
-                                } else {
-                                    location
-                                },
-                            )),
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(name),
+                            )
+                            .child(if missing {
+                                surface::badge("路径不存在", Tone::Danger, cx)
+                            } else {
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_family(mono.clone())
+                                    .text_color(muted)
+                                    .child(location)
+                            }),
                     )
                     .child(
                         remove_button(("remove-workspace", index)).on_click(cx.listener(
@@ -382,15 +578,18 @@ impl Tenon {
             this.edit_recent(cx, |settings| settings.recent_workspaces.clear());
         }));
         let cards = h_flex().flex_wrap().gap_3().children(cards);
-        Some(section("最近工作区", clear, cards, cx).into_any_element())
+        Some(section_with_count("最近工作区", count, clear, cards, cx).into_any_element())
     }
 
     fn render_files(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.settings.recent_files.is_empty() {
             return None;
         }
-        let theme = cx.theme();
-        let (muted, hover, radius) = (theme.muted_foreground, theme.list_hover, theme.radius);
+        let count = self.settings.recent_files.len();
+        let (muted, hover, border) = {
+            let theme = cx.theme();
+            (theme.muted_foreground, theme.list_hover, theme.border)
+        };
         let now = now();
         let files = self.settings.recent_files.iter().enumerate();
         let rows = files
@@ -409,30 +608,49 @@ impl Tenon {
                 h_flex()
                     .id(("file", index))
                     .debug_selector(move || format!("file-{index}"))
-                    .px_2()
-                    .py_1()
-                    .gap_4()
-                    .rounded(radius)
+                    .px_3()
+                    .py_2p5()
+                    .gap_3()
+                    .items_center()
+                    .when(index > 0, |this| this.border_t_1().border_color(border))
                     .when(missing, |this| this.text_color(muted))
                     .when(!missing, |this| {
-                        this.hover(|this| this.bg(hover)).on_click(cx.listener(
-                            move |this, _, window, cx| this.open_recent_file(&target, window, cx),
-                        ))
+                        this.cursor_pointer()
+                            .hover(|this| this.bg(hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_recent_file(&target, window, cx)
+                            }))
                     })
-                    .child(div().flex_1().min_w_0().truncate().child(name.into_owned()))
+                    .child(
+                        Icon::new(IconName::FileText)
+                            .small()
+                            .flex_none()
+                            .text_color(muted),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_sm()
-                            .text_color(muted)
-                            .child(place),
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name.into_owned()),
                     )
+                    .child(if missing {
+                        surface::badge("文件不存在", Tone::Danger, cx)
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(place)
+                    })
                     .child(
                         div()
                             .flex_none()
-                            .text_sm()
+                            .text_xs()
                             .text_color(muted)
                             .child(elapsed(now.saturating_sub(file.opened))),
                     )
@@ -449,7 +667,8 @@ impl Tenon {
         let clear = Button::new("clear-files").on_click(cx.listener(|this, _, _, cx| {
             this.edit_recent(cx, |settings| settings.recent_files.clear());
         }));
-        Some(section("最近阅读", clear, v_flex().children(rows), cx).into_any_element())
+        let card = surface::card(cx).overflow_hidden().children(rows);
+        Some(section_with_count("最近阅读", count, clear, card, cx).into_any_element())
     }
 
     /// 显示、隐藏与上移主页中的模块。
@@ -503,20 +722,32 @@ fn raise(settings: &mut Settings, module: HomeModule) {
     }
 }
 
-pub(super) fn section(
+pub(super) fn section_with_count(
     title: &'static str,
+    count: usize,
     clear: Button,
     content: impl IntoElement,
     cx: &App,
 ) -> Div {
     v_flex()
-        .gap_2()
+        .gap_2p5()
         .child(
             h_flex()
                 .justify_between()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(title)
+                .items_center()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .child(title),
+                        )
+                        .child(surface::count_pill(count, Tone::Neutral, cx)),
+                )
                 .child(clear.ghost().xsmall().label("清空记录")),
         )
         .child(content)
@@ -545,29 +776,56 @@ pub(super) fn elapsed(seconds: u64) -> String {
     }
 }
 
-fn capture_card(cx: &mut Context<Tenon>) -> impl IntoElement + use<> {
+fn capture_card<E: IntoElement>(actions: E, cx: &App) -> impl IntoElement + use<E> {
     let theme = cx.theme();
+    let chips = ["Markdown", "图片", "PDF", "网页链接", "文本片段"]
+        .into_iter()
+        .map(|label| surface::badge(label, Tone::Neutral, cx));
     v_flex()
         .items_center()
-        .gap_3()
-        .p_8()
-        .rounded(theme.radius)
+        .gap_2p5()
+        .px_6()
+        .py_4()
+        .rounded(px(12.))
         .border_1()
         .border_dashed()
         .border_color(theme.border)
-        .child("把文件、文件夹、文字或网址拖到窗口中的任意位置")
+        .bg(theme.title_bar.opacity(0.35))
         .child(
             div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("保存的是副本，原文件不变。也可以按 Ctrl+V 粘贴。"),
+                .size_10()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .child(Icon::new(LucideName::Download).text_color(theme.primary)),
         )
         .child(
-            Button::new("capture-clipboard")
-                .outline()
-                .label("收藏剪贴板内容")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.capture_clipboard(&CaptureClipboard, window, cx);
-                })),
+            v_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child("把文件、文件夹、文字或网址拖到窗口中的任意位置"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("保存的是副本，原文件不变。也可以按 Ctrl+V 粘贴。"),
+                ),
         )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .justify_center()
+                .gap_1p5()
+                .children(chips),
+        )
+        .child(actions)
 }
