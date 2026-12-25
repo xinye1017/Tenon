@@ -812,11 +812,7 @@ mod tests {
             table,
         ];
         for sample in &fixtures {
-            let text = format!(
-                "{long}{sample}
-
-{long}{sample}"
-            );
+            let text = format!("{long}{sample}\n\n{long}{sample}");
             assert_eq!(parse(&text), parse_whole(&text), "{sample}");
         }
         for sample in samples {
