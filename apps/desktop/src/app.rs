@@ -347,8 +347,17 @@ impl Tenon {
         .detach();
     }
 
-    fn toggle_tree(&mut self, _: &ToggleTree, _: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_tree(&mut self, _: &ToggleTree, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.tree_visible = !self.settings.tree_visible;
+        // 焦点随文件树一起隐藏后，快捷键会失效。
+        if !self.settings.tree_visible
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.tree.focus_handle(cx).contains_focused(window, cx))
+        {
+            window.focus(&self.focus, cx);
+        }
         self.save_settings(cx);
         cx.notify();
     }
