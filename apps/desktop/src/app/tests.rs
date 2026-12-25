@@ -2081,3 +2081,99 @@ fn a_whole_plan_moves_into_a_new_folder_and_returns(cx: &mut TestAppContext) {
     assert!(!vault.join("算法/新").exists());
     assert!(!app.has("organizer/undo-batch"));
 }
+
+fn inbox_with_rule(app: &mut App<'_>) -> (PathBuf, tenon_core::organize::Store) {
+    use tenon_core::organize::{Field, Policy, Rule, Scope, Store};
+    let root = app.data.path().join("vault");
+    let inbox = root.join("收件箱");
+    fs::create_dir(&inbox).unwrap();
+    fs::create_dir(root.join("算法")).unwrap();
+    let store = app.view.read_with(app.cx, |view, _| {
+        Store::new(
+            &view.data_directory,
+            &view.session.as_ref().unwrap().workspace,
+        )
+    });
+    let mut scope = Scope::default();
+    scope.set_source(Path::new("收件箱"), false);
+    let target = scope.add_target(Path::new("算法"));
+    let mut policy = Policy::default();
+    policy.rules.enable(
+        [Rule {
+            id: "r1".into(),
+            field: Field::Heading,
+            all: vec!["子串".into()],
+            exclude: vec![],
+            target,
+        }]
+        .into_iter()
+        .collect(),
+    );
+    store.save_scope(&scope).unwrap();
+    store.save_policy(&policy).unwrap();
+    app.view
+        .update(app.cx, |view, cx| view.set_inbox(inbox.clone(), cx));
+    app.settle();
+    (inbox, store)
+}
+
+#[gpui_kit::test]
+fn inbox_confirmation_only_records_the_reviewed_note(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let (inbox, store) = inbox_with_rule(&mut app);
+    app.click("toggle-organizer");
+    app.click("home-button");
+    app.view.update(app.cx, |view, cx| {
+        view.capture(Payload::text("# 子串".into(), None), cx)
+    });
+    app.settle();
+    assert!(app.has("inbox-confirm-0"));
+    assert!(store.records().unwrap().decisions.is_empty());
+    let before = snapshot(&inbox);
+    app.click("inbox-confirm-0");
+    assert!(!app.has("inbox-confirm-0"));
+    let records = store.records().unwrap();
+    assert_eq!(records.decisions.len(), 1);
+    assert!(records.examples.is_empty());
+    assert_eq!(
+        records.outcome(Path::new("收件箱/子串.md")),
+        Some(&tenon_core::organize::Outcome::Target(
+            store.scope().unwrap().targets[0].id.clone()
+        ))
+    );
+    assert_eq!(before, snapshot(&inbox));
+}
+
+#[gpui_kit::test]
+fn inbox_rechecks_content_and_scope_without_opening_organizer(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let (inbox, store) = inbox_with_rule(&mut app);
+    app.click("home-button");
+    app.view.update(app.cx, |view, cx| {
+        view.capture(Payload::text("# 子串".into(), None), cx)
+    });
+    app.settle();
+    assert!(app.has("inbox-confirm-0"));
+    assert!(!store.directory().join("records.json").exists());
+    assert!(!store.directory().join("index.json").exists());
+    fs::write(inbox.join("子串.md"), "# 子串的新内容").unwrap();
+    app.click("inbox-confirm-0");
+    assert!(store.records().unwrap().decisions.is_empty());
+    assert!(app.has("inbox-confirm-0"));
+    let mut scope = store.scope().unwrap();
+    scope.set_excluded(Path::new("收件箱"), true);
+    store.save_scope(&scope).unwrap();
+    app.click("inbox-confirm-0");
+    assert!(!app.has("inbox-confirm-0"));
+    assert!(store.records().unwrap().decisions.is_empty());
+    scope.set_excluded(Path::new("收件箱"), false);
+    store.save_scope(&scope).unwrap();
+    app.view.update(app.cx, |view, cx| view.check_home(cx));
+    app.settle();
+    app.click("inbox-confirm-0");
+    assert_eq!(store.records().unwrap().decisions.len(), 1);
+    assert_eq!(
+        fs::read_to_string(inbox.join("子串.md")).unwrap(),
+        "# 子串的新内容"
+    );
+}
