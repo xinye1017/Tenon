@@ -68,7 +68,7 @@ pub enum Recovery {
     /// 文件仍在原处，记录已清除。
     NotMoved,
     /// 文件已在新位置，等待登记。
-    Moved(Completed),
+    Moved(Box<Completed>),
     /// 保留现场，由用户处理。
     Hold {
         paths: Option<(PathBuf, PathBuf)>,
@@ -277,10 +277,10 @@ impl Store {
                 self.clear_pending()?;
                 Ok(Recovery::NotMoved)
             }
-            Observed::Moved => Ok(Recovery::Moved(Completed {
+            Observed::Moved => Ok(Recovery::Moved(Box::new(Completed {
                 record,
                 _lock: lock,
-            })),
+            }))),
             Observed::Other(reason) => hold(Some(&record), reason.into()),
         }
     }

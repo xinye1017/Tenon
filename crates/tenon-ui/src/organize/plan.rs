@@ -123,6 +123,7 @@ impl Organizer {
                     )
                 }
             }))
+            .children(self.render_move_notice())
             .children(self.plan.plan.as_ref().map(|plan| {
                 if self.plan.expired {
                     div()

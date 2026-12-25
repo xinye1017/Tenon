@@ -849,7 +849,7 @@ fn a_confirmed_note_moves_and_returns_unchanged() {
     register(&mut vault, &store, completed);
     assert!(!store.has_pending_move());
     assert!(!vault.records.decisions.contains_key(&note("无引用")));
-    assert_eq!(store.ledger().unwrap().done, [record.clone()]);
+    assert_eq!(store.ledger().unwrap().done, std::slice::from_ref(&record));
 
     let back = record.undo_item(&vault.workspace, &survey(&vault)).unwrap();
     assert!(back.is_movable(), "{:?}", back.problems);
@@ -1011,7 +1011,7 @@ fn interrupted_moves_are_settled_once_from_what_is_on_disk() {
     let Recovery::Moved(completed) = store.recover_move(&vault.workspace).unwrap() else {
         panic!();
     };
-    register(&mut vault, &store, completed);
+    register(&mut vault, &store, *completed);
     assert_eq!(vault.records, records);
     assert_eq!(store.ledger().unwrap().done.len(), 1);
     assert!(matches!(

@@ -94,7 +94,7 @@ impl Organizer {
                     Ok(Recovery::NotMoved) => {
                         this.moves.notice = Some("上次的移动没有执行，笔记仍在原处。".into());
                     }
-                    Ok(Recovery::Moved(completed)) => this.register_move(completed, cx),
+                    Ok(Recovery::Moved(completed)) => this.register_move(*completed, cx),
                     Ok(Recovery::Hold { paths, reason }) => {
                         let paths = paths
                             .map(|(from, to)| format!("\n{}\n{}", from.display(), to.display()));
@@ -214,8 +214,12 @@ impl Organizer {
 
     /// 检查能否撤销，再由用户确认。
     fn prepare_undo(&mut self, record: MoveRecord, cx: &mut Context<Self>) {
-        let (workspace, survey) = (self.workspace.clone(), self.survey());
         self.moves.confirmation = None;
+        if !self.plan.whole_workspace {
+            self.moves.notice = Some("撤销前要检查全部链接，请先允许读取整个工作区的笔记。".into());
+            return cx.notify();
+        }
+        let (workspace, survey) = (self.workspace.clone(), self.survey());
         self.moves.notice = Some("正在检查能否撤销".into());
         let check = cx.background_spawn(async move {
             let survey = survey().ok_or_else(|| "已取消".to_owned())?;
@@ -262,12 +266,15 @@ impl Organizer {
                     "每篇都要由你确认。只移到已有的文件夹，不修改内容、不改名、不覆盖，可以撤销。".into()
                 }),
             ))
-            .children(self.moves.notice.clone().map(|notice| {
-                div()
-                    .debug_selector(|| "organizer/move-notice".into())
-                    .text_sm()
-                    .child(notice)
-            }))
+    }
+
+    pub(super) fn render_move_notice(&self) -> Option<impl IntoElement + use<>> {
+        self.moves.notice.clone().map(|notice| {
+            div()
+                .debug_selector(|| "organizer/move-notice".into())
+                .text_sm()
+                .child(notice)
+        })
     }
 
     /// 上次的移动没有结束，且不能自动判断。
