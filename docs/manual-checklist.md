@@ -46,6 +46,15 @@ cargo test -p tenon-ai --test claude -- --ignored --skip signed_out --test-threa
 3. **滚动**：运行 `powershell -ExecutionPolicy Bypass -File scripts/bench.ps1`，记录 `frame_interval_ms` 的 `p95`，60 Hz 显示器上应接近 16.7。
 4. **GPU**：滚动文档时，任务管理器的“详细信息”中 `tenon-desktop.exe` 应占用 GPU；记录“专用 GPU 内存”。
 
+## F. Phase 03 体验（约 10 分钟，部分需要登录）
+
+运行 `cargo run --release -p tenon-desktop`，打开 `fixtures/experience`，再打开“两条规则”。
+
+1. **键盘与布局（2 分钟）**：调窄再放宽窗口，切换三个主题。只用键盘操作：Tab 到组件，方向键切换样本与选项，Enter 提交自测，Tab 离开。焦点框应始终可见。
+2. **一致性与复制（3 分钟）**：把 K 依次改为 1、2、3，柱形、高亮、数值与说明应一致。提交自测之前，跨过它拖选并按 Ctrl+C 粘贴，不应出现答案；Ctrl+Shift+C 应先提示。打开讲述人，浏览到未提交的自测时，不应读出答案。
+3. **真实回答（3 分钟，需要登录）**：选中“改变 K”一节，提问：“换成 aabbcc，请用 tenon-ui 参数图解说明。”回答完成后点击一次“发送到试验区微调”。不应出现第二轮回答、登录或审批。
+4. **离线修改（2 分钟）**：断开网络。在试验区用中文输入法修改说明，组词期间预览不应变化。删掉一个逗号，应显示原因与“旧预览”；恢复后预览更新。点击“复制全文”，保存为新的测试笔记并用 Tenon 打开，组件应可操作。
+
 ## E. Phase 02 体验（约 10 分钟，部分需要登录）
 
 运行 `cargo run --release -p tenon-desktop`，打开 `fixtures/experience`，再打开“滑动窗口”。

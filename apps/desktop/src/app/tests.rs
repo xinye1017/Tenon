@@ -1019,3 +1019,54 @@ fn foreign_content_is_previewed_and_only_attached_on_request(cx: &mut TestAppCon
     app.click("playground/ask");
     assert_eq!(attached(&mut app), 1);
 }
+
+#[gpui_kit::test]
+fn component_state_survives_everything_but_its_own_reset(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.navigate("两条规则.md");
+    app.settle();
+    let copied = |app: &mut App| {
+        app.view.clone().update_in(app.cx, |view, window, cx| {
+            let focus = view.reader().unwrap().focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        app.copied("ctrl-a ctrl-c")
+    };
+    app.click("同样是 abba，窗口为什么不同？/differences");
+    app.jump("改变 K");
+    app.click("至多含 K 种字符的最长连续子串/bar-2");
+    app.jump("自测");
+    app.click("换一个输入再试试/option-2");
+    app.click("换一个输入再试试/submit");
+    let before = copied(&mut app);
+    assert!(before.contains("K = 3\n") && before.contains("已选：3\n"));
+    assert!(!before.contains("是否连续\t"));
+
+    // 滚出视口、切换主题与侧栏、改变宽度、打开并关闭试验区。
+    app.scroll(4000.);
+    app.scroll(-4000.);
+    app.view.update(app.cx, |view, cx| {
+        view.themes
+            .update(cx, |themes, cx| themes.select("dark".into(), cx));
+    });
+    app.press("ctrl-b ctrl-j");
+    app.resize(720.);
+    app.settle();
+    app.resize(1280.);
+    app.open_playground("草稿");
+    app.click("playground/close");
+    assert_eq!(copied(&mut app), before);
+
+    // 同样的内容放在另一处时，从初始状态开始。
+    let source = fs::read_to_string(app.data.path().join("vault/两条规则.md")).unwrap();
+    app.open_playground(&source);
+    let reader = app
+        .view
+        .read_with(app.cx, |view, cx| view.active_reader(cx).unwrap());
+    app.view.clone().update_in(app.cx, |_, window, cx| {
+        let focus = reader.focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    let fresh = app.copied("ctrl-a ctrl-c");
+    assert!(fresh.contains("K = 1\n") && !fresh.contains("已选："));
+}

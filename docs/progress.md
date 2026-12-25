@@ -22,6 +22,7 @@
 | P3-2 参数图解 | 完成 | 通过 |
 | P3-3 自测 | 完成 | 通过 |
 | P3-4 生成入口与试验区 | 完成 | 自动项通过；真实 Provider NOT RUN |
+| P3-5 验收 | 自动项完成 | **未完整通过**：滚动帧间隔为 FAIL，人工体验为 NOT RUN（V6） |
 
 用户决定：
 
@@ -38,6 +39,7 @@
 | V3 | Claude 流式、两轮会话、取消、拒绝权限、与 Codex 切换 | `docs/manual-checklist.md` C 节 |
 | V4 | 真实 Agent 按 Skill 生成笔记与主题 | `docs/manual-checklist.md` D 节 |
 | V5 | Phase 02 布局、输入法、真实问答与演示、离线复制 | `docs/manual-checklist.md` E 节 |
+| V6 | Phase 03 键盘操作、答案保护、真实回答转入试验区、离线修改 | `docs/manual-checklist.md` F 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
 ## M0（2026-12-25）
@@ -669,3 +671,28 @@ E 节四项全部 NOT RUN：需要 Windows 真机、150% 缩放、中文输入�
 ### P3-5 接手入口
 
 - 混合组件长文的性能样本沿用 `scripts/bench.ps1`；A1–A5 见任务书第 7 节。
+
+## P3-5（2026-12-25）
+
+### 自动验收
+
+| 编号 | 结果 | 依据 |
+|---|---|---|
+| A1 兼容 | PASS | `interactive::tests`、`crates/tenon-core/tests/fixtures.rs`、`apps/cli/tests/cli.rs`；Phase 02 样本未改 |
+| A2 数据 | PASS | 两组样本由测试独立枚举核对；小数、文本档、混合档、溢出、全零、空范围、越界下标均有用例 |
+| A3 交互 | PASS | `component_state_survives_everything_but_its_own_reset` 等 GPUI 测试；组件没有发送请求的接口 |
+| A4 往返 | PASS | 试验区测试使用虚拟时钟；工作区快照前后一致 |
+| A5 性能 | **FAIL** | 帧间隔 P95 17.8–18.3 ms，目标 16.7 ms；CPU 时间、内存与首屏达标，见 `docs/performance.md` |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | |
+
+### 人工体验
+
+F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人与已登录的 Provider。Phase 03 尚未完整验收。
+
+### 修复
+
+- P3-0 计算显示上限时重新解析全文，使 90 KiB 文档的首屏从 148 ms 升至 186 ms。已在 P3-0 分支改为复用已有的解析结果，并合入上层分支。
+
+### P4-0 接手入口
+
+- 任务书 `docs/phase-04-knowledge-organization.md`。只做只读链路：P4-0 → P4-5a、P4-6。
