@@ -1,0 +1,45 @@
+schema_version = 1
+name = "Dark"
+dark = true
+
+[app]
+background = "#1E1F22"
+panel = "#26282C"
+foreground = "#D5D7DB"
+muted = "#8E939C"
+accent = "#8FB3E0"
+accent_foreground = "#17181A"
+border = "#383B41"
+selection = "#5B84B866"
+
+[markdown.body]
+font_family = "system"
+cjk_fallback = ["Microsoft YaHei UI", "Noto Sans CJK SC"]
+font_size = 16
+line_height = 1.8
+max_width = 820
+paragraph_spacing = 14
+
+[markdown.heading.h1]
+font_size = 30
+font_weight = 600
+spacing_before = 26
+spacing_after = 14
+
+[markdown.heading.h2]
+font_size = 23
+font_weight = 600
+spacing_before = 20
+spacing_after = 10
+
+[markdown.heading.h3]
+font_size = 18
+font_weight = 600
+spacing_before = 14
+spacing_after = 6
+
+[markdown.code]
+font_family = "Cascadia Code"
+font_size = 14
+background = "#292B30"
+radius = 6
