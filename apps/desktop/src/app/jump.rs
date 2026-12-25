@@ -52,12 +52,17 @@ impl Tenon {
             .recent_files
             .iter()
             .map(|file| file.workspace.join(&file.path))
+            .filter(|path| !self.is_showing(path))
             .collect();
         let list = self.commands();
         self.jump.return_focus = window.focused(cx);
         let view = cx.new(|cx| QuickOpen::new(files, recent, list, window, cx));
         view.update(cx, |view, cx| view.show(commands, window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            if matches!(event, QuickOpenEvent::Open { .. }) {
+                // 原来的阅读器会被替换，焦点还给它会让快捷键失效。
+                this.jump.return_focus = None;
+            }
             this.close_jump(window, cx);
             match event {
                 QuickOpenEvent::Open { path, new_tab } => {

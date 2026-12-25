@@ -67,6 +67,18 @@ impl<'a> App<'a> {
         self.cx.run_until_parked();
     }
 
+    fn document(&self) -> String {
+        self.view.read_with(self.cx, |view, _| {
+            let document = view.session.as_ref().unwrap().document.as_ref().unwrap();
+            document
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+
     fn resize(&mut self, width: f32) {
         self.cx.simulate_resize(size(px(width), px(800.)));
         self.cx.run_until_parked();
@@ -1807,4 +1819,65 @@ fn many_captures_are_all_saved_once(cx: &mut TestAppContext) {
         jobs.filter(|job| job.saved.is_none()).count()
     });
     assert_eq!(unfinished, 0);
+}
+
+#[gpui_kit::test]
+fn quick_open_jumps_with_the_keyboard_and_returns_focus(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.press("f11 f11");
+    app.press("ctrl-p");
+    assert!(app.cx.debug_bounds("quick-open").is_some());
+    app.press("escape");
+    assert!(app.cx.debug_bounds("quick-open").is_none());
+    assert!(app.reading());
+
+    app.press("ctrl-p");
+    app.cx.simulate_input("针");
+    app.press("enter");
+    assert_eq!(app.document(), "双指针.md");
+
+    app.press("ctrl-p");
+    app.cx.simulate_input("md");
+    app.press("down up down down");
+    app.press("enter");
+    assert_eq!(app.document(), "两条规则.md");
+
+    app.press("ctrl-k");
+    app.cx.simulate_input("试验区");
+    app.press("enter");
+    assert!(
+        app.view
+            .read_with(app.cx, |view, _| view.playground_visible)
+    );
+}
+
+#[gpui_kit::test]
+fn tabs_appear_with_the_second_document_and_keep_their_places(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    assert!(app.cx.debug_bounds("tabs").is_none());
+    app.jump("复杂度");
+    let line = "与枚举方法相比";
+    let top = app.assert_visible(line);
+
+    app.press("ctrl-p");
+    app.cx.simulate_input("双指针");
+    app.press("ctrl-enter");
+    app.settle();
+    assert_eq!(app.document(), "双指针.md");
+    assert!(app.cx.debug_bounds("tabs").is_some());
+
+    app.press("ctrl-tab");
+    app.settle();
+    assert_eq!(app.document(), "滑动窗口.md");
+    app.assert_top(line, top);
+
+    app.press("ctrl-shift-tab ctrl-w");
+    app.settle();
+    assert_eq!(app.document(), "滑动窗口.md");
+    assert!(app.cx.debug_bounds("tabs").is_none());
+    app.press("ctrl-w");
+    assert!(app.view.read_with(app.cx, |view, _| {
+        view.session.as_ref().unwrap().document.is_none()
+    }));
 }
