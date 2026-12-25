@@ -89,8 +89,12 @@ impl Store {
         Ok(format!("{data:#}\n"))
     }
 
-    /// 清除本工作区的全部整理数据，不影响笔记。
+    /// 清除本工作区的全部整理数据，不影响笔记。有待核对的移动时拒绝。
     pub fn clear(&self) -> Result<()> {
+        let _lock = self.lock_moves()?;
+        if self.has_pending_move() {
+            return Err(Error::Move("有一次移动等待核对，请先在“计划”中处理".into()));
+        }
         match fs::remove_dir_all(&self.directory) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::Write {
                 path: self.directory.clone(),
@@ -100,7 +104,7 @@ impl Store {
         }
     }
 
-    fn load<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+    pub(super) fn load<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
         let path = self.directory.join(name);
         let source = match fs::read_to_string(&path) {
             Ok(source) => source,
@@ -120,7 +124,7 @@ impl Store {
         }
     }
 
-    fn save(&self, name: &str, data: &impl Serialize) -> Result<()> {
+    pub(super) fn save(&self, name: &str, data: &impl Serialize) -> Result<()> {
         let path = self.directory.join(name);
         let source = serde_json::to_vec_pretty(&Versioned {
             version: VERSION,

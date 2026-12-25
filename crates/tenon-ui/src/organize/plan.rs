@@ -8,7 +8,7 @@ use std::{
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex, v_flex,
@@ -21,7 +21,7 @@ use tenon_core::organize::{
     plan::{Item, Problem},
 };
 
-use super::{Organizer, action, section};
+use super::{Organizer, action, moves, section};
 
 /// 每组最多显示的行数。
 const MAX_ROWS: usize = 200;
@@ -34,7 +34,7 @@ pub(super) struct State {
     running: Option<Task<()>>,
     cancelled: Arc<AtomicBool>,
     /// 用户允许为检查链接读取整个工作区的笔记。只在本次有效。
-    whole_workspace: bool,
+    pub(super) whole_workspace: bool,
     expanded: Option<PathBuf>,
 }
 
@@ -51,7 +51,7 @@ impl Drop for State {
 }
 
 impl Organizer {
-    fn make_plan(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn make_plan(&mut self, cx: &mut Context<Self>) {
         self.plan.cancelled = Arc::default();
         self.plan.expired = false;
         self.plan.plan = None;
@@ -90,8 +90,10 @@ impl Organizer {
             .gap_2()
             .child(section("整理计划"))
             .child(div().text_sm().text_color(muted).child(
-                "列出已确认去向的笔记能否移动。本版本只检查，不会移动文件；不能移动的笔记仍可在集合中使用。",
+                "列出已确认去向的笔记能否移动。生成计划只检查链接；不能移动的笔记仍可在集合中使用。",
             ))
+            .child(self.render_move_permission(cx))
+            .children(self.render_held(cx))
             .child(
                 div().debug_selector(|| "organizer/plan-whole".into()).child(
                     Checkbox::new("plan-whole")
@@ -121,6 +123,7 @@ impl Organizer {
                     )
                 }
             }))
+            .children(self.render_move_notice())
             .children(self.plan.plan.as_ref().map(|plan| {
                 if self.plan.expired {
                     div()
@@ -132,6 +135,7 @@ impl Organizer {
                     self.render_items(plan, cx)
                 }
             }))
+            .child(self.render_done(cx))
     }
 
     fn render_items(&self, plan: &Plan, cx: &mut Context<Self>) -> AnyElement {
@@ -214,6 +218,16 @@ impl Organizer {
                             .child(format!("{text} → {}", item.to.display()))
                             .child(div().text_color(muted).child(summary)),
                     )
+                    .children(self.can_move().then(|| {
+                        let item = item.clone();
+                        button("move", "移动…")
+                            .disabled(!item.is_movable())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.moves
+                                    .confirm(moves::Confirmation::new(item.clone(), None));
+                                cx.notify();
+                            }))
+                    }))
                     .child(
                         button("plan-detail", if expanded { "收起" } else { "详情" }).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -233,6 +247,7 @@ impl Organizer {
                             })),
                     ),
             )
+            .children(self.render_confirmation(&item.from, None, cx))
             .when(expanded, |this| {
                 this.children(
                     item.problems.iter().enumerate().map(|(index, problem)| {

@@ -14,6 +14,8 @@ pub enum Error {
     LinkedInbox(PathBuf),
     #[error("{0}")]
     Capture(String),
+    #[error("{0}")]
+    Move(String),
     #[error("{} 不在当前工作区内", .0.display())]
     OutsideWorkspace(PathBuf),
     #[error("{} 不是 UTF-8 文本，Tenon 没有转换或修改它", .0.display())]

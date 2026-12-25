@@ -2,27 +2,37 @@
 
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileIdentity {
-    volume: u64,
+    pub(super) volume: u64,
     file: [u8; 16],
 }
 
 #[cfg(windows)]
 pub fn file_identity(path: &Path) -> Option<FileIdentity> {
-    use std::{
-        fs::OpenOptions, os::windows::fs::OpenOptionsExt as _, os::windows::io::AsRawHandle as _,
-    };
+    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt as _};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
     // 只查询属性，不请求读取内容，也不跟随链接。
     let file = OpenOptions::new()
         .access_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
         .ok()?;
+    handle_identity(&file)
+}
+
+#[cfg(windows)]
+pub(super) fn handle_identity(file: &std::fs::File) -> Option<FileIdentity> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
     let mut info = FILE_ID_INFO::default();
     // SAFETY: 句柄在调用期间有效；指针与长度描述同一个有效结构。
     let found = unsafe {

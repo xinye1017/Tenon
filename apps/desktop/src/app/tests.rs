@@ -1961,3 +1961,59 @@ fn a_missing_agent_offers_the_command_to_install_it(cx: &mut TestAppContext) {
     assert_eq!(app.copied(""), "npm install -g @openai/codex@latest");
     assert!(app.has("assistant/choose-executable"));
 }
+
+#[gpui_kit::test]
+fn a_note_moves_only_after_consent_and_can_be_returned(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    let vault = app.data.path().join("vault");
+    for name in ["收件箱", "算法"] {
+        fs::create_dir(vault.join(name)).unwrap();
+    }
+    let (from, to) = (vault.join("收件箱/独立.md"), vault.join("算法/独立.md"));
+    fs::write(&from, "# 独立\n").unwrap();
+    app.click("toggle-organizer");
+    app.settle();
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/start");
+    app.settle();
+    app.click("organizer/算法/收件箱\\独立.md");
+    app.click("organizer/plan");
+    let whole = app.bounds("organizer/plan-whole");
+    app.cx
+        .simulate_click(whole.origin + point(px(8.), px(10.)), Modifiers::default());
+    app.settle();
+    app.click("organizer/make-plan");
+    app.settle();
+
+    // 默认不能移动。
+    assert!(!app.has("organizer/move/收件箱\\独立.md"));
+    let allow = app.bounds("organizer/allow-moves");
+    app.cx
+        .simulate_click(allow.origin + point(px(8.), px(10.)), Modifiers::default());
+    app.settle();
+    app.click("organizer/move/收件箱\\独立.md");
+    app.click("organizer/cancel-move");
+    assert!(from.exists());
+    app.click("organizer/move/收件箱\\独立.md");
+    app.click("organizer/run-move");
+    app.settle();
+    assert!(!from.exists());
+    assert_eq!(fs::read_to_string(&to).unwrap(), "# 独立\n");
+
+    // 移动后被编辑，不能撤销。
+    fs::write(&to, "改动").unwrap();
+    app.click("organizer/undo/算法\\独立.md");
+    app.settle();
+    assert!(app.has("organizer/confirm-move"));
+    assert!(!app.has("organizer/run-move"));
+    fs::write(&to, "# 独立\n").unwrap();
+    app.click("organizer/undo/算法\\独立.md");
+    app.settle();
+    app.click("organizer/run-move");
+    app.settle();
+    assert!(from.exists());
+    assert!(!to.exists());
+    assert!(!app.has("organizer/undo/算法\\独立.md"));
+}

@@ -1,10 +1,12 @@
-//! 知识整理。只读取用户授权的范围；结果只写入应用数据目录，从不修改工作区。
+//! 知识整理。只读取用户授权的范围；结果只写入应用数据目录。
+//! 唯一改变工作区的是 `moves`：用户逐篇确认后，把一篇笔记移到已有的文件夹。
 
 pub mod classify;
 pub mod collection;
 pub mod evaluate;
 pub mod identity;
 pub mod index;
+pub mod moves;
 pub mod plan;
 pub mod policy;
 pub mod proposal;
@@ -18,6 +20,7 @@ pub mod store;
 
 pub use collection::{Collection, Filter};
 pub use index::{Found, Index, Note, Progress, Skipped, Touched};
+pub use moves::{Completed, MoveRecord, Recovery};
 pub use plan::{Plan, Survey};
 pub use policy::{Guidance, Policy};
 pub use proposal::Proposal;
