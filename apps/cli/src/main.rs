@@ -302,7 +302,7 @@ impl fmt::Display for EvaluationReport {
                 writeln!(formatter, "  误分：{}", case.id)?;
             }
         }
-        let recall = &self.evaluation.recall;
+        let recall = &self.evaluation.metrics.recall;
         if recall.categories > recall.limit {
             writeln!(
                 formatter,
@@ -319,6 +319,26 @@ impl fmt::Display for EvaluationReport {
                 recall.categories
             )?;
         }
+        let metrics = &self.evaluation.metrics;
+        let rate = |value: Option<f64>| {
+            value.map_or("无".into(), |value| format!("{:.0}%", value * 100.0))
+        };
+        writeln!(
+            formatter,
+            "指标（留出 {} 个）：准确率 {}，覆盖率 {}，弃权率 {}，误归率 {}，需人工判断 {}，平均 {:.0} µs，费用 0",
+            metrics.total,
+            rate(metrics.accuracy),
+            rate(metrics.coverage),
+            rate(metrics.abstention),
+            rate(metrics.misfiled),
+            metrics.asked,
+            metrics.latency_us.unwrap_or_default()
+        )?;
+        writeln!(
+            formatter,
+            "服务 {}，规则 {}，环境 {}。没有可靠概率，因此没有高置信正确率。",
+            metrics.provider, metrics.rules, metrics.environment
+        )?;
         write!(formatter, "{}", if self.passed { "通过" } else { "未通过" })
     }
 }

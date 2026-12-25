@@ -5,9 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Coverage, Field, Judgment, Recall, RuleSet, decide::Value, recall::MAX_CANDIDATES,
+    Field, Judgment, LocalRules, Metrics, Recall, RuleSet,
+    decide::{self, Value},
+    metrics::{self, Sample},
     rules::normalize,
 };
+use crate::anchor::Revision;
 
 const VERSION: u64 = 1;
 
@@ -44,8 +47,8 @@ struct Case {
 pub struct Evaluation {
     pub examples: Score,
     pub holdout: Score,
-    /// 留出用例的候选召回，不计入分类结果。
-    pub recall: Coverage,
+    /// 只统计留出的用例。
+    pub metrics: Metrics,
 }
 
 /// 只含编号与计数，不含用例内容。
@@ -116,11 +119,11 @@ impl Cases {
         Ok(Evaluation {
             examples: score(&self.examples, rules),
             holdout: score(&self.holdout, rules),
-            recall: self.recall(rules),
+            metrics: self.measure(rules),
         })
     }
 
-    fn recall(&self, rules: &RuleSet) -> Coverage {
+    fn measure(&self, rules: &RuleSet) -> Metrics {
         let targets = self.targets.iter().map(|id| {
             let name = self.names.get(id).map_or("", String::as_str);
             (id.as_str(), name)
@@ -130,18 +133,19 @@ impl Cases {
             Some((case.target.as_deref()?, texts.map(String::as_str).collect()))
         });
         let recall = Recall::from_parts(targets, rules, examples);
-        let mut coverage = Coverage {
-            categories: recall.len(),
-            limit: MAX_CANDIDATES,
-            ..Coverage::default()
-        };
-        for case in &self.holdout {
-            if let Some(target) = &case.target {
-                let candidates = recall.candidates(&case.values(), MAX_CANDIDATES);
-                coverage.add(&candidates, target);
-            }
-        }
-        coverage
+        let samples: Vec<_> = self
+            .holdout
+            .iter()
+            .map(|case| Sample {
+                note: Revision::of(&case.id),
+                values: case.values(),
+                target: case.target.clone(),
+            })
+            .collect();
+        let version = decide::version(rules);
+        let provider = LocalRules::new(rules);
+        // 本地规则没有费用。
+        metrics::measure(&provider, (0, &version), &recall, &samples, Some(0.))
     }
 }
 
@@ -247,11 +251,11 @@ mod tests {
     #[test]
     fn recall_is_counted_apart_from_the_answers() {
         let many = Cases::parse(&sample("cases-many.json")).unwrap();
-        let recall = many.evaluate(&RuleSet::default()).unwrap().recall;
+        let recall = many.evaluate(&RuleSet::default()).unwrap().metrics.recall;
         assert_eq!((recall.categories, recall.total), (32, 15));
         assert!(recall.found <= recall.total && recall.offered < 15 * 32);
         let few = Cases::parse(&sample("cases.json")).unwrap();
-        let recall = few.evaluate(&RuleSet::default()).unwrap().recall;
+        let recall = few.evaluate(&RuleSet::default()).unwrap().metrics.recall;
         assert_eq!((recall.found, recall.total, recall.offered), (3, 3, 6));
     }
 

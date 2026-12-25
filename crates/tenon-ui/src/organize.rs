@@ -1,5 +1,6 @@
 mod collections;
 mod learning;
+mod metrics;
 mod model;
 mod moves;
 mod notes;
@@ -81,6 +82,7 @@ pub struct Organizer {
     guidance: Option<review::GuidanceDraft>,
     plan: plan::State,
     moves: moves::State,
+    metrics: metrics::State,
     drafting: Task<()>,
     page: Page,
     /// 整理数据损坏时只显示原因，不写入。
@@ -190,6 +192,7 @@ impl Organizer {
             guidance: None,
             plan: plan::State::default(),
             moves: moves::State::default(),
+            metrics: metrics::State::default(),
             drafting: Task::ready(()),
             broken,
             choices: setup::Choices::default(),
@@ -296,6 +299,7 @@ impl Organizer {
         self.guidance = None;
         self.plan = plan::State::default();
         self.moves = moves::State::default();
+        self.metrics = metrics::State::default();
         self.drafting = Task::ready(());
         self.request = None;
         self.asking = None;
