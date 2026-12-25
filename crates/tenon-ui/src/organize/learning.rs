@@ -39,7 +39,7 @@ impl Organizer {
     fn next_question(&mut self) {
         self.prompt = self
             .round
-            .next(&self.index, &self.records, &self.judgments)
+            .next(&self.index, &self.records, &self.judgments, &self.suspected)
             .map_or(Prompt::Empty, Prompt::Ask);
     }
 

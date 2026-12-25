@@ -3,6 +3,7 @@ mod learning;
 mod model;
 mod notes;
 mod plan;
+mod refresh;
 mod review;
 mod setup;
 
@@ -31,9 +32,8 @@ use gpui_kit::{
 use tenon_core::{
     organize::{
         Index, Judgments, Outcome, Policy, Progress, Proposal, Records, Review, Round, Scope,
-        Store, classify::Candidate,
+        Store, SuspectedRename, classify::Candidate,
     },
-    watcher::Changes,
     workspace::Workspace,
 };
 
@@ -86,12 +86,20 @@ pub struct Organizer {
     /// 可以选择的文件夹与笔记，相对工作区根目录。
     choices: Vec<setup::Choice>,
     progress: Option<Progress>,
+    /// 等待核对的路径，以及它是否可能被新建、删除或重命名。
+    touched: BTreeMap<PathBuf, bool>,
+    updating: Option<Task<()>>,
+    /// 旧路径已经消失、等待用户确认的重命名。
+    suspected: Vec<SuspectedRename>,
+    checking_renames: Task<()>,
     cancelled: Arc<AtomicBool>,
     scanning: Task<()>,
     saving: Task<()>,
+    saving_index: Task<()>,
     name: Entity<InputState>,
     heading: Entity<InputState>,
     collection: Option<usize>,
+    members: collections::Members,
     /// 已按过一次“清除”，等待再次确认。
     clearing: bool,
     _subscriptions: Vec<Subscription>,
@@ -163,12 +171,18 @@ impl Organizer {
             broken,
             choices: Vec::new(),
             progress: None,
+            touched: BTreeMap::new(),
+            updating: None,
+            suspected: Vec::new(),
+            checking_renames: Task::ready(()),
             cancelled: Arc::default(),
             scanning: Task::ready(()),
             saving: Task::ready(()),
+            saving_index: Task::ready(()),
             name,
             heading,
             collection: None,
+            members: collections::Members::default(),
             clearing: false,
             _subscriptions: subscriptions,
         };
@@ -179,99 +193,8 @@ impl Organizer {
         this
     }
 
-    /// 文件的外部变化。只更新授权范围内受影响的笔记。
-    pub fn apply_changes(&mut self, changes: &Changes, cx: &mut Context<Self>) {
-        if self.broken.is_some() || !self.scope.is_ready() {
-            return;
-        }
-        // 任何文件变化都可能影响链接。
-        self.plan.expire();
-        let root = self.workspace.root().to_owned();
-        let relative = |path: &Path| path.strip_prefix(&root).ok().map(Path::to_owned);
-        let mut followed = false;
-        for (from, to) in &changes.renames {
-            if let (Some(from), Some(to)) = (relative(from), relative(to))
-                && self.scope.allows(&from)
-                && self.scope.allows(&to)
-            {
-                followed |= self
-                    .records
-                    .follow_rename(&self.workspace, &self.index, &from, &to);
-            }
-        }
-        if followed {
-            self.save_records(cx);
-        }
-        // 文件夹变化或事件丢失时，重新枚举授权范围；没有改变的笔记不会重新读取。
-        let affected = changes.rescan
-            || changes
-                .paths
-                .iter()
-                .filter_map(|path| relative(path))
-                .any(|path| {
-                    self.scope.allows(&path)
-                        || self.scope.sources.iter().any(|source| {
-                            path.starts_with(&source.path) || source.path.starts_with(&path)
-                        })
-                });
-        if affected {
-            self.scan(cx);
-        }
-    }
-
-    fn scan(&mut self, cx: &mut Context<Self>) {
-        self.cancelled.store(true, Ordering::Relaxed);
-        self.cancelled = Arc::default();
-        if self.broken.is_some() || !self.scope.is_ready() {
-            return;
-        }
-        self.progress = Some(Progress::default());
-        let (workspace, scope) = (self.workspace.clone(), self.scope.clone());
-        let (previous, cancelled) = (self.index.clone(), self.cancelled.clone());
-        let store = self.store.clone();
-        let (rules, mut judgments) = (self.policy.rules.current().clone(), self.judgments.clone());
-        let (sender, receiver) = async_channel::bounded(1);
-        let scan = cx.background_spawn(async move {
-            let index = Index::scan(&workspace, &scope, &previous, &cancelled, |progress| {
-                // 界面来不及显示的中间进度可以丢弃。
-                let _ = sender.try_send(progress);
-            })?;
-            // 索引只是缓存，保存失败时下次重新扫描。
-            let _ = store.save_index(&index);
-            judgments.refresh(&index, &rules, &scope);
-            Some((index, judgments))
-        });
-        self.scanning = cx.spawn(async move |this, cx| {
-            while let Ok(progress) = receiver.recv().await {
-                let _ = this.update(cx, |this, cx| {
-                    this.progress = Some(progress);
-                    cx.notify();
-                });
-            }
-            let scanned = scan.await;
-            let _ = this.update(cx, |this, cx| {
-                this.progress = None;
-                if let Some((index, judgments)) = scanned {
-                    this.index = index;
-                    this.judgments = judgments;
-                    this.candidates.retain(|path, candidate| {
-                        candidate.is_current(&this.index, &this.scope, path)
-                    });
-                    this.refresh_question();
-                    this.refresh_review();
-                }
-                cx.notify();
-            });
-        });
-        cx.notify();
-    }
-
-    fn cancel_scan(&mut self, cx: &mut Context<Self>) {
-        self.cancelled.store(true, Ordering::Relaxed);
-        cx.notify();
-    }
-
     fn save_records(&mut self, cx: &mut Context<Self>) {
+        self.find_renames(cx);
         let (store, records) = (self.store.clone(), self.records.clone());
         self.save(move || store.save_records(&records), cx);
     }
@@ -281,7 +204,6 @@ impl Organizer {
         self.save(move || store.save_scope(&scope), cx);
     }
 
-    /// 依次写入，较早的内容不会覆盖较新的内容。
     fn save(
         &mut self,
         write: impl FnOnce() -> tenon_core::Result<()> + Send + 'static,
@@ -291,6 +213,16 @@ impl Organizer {
             return;
         }
         self.plan.expire();
+        self.write(write, cx);
+        cx.notify();
+    }
+
+    /// 依次写入，较早的内容不会覆盖较新的内容。
+    fn write(
+        &mut self,
+        write: impl FnOnce() -> tenon_core::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let earlier = std::mem::replace(&mut self.saving, Task::ready(()));
         self.saving = cx.spawn(async move |this, cx| {
             earlier.await;
@@ -300,7 +232,6 @@ impl Organizer {
                 });
             }
         });
-        cx.notify();
     }
 
     fn confirm(&mut self, path: &Path, outcome: Outcome, cx: &mut Context<Self>) {
@@ -316,9 +247,9 @@ impl Organizer {
             return cx.notify();
         }
         self.clearing = false;
-        self.cancelled.store(true, Ordering::Relaxed);
-        self.scanning = Task::ready(());
-        self.progress = None;
+        self.stop_scanning();
+        self.suspected.clear();
+        self.checking_renames = Task::ready(());
         self.scope = Scope::default();
         self.records = Records::default();
         self.index = Index::default();
@@ -447,7 +378,13 @@ impl Render for Organizer {
             (None, Page::Notes) => self.render_notes(cx).into_any_element(),
             (None, Page::Rules) => self.render_rules(cx).into_any_element(),
             (None, Page::Plan) => self.render_plan(cx).into_any_element(),
-            (None, Page::Collections) => self.render_collections(cx).into_any_element(),
+            (None, Page::Collections) => {
+                let list = self.render_collections(cx);
+                return v_flex()
+                    .size_full()
+                    .child(self.render_header(cx))
+                    .child(div().flex_1().min_h_0().w_full().child(list));
+            }
         };
         v_flex().size_full().child(self.render_header(cx)).child(
             div()
@@ -457,9 +394,13 @@ impl Render for Organizer {
                 .w_full()
                 .overflow_y_scroll()
                 .p_4()
-                .child(div().w_full().max_w(px(820.)).mx_auto().child(body)),
+                .child(page(body)),
         )
     }
+}
+
+fn page(content: impl IntoElement) -> Div {
+    div().w_full().max_w(px(820.)).mx_auto().child(content)
 }
 
 fn action(name: &'static str, label: impl Into<SharedString>) -> Button {

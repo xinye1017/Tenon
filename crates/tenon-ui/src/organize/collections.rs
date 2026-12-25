@@ -13,7 +13,47 @@ use gpui_kit::{
 };
 use tenon_core::organize::{Collection, Filter};
 
-use super::{Organizer, OrganizerEvent, action, section};
+use super::{Organizer, OrganizerEvent, action, page, section};
+
+/// 当前集合中的笔记，以及虚拟列表的滚动位置。
+pub(super) struct Members {
+    collection: Option<usize>,
+    paths: Vec<PathBuf>,
+    list: ListState,
+}
+
+impl Default for Members {
+    fn default() -> Self {
+        Self {
+            collection: None,
+            paths: Vec::new(),
+            list: ListState::new(2, ListAlignment::Top, px(400.)),
+        }
+    }
+}
+
+impl Members {
+    fn update(&mut self, collection: Option<usize>, paths: Vec<PathBuf>) {
+        if collection != self.collection {
+            self.list.reset(paths.len() + 2);
+        } else if paths != self.paths {
+            // 只替换中间改变的部分，滚动位置不变。
+            let same = |(a, b): &(&PathBuf, &PathBuf)| a == b;
+            let start = self.paths.iter().zip(&paths).take_while(same).count();
+            let (old, new) = (&self.paths[start..], &paths[start..]);
+            let end = old
+                .iter()
+                .rev()
+                .zip(new.iter().rev())
+                .take_while(same)
+                .count();
+            self.list
+                .splice(start + 1..self.paths.len() - end + 1, new.len() - end);
+        }
+        self.collection = collection;
+        self.paths = paths;
+    }
+}
 
 impl Organizer {
     fn create_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -46,10 +86,49 @@ impl Organizer {
         }
     }
 
-    pub(super) fn render_collections(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// 整页是一个虚拟列表：第一项是筛选条件，随后每篇笔记一项，最后是删除按钮。
+    pub(super) fn render_collections(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let chosen = self
             .collection
             .and_then(|index| Some((index, self.records.collections.get(index)?)));
+        let members = chosen.map_or_else(Vec::new, |(_, collection)| {
+            self.index
+                .notes
+                .iter()
+                .filter(|(path, note)| collection.contains(path, note, self.records.outcome(path)))
+                .map(|(path, _)| path.clone())
+                .collect()
+        });
+        self.members.update(self.collection, members);
+        list(
+            self.members.list.clone(),
+            cx.processor(|this, item: usize, _, cx| {
+                let content = match (item.checked_sub(1), this.collection) {
+                    (None, _) => this.render_collection_header(cx).into_any_element(),
+                    (Some(row), Some(index)) => match this.members.paths.get(row) {
+                        Some(path) => this.render_member(index, path.clone(), cx),
+                        None => this.render_delete_collection(index, cx).into_any_element(),
+                    },
+                    _ => Empty.into_any_element(),
+                };
+                div()
+                    .w_full()
+                    .px_4()
+                    .when(item == 0, |this| this.pt_4())
+                    .child(page(content))
+                    .into_any_element()
+            }),
+        )
+        .size_full()
+    }
+
+    fn render_collection_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let chosen = self
+            .collection
+            .and_then(|index| self.records.collections.get(index));
         let tabs: Vec<_> = self
             .records
             .collections
@@ -98,30 +177,17 @@ impl Organizer {
                     ),
             )
             .child(h_flex().w_full().flex_wrap().gap_1().children(tabs))
-            .children(chosen.map(|(index, collection)| {
-                self.render_collection(index, collection, cx)
-                    .into_any_element()
-            }))
+            .children(
+                chosen.map(|collection| self.render_filter(collection, cx).into_any_element()),
+            )
     }
 
-    fn render_collection(
+    fn render_filter(
         &self,
-        index: usize,
         collection: &Collection,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let filter = &collection.filter;
-        let members: Vec<_> = self
-            .index
-            .notes
-            .iter()
-            .filter(|(path, note)| collection.contains(path, note, self.records.outcome(path)))
-            .map(|(path, _)| path.clone())
-            .collect();
-        let rows: Vec<_> = members
-            .iter()
-            .map(|path| self.render_member(index, path.clone(), cx))
-            .collect();
         let status = |name: &'static str, label: &'static str, value: Option<bool>| {
             action(name, label)
                 .selected(filter.confirmed == value)
@@ -231,17 +297,23 @@ impl Organizer {
             .child(line().children(toggles("filter-directory", directories)))
             .child(line().children(toggles("filter-target", targets)))
             .child(line().children(toggles("filter-tag", tags)))
-            .child(section(format!("{} 篇", members.len())))
-            .children(rows)
-            .child(h_flex().pt_3().child(
-                action("delete-collection", "删除集合（不影响文件）").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.records.collections.remove(index);
-                        this.collection = None;
-                        this.save_records(cx);
-                    },
-                )),
-            ))
+            .child(section(format!("{} 篇", self.members.paths.len())))
+    }
+
+    fn render_delete_collection(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex().pt_3().pb_4().child(
+            action("delete-collection", "删除集合（不影响文件）").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.records.collections.remove(index);
+                    this.collection = None;
+                    this.save_records(cx);
+                },
+            )),
+        )
     }
 
     fn render_member(&self, index: usize, path: PathBuf, cx: &mut Context<Self>) -> AnyElement {

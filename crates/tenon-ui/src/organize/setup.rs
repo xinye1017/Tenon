@@ -28,16 +28,13 @@ enum Role {
     Target,
 }
 
-/// 只列出名称，不读取内容。
+/// 只列出名称，不读取内容。超过上限时优先保留文件夹。
 fn list_choices(workspace: &Workspace) -> Vec<Choice> {
     fn visit(workspace: &Workspace, directory: &Path, depth: usize, found: &mut Vec<Choice>) {
         let Ok(entries) = workspace.list(&workspace.root().join(directory)) else {
             return;
         };
         for entry in entries {
-            if found.len() == MAX_CHOICES {
-                return;
-            }
             let path = directory.join(entry.name);
             let is_directory = entry.kind == EntryKind::Directory;
             if is_directory || entry.kind == EntryKind::Markdown {
@@ -53,6 +50,12 @@ fn list_choices(workspace: &Workspace) -> Vec<Choice> {
     }
     let mut found = Vec::new();
     visit(workspace, Path::new(""), 0, &mut found);
+    let folders = found.iter().filter(|choice| choice.is_directory).count();
+    let mut notes = MAX_CHOICES.saturating_sub(folders);
+    found.retain(|choice| {
+        choice.is_directory || notes.checked_sub(1).map(|left| notes = left).is_some()
+    });
+    found.truncate(MAX_CHOICES);
     found
 }
 
@@ -196,5 +199,29 @@ impl Organizer {
                     this.save_scope(cx);
                 })),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn folders_stay_selectable_next_to_many_notes() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for name in ["a", "b"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        for number in 0..=MAX_CHOICES {
+            fs::write(root.join(format!("a/{number}.md")), "").unwrap();
+        }
+        let workspace = Workspace::open(root, Vec::new()).unwrap();
+        let choices = list_choices(&workspace);
+        assert_eq!(choices.len(), MAX_CHOICES);
+        assert!(choices.iter().any(|choice| choice.path == Path::new("b")));
     }
 }

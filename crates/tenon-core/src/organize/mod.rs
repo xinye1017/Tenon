@@ -17,7 +17,7 @@ pub mod scope;
 pub mod store;
 
 pub use collection::{Collection, Filter};
-pub use index::{Index, Note, Progress, Skipped};
+pub use index::{Found, Index, Note, Progress, Skipped, Touched};
 pub use plan::{Plan, Survey};
 pub use policy::{Guidance, Policy};
 pub use proposal::Proposal;
