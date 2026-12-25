@@ -1,5 +1,6 @@
 #[cfg(feature = "bench")]
 mod bench;
+mod home;
 
 use std::{
     ops::Range,
@@ -12,6 +13,7 @@ use crate::{
     themes::{self, Themes, ThemesEvent},
 };
 use gpui_kit::{
+    assets::IconName as LucideName,
     base::FocusTrapElement as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
@@ -82,6 +84,7 @@ pub struct Tenon {
     playground: Option<Entity<Playground>>,
     playground_visible: bool,
     organizing: bool,
+    home: home::Home,
     session: Option<Session>,
     notice: Option<SharedString>,
     /// 与 `notice` 分开：打开文档等操作会清除提示，但主题在修好之前仍然无效。
@@ -301,6 +304,7 @@ impl Tenon {
             playground: None,
             playground_visible: false,
             organizing: false,
+            home: home::Home::default(),
             session: None,
             notice,
             notice_expanded: false,
@@ -316,6 +320,7 @@ impl Tenon {
         if let Some(path) = workspace {
             this.open_workspace(&path, window, cx);
         }
+        this.check_home(cx);
         #[cfg(feature = "bench")]
         bench::start(window, cx);
         this
@@ -327,6 +332,9 @@ impl Tenon {
             Err(error) => return self.show_notice(error.to_string(), cx),
         };
         self.notice = None;
+        self.home.visible = false;
+        self.playground_visible = false;
+        self.organizing = false;
         self.assistant.update(cx, |assistant, cx| {
             assistant.set_workspace(workspace.root().to_owned(), cx);
         });
@@ -405,6 +413,9 @@ impl Tenon {
     }
 
     fn step_history(&mut self, offset: isize, cx: &mut Context<Self>) {
+        if self.on_home() {
+            return;
+        }
         self.leave_place(cx);
         let Some((path, place)) = self
             .session
@@ -434,6 +445,7 @@ impl Tenon {
         self.choices = None;
         self.playground_visible = false;
         self.organizing = false;
+        self.home.visible = false;
         self.name_document(&path, cx);
         let Some(session) = &mut self.session else {
             return;
@@ -441,7 +453,9 @@ impl Tenon {
         session
             .tree
             .update(cx, |tree, cx| tree.select(Some(&path), cx));
-        let (content, load) = if is_markdown(&path) {
+        let readable = is_markdown(&path);
+        let opened = path.clone();
+        let (content, load) = if readable {
             (
                 Content::Loading,
                 load_document(session.workspace.clone(), path.clone(), cx),
@@ -459,6 +473,9 @@ impl Tenon {
             _link: Task::ready(()),
             _load: load,
         });
+        if readable {
+            self.record_reading(&opened, cx);
+        }
         cx.notify();
     }
 
@@ -597,6 +614,9 @@ impl Tenon {
 
     /// 正在显示的阅读器：试验区打开时为它的预览。
     fn active_reader(&self, cx: &App) -> Option<Entity<Reader>> {
+        if self.on_home() {
+            return None;
+        }
         match self.shown_playground() {
             Some(playground) => playground.read(cx).preview().cloned(),
             None => self.reader(),
@@ -831,6 +851,9 @@ impl Tenon {
     }
 
     fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_home() {
+            return;
+        }
         let before = self.layout.arrange(self.width, &self.settings);
         let changed = self.layout.toggle(panel, self.width, &mut self.settings);
         self.panels_changed(before, changed, window, cx);
@@ -951,6 +974,9 @@ impl Tenon {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.on_home() {
+            return;
+        }
         if !self.layout.focused_reading && (self.reader().is_none() || self.playground_visible) {
             return;
         }
@@ -968,6 +994,8 @@ impl Tenon {
             self.close_cover(window, cx);
         } else if self.choices.take().is_some() {
             cx.notify();
+        } else if self.on_home() && self.session.is_some() {
+            self.leave_home(window, cx);
         } else if self
             .active_reader(cx)
             .is_some_and(|reader| reader.update(cx, |reader, cx| reader.dismiss(window, cx)))
@@ -1087,11 +1115,27 @@ impl Tenon {
                 .as_ref()
                 .is_some_and(|session| session.history.can_step(offset))
         };
-        let open = self.session.is_some();
+        let home = self.on_home();
+        let open = self.session.is_some() && !home;
         let bar = h_flex()
             .size_full()
             .min_w_0()
             .gap_1()
+            .child(
+                Button::new("home-button")
+                    .debug_selector(|| "home-button".into())
+                    .ghost()
+                    .icon(LucideName::House)
+                    .tooltip("主页")
+                    .selected(home)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !home {
+                            this.show_home(window, cx);
+                        } else if this.session.is_some() {
+                            this.leave_home(window, cx);
+                        }
+                    })),
+            )
             .when(!reading && open, |this| {
                 this.child(
                     Button::new("toggle-tree")
@@ -1178,7 +1222,7 @@ impl Tenon {
                             }
                         })),
                 )
-                .when(self.session.is_some(), |this| {
+                .when(open, |this| {
                     this.child(
                         Button::new("toggle-organizer")
                             .ghost()
@@ -1280,6 +1324,9 @@ impl Tenon {
     }
 
     fn breadcrumb(&self) -> SharedString {
+        if self.on_home() {
+            return "主页".into();
+        }
         let Some(session) = &self.session else {
             return "Tenon".into();
         };
@@ -1296,58 +1343,6 @@ impl Tenon {
             );
         }
         parts.join("  ›  ").into()
-    }
-
-    fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Tenon 榫"),
-            )
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("打开一个本地文件夹开始阅读。Tenon 不会修改其中的文件。"),
-            )
-            .child(
-                Button::new("welcome-open")
-                    .primary()
-                    .label("打开文件夹")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.prompt_for_folder(&OpenFolder, window, cx);
-                    })),
-            )
-            .when(!self.settings.recent_workspaces.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .mt_4()
-                        .gap_1()
-                        .max_w(px(560.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("最近打开"),
-                        )
-                        .children(self.settings.recent_workspaces.iter().enumerate().map(
-                            |(index, path)| {
-                                let target = path.clone();
-                                Button::new(("recent", index))
-                                    .ghost()
-                                    .label(path.display().to_string())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_workspace(&target, window, cx);
-                                    }))
-                            },
-                        )),
-                )
-            })
     }
 
     fn render_document(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
@@ -1604,7 +1599,11 @@ impl Render for Tenon {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        let shown = self.layout.arrange(self.width, &self.settings);
+        let shown = if self.on_home() {
+            Arrangement::default()
+        } else {
+            self.layout.arrange(self.width, &self.settings)
+        };
         if let Some(reader) = self.reader() {
             let width = shown.reading_width(self.width, &self.settings);
             reader.update(cx, |reader, _| reader.set_available_width(width));
@@ -1624,7 +1623,8 @@ impl Render for Tenon {
                 .min_h_0()
                 .children(self.playground.clone())
                 .into_any_element(),
-            None => self.render_welcome(cx).into_any_element(),
+            _ if self.on_home() => self.render_home(cx).into_any_element(),
+            None => div().into_any_element(),
             Some(session) => {
                 let view = cx.weak_entity();
                 h_resizable("shell")
