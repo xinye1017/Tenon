@@ -16,6 +16,7 @@ use gpui_kit::{
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu as _, PopupMenuItem},
+        tooltip::Tooltip,
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -822,11 +823,20 @@ impl Assistant {
             Status::Idle | Status::Connecting => "",
         };
         let status = match (&self.document, status) {
-            (_, "") if self.draft.is_stale() => "发送前请选择保留或更新旧引用".to_owned(),
+            (_, "") if self.draft.is_stale() => div()
+                .child("发送前请选择保留或更新旧引用")
+                .into_any_element(),
             (Some(name), "") if self.draft.attachments.is_empty() => {
-                format!("当前文档：{name}（不会自动发送）")
+                let tooltip = SharedString::from(format!("当前文档：{name}（不会自动发送）"));
+                h_flex()
+                    .id("current-document")
+                    .w_full()
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .child(div().flex_none().child("（不会自动发送）"))
+                    .into_any_element()
             }
-            _ => status.to_owned(),
+            _ => div().w_full().truncate().child(status).into_any_element(),
         };
         let usage = self
             .conversation
@@ -856,7 +866,7 @@ impl Assistant {
                             .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(div().w_full().truncate().child(status))
+                            .child(status)
                             .children(model.map(|model| div().w_full().truncate().child(model)))
                             .children(usage),
                     )

@@ -372,14 +372,33 @@ impl fmt::Display for DoctorReport {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
+    // 参数有误时 `Output` 还没有解析出来。
+    let json = env::args_os()
+        .take_while(|argument| argument != "--")
+        .any(|argument| argument == "--json");
+    let command = match Cli::try_parse() {
+        Ok(cli) => cli.command,
+        Err(error) if json && error.use_stderr() => {
+            return fail(error.render().to_string().trim_end(), json);
+        }
+        Err(error) => error.exit(),
+    };
+    match run(command) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::from(2)
-        }
+        Err(message) => fail(&message, json),
     }
+}
+
+fn fail(message: &str, json: bool) -> ExitCode {
+    const CODE: u8 = 2;
+    if json {
+        let error = serde_json::json!({ "error": message, "code": CODE });
+        println!("{error:#}");
+    } else {
+        eprintln!("{message}");
+    }
+    ExitCode::from(CODE)
 }
 
 fn run(command: Command) -> Result<bool, String> {

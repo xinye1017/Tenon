@@ -17,5 +17,8 @@ serde_json.workspace = true
 tenon-ai.workspace = true
 tenon-core.workspace = true
 
+[build-dependencies]
+embed-resource.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

@@ -81,7 +81,13 @@ impl Themes {
                 theme::apply(&loaded, cx);
                 cx.emit(ThemesEvent::Reloaded);
             }
-            Err(error) => self.fail(format!("{error}\n仍在使用上一次有效的主题"), cx),
+            Err(error) => {
+                let error = error.to_string();
+                self.fail(
+                    format!("{}；仍在使用上一次有效的主题", error.trim_end()),
+                    cx,
+                );
+            }
         }
     }
 

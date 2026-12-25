@@ -1418,3 +1418,20 @@ fn oversized_documents_are_plain_but_still_usable(cx: &mut TestAppContext) {
     });
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
 }
+
+#[test]
+fn parse_errors_are_summarized_with_details() {
+    let error = "主题 a.toml 无效：TOML parse error at line 3, column 1
+  |
+3 | x
+  | ^
+不是颜色
+";
+    let (summary, details) = super::split_notice(error);
+    assert_eq!(
+        summary,
+        "主题 a.toml 无效：TOML parse error at line 3, column 1：不是颜色"
+    );
+    assert_eq!(details.unwrap(), error.trim_end());
+    assert_eq!(super::split_notice("一行"), ("一行".to_owned(), None));
+}

@@ -7026,6 +7026,7 @@ name = "tenon-cli"
 version = "0.1.0-alpha"
 dependencies = [
  "clap",
+ "embed-resource",
  "serde",
  "serde_json",
  "tempfile",
@@ -7057,6 +7058,7 @@ version = "0.1.0-alpha"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "gpui-kit",
  "tempfile",
  "tenon-ai",
