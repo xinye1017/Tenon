@@ -327,6 +327,7 @@ impl Tenon {
         }
         this.check_home(cx);
         this.accept_drops(window, cx);
+        this.resume_jobs(cx);
         #[cfg(feature = "bench")]
         bench::start(window, cx);
         this

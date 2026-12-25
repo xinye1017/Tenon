@@ -8,6 +8,7 @@ pub mod error;
 pub mod file_tree;
 pub mod inbox;
 pub mod interactive;
+pub mod jobs;
 pub mod links;
 pub mod markdown;
 pub mod organize;

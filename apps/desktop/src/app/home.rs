@@ -233,6 +233,7 @@ impl Tenon {
                             ),
                     )
                     .children(modules.into_iter().filter_map(|module| match module {
+                        HomeModule::Captures => self.render_jobs(cx),
                         HomeModule::Workspaces => self.render_workspaces(cx),
                         HomeModule::Files => self.render_files(cx),
                     })),
@@ -492,7 +493,12 @@ fn raise(settings: &mut Settings, module: HomeModule) {
     }
 }
 
-fn section(title: &'static str, clear: Button, content: impl IntoElement, cx: &App) -> Div {
+pub(super) fn section(
+    title: &'static str,
+    clear: Button,
+    content: impl IntoElement,
+    cx: &App,
+) -> Div {
     v_flex()
         .gap_2()
         .child(
@@ -514,13 +520,13 @@ fn remove_button(id: impl Into<ElementId>) -> Button {
         .tooltip("从列表移除，不影响文件")
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
 }
 
-fn elapsed(seconds: u64) -> String {
+pub(super) fn elapsed(seconds: u64) -> String {
     match seconds {
         0..60 => "刚刚".into(),
         60..3600 => format!("{} 分钟前", seconds / 60),

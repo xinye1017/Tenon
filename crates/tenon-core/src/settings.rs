@@ -16,15 +16,17 @@ const MAX_RECENT_FILES: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeModule {
+    Captures,
     Workspaces,
     Files,
 }
 
 impl HomeModule {
-    pub const ALL: [Self; 2] = [Self::Workspaces, Self::Files];
+    pub const ALL: [Self; 3] = [Self::Captures, Self::Workspaces, Self::Files];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Captures => "收藏",
             Self::Workspaces => "最近工作区",
             Self::Files => "最近阅读",
         }
