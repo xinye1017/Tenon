@@ -18,6 +18,10 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 # 与 gpui 使用同一版本，只用于写入 Windows 版本信息。
 embed-resource = "3"
+# 与 gpui-kit 使用同一版本，只用于把网页与富文本转换为 Markdown。
+encoding_rs = "0.8"
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"
 imagesize = "0.15"
 # 与 gpui-kit 使用同一解析器，保证语义分析与显示一致。
 markdown = "1"
@@ -31,6 +35,9 @@ toml = "0.9"
 # M0 锁定：gpui-kit 1.1.0 内部以 "=0.3.0" 固定 gpui，两者必须一起升级。
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
 raw-window-handle = "0.6"
+# 地址解析接口不受语义化版本保护，因此固定次版本。
+ureq = { version = "~3.6", default-features = false, features = ["native-tls-no-default", "gzip"] }
+url = "2"
 # 与 gpui 使用同一版本，只用于接收拖放与读取剪贴板的 COM 接口。
 windows = { version = "0.62", features = [
     "Win32_Foundation",

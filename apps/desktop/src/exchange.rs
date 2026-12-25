@@ -212,10 +212,8 @@ fn read(data: &IDataObject) -> Option<Payload> {
             return Some(payload);
         }
     }
-    let origin = bytes(data, registered(HTML))
-        .and_then(|html| clipboard_html(&html))
-        .and_then(|(_, origin)| origin);
-    Some(Payload::text(text(data, CF_UNICODETEXT.0)?, origin))
+    let page = bytes(data, registered(HTML)).and_then(|html| clipboard_html(&html));
+    Some(Payload::text(text(data, CF_UNICODETEXT.0)?, page))
 }
 
 fn registered(name: PCWSTR) -> u16 {

@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, Result,
-    capture::{Item, Source},
+    capture::{self, Item, Source},
+    html,
     inbox::{self, Staged},
     settings::write_atomically,
+    web::{self, Reach},
 };
 
 /// 完成与取消的记录只保留最近的部分；失败的一直保留到用户处理。
@@ -64,6 +66,11 @@ pub struct Job {
     pub planned: Option<Planned>,
     /// 实际保存的位置。
     pub saved: Option<PathBuf>,
+    /// 网页正文，另存为一个文件。
+    #[serde(default)]
+    pub planned_article: Option<Planned>,
+    #[serde(default)]
+    pub article: Option<PathBuf>,
     pub error: Option<String>,
 }
 
@@ -86,6 +93,7 @@ pub struct Store {
     directory: PathBuf,
     /// 同时运行的另一个 Tenon 持有它时，这里不恢复任务，避免重复保存。
     lock: Option<File>,
+    reach: Reach,
 }
 
 impl Store {
@@ -101,7 +109,11 @@ impl Store {
             path: directory.clone(),
             source,
         })?;
-        Ok(Self { directory, lock })
+        Ok(Self {
+            directory,
+            lock,
+            reach: Reach::Public,
+        })
     }
 
     fn record(&self, id: &str) -> PathBuf {
@@ -133,6 +145,8 @@ impl Store {
             state: State::Accepted,
             planned: None,
             saved: None,
+            planned_article: None,
+            article: None,
             error: None,
         };
         self.save(&job)?;
@@ -182,23 +196,67 @@ impl Store {
 }
 
 impl Store {
-    /// 执行或继续一个任务，并记录结果。只在记录无法写入时返回错误。
+    /// 执行任务的下一步并记录结果。网页分为保存链接与获取正文两步。
+    /// 只在记录无法写入时返回错误。
     pub fn run(&self, job: &mut Job, cancelled: &AtomicBool) -> Result<()> {
-        if job.saved.is_none()
-            && let Err(error) = self.stage(job, cancelled)
-        {
-            let stopped = cancelled.load(Ordering::Relaxed);
-            job.state = if stopped {
-                State::Cancelled
-            } else {
-                State::Failed
-            };
-            job.error = (!stopped).then(|| error.to_string());
-            return self.save(job);
-        }
-        job.state = State::Done;
-        job.error = None;
+        let result = if job.saved.is_none() {
+            self.stage(job, cancelled)
+                .map_err(|error| error.to_string())
+        } else {
+            self.extract(job, cancelled)
+                .map_err(|reason| format!("已保存链接，正文未抓取：{reason}"))
+        };
+        let extracting = matches!(job.origin, Origin::Url(_)) && job.article.is_none();
+        (job.state, job.error) = match result {
+            _ if cancelled.load(Ordering::Relaxed) && (job.saved.is_none() || extracting) => {
+                (State::Cancelled, None)
+            }
+            Err(error) => (State::Failed, Some(error)),
+            Ok(()) if extracting => (State::Extracting, None),
+            Ok(()) => (State::Done, None),
+        };
         self.save(job)
+    }
+
+    fn extract(&self, job: &mut Job, cancelled: &AtomicBool) -> std::result::Result<(), String> {
+        let Origin::Url(url) = job.origin.clone() else {
+            return Ok(());
+        };
+        let directory = job.directory();
+        let text = |error: Error| error.to_string();
+        inbox::check(&directory).map_err(text)?;
+        inbox::discard(&directory, &job.id).map_err(text)?;
+        if let Some(planned) = &job.planned_article
+            && inbox::hash(&planned.path).is_ok_and(|hash| hash == planned.sha256)
+        {
+            job.article = Some(planned.path.clone());
+            return Ok(());
+        }
+        let article = web::fetch(&url, self.reach, cancelled)?;
+        let title = article.title.as_deref().unwrap_or("网页正文");
+        let name = capture::file_name(&title.replace('.', " "));
+        let mut content = capture::note(&article.markdown, Some(&url));
+        if let Some(title) = &article.title
+            && !content.starts_with("# ")
+        {
+            content = format!("# {}\n\n{content}", html::plain(title).trim_end());
+        }
+        let source = Source::Bytes(content.into_bytes());
+        let staged = Staged::write(&directory, &job.id, &source, cancelled).map_err(text)?;
+        let path = staged
+            .commit(&format!("{name}.md"), |path, sha256| {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(Error::Capture("已取消".into()));
+                }
+                job.planned_article = Some(Planned {
+                    path: path.to_owned(),
+                    sha256: sha256.to_owned(),
+                });
+                self.save(job)
+            })
+            .map_err(text)?;
+        job.article = Some(path);
+        Ok(())
     }
 
     fn stage(&self, job: &mut Job, cancelled: &AtomicBool) -> Result<()> {

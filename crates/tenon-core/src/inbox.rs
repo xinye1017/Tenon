@@ -66,16 +66,8 @@ impl Staged {
             Source::File(path) => copy_file(path, &mut file, cancelled)?,
             Source::Bytes(bytes) => copy(&mut bytes.as_slice(), &mut file, cancelled)
                 .map_err(|error| error.at(directory, directory))?,
-            Source::Url(url) => copy(
-                &mut format!(
-                    "<{url}>
-"
-                )
-                .as_bytes(),
-                &mut file,
-                cancelled,
-            )
-            .map_err(|error| error.at(directory, directory))?,
+            Source::Url(url) => copy(&mut format!("<{url}>\n").as_bytes(), &mut file, cancelled)
+                .map_err(|error| error.at(directory, directory))?,
         };
         file.as_file()
             .sync_all()

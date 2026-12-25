@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    Error, Result,
+    Error, Result, html,
     workspace::{EntryKind, Workspace},
 };
 
@@ -23,6 +23,8 @@ pub enum Payload {
     Url(String),
     Text {
         text: String,
+        /// 网页中选中的片段，用于保留格式。
+        html: Option<String>,
         /// 来源网页，由浏览器提供。
         origin: Option<String>,
     },
@@ -66,10 +68,16 @@ pub struct FolderFiles {
 
 impl Payload {
     /// 文本只有一个网址时视为网址。
-    pub fn text(text: String, origin: Option<String>) -> Self {
+    pub fn text(text: String, page: Option<(String, Option<String>)>) -> Self {
         match as_url(&text) {
             Some(url) => Self::Url(url.to_owned()),
-            None => Self::Text { text, origin },
+            None => {
+                let (html, origin) = page.unzip();
+                let origin = origin.flatten();
+                // 代码编辑器也提供 HTML，但缩进依赖样式，转换后会丢失；它们不提供来源。
+                let html = html.filter(|_| origin.is_some());
+                Self::Text { text, html, origin }
+            }
         }
     }
 }
@@ -86,16 +94,21 @@ pub fn inspect(payload: Payload, inbox: &Path) -> Result<Intake> {
             name: format!("图片.{extension}"),
             source: Source::Bytes(bytes),
         }),
-        Payload::Text { text, origin } => {
+        Payload::Text { text, html, origin } => {
             if text.trim().is_empty() {
                 return Err(Error::Capture("没有可以收藏的文字".into()));
             }
             if text.len() > MAX_TEXT_BYTES {
                 return Err(Error::Capture("文字超过 16 MiB，没有收藏".into()));
             }
+            let markdown = html
+                .filter(|html| html.len() <= MAX_TEXT_BYTES)
+                .and_then(|html| html::fragment(&html, origin.as_deref()))
+                .filter(|markdown| !markdown.is_empty());
+            let content = markdown.as_deref().unwrap_or(&text);
             intake.items.push(Item {
                 name: format!("{}.md", text_title(&text)),
-                source: Source::Bytes(note(&text, origin.as_deref()).into_bytes()),
+                source: Source::Bytes(note(content, origin.as_deref()).into_bytes()),
             });
         }
         Payload::Files(paths) => {
@@ -280,7 +293,7 @@ fn text_title(text: &str) -> String {
     }
 }
 
-fn note(text: &str, origin: Option<&str>) -> String {
+pub(crate) fn note(text: &str, origin: Option<&str>) -> String {
     match origin.and_then(as_url) {
         Some(origin) => format!("{}\n\n来源：<{origin}>\n", text.trim_end()),
         None => text.to_owned(),
@@ -347,11 +360,22 @@ mod tests {
 
     #[test]
     fn text_keeps_its_content_and_origin() {
-        let payload = Payload::text("## 标题\n\n正文".into(), Some("https://a.cn/".into()));
+        let payload = Payload::Text {
+            text: "## 标题\n\n正文".into(),
+            html: None,
+            origin: Some("https://a.cn/".into()),
+        };
         let intake = inspect(payload, Path::new("C:/inbox")).unwrap();
         assert_eq!(intake.items[0].name, "标题.md");
         let source = "## 标题\n\n正文\n\n来源：<https://a.cn/>\n";
         assert_eq!(intake.items[0].source, Source::Bytes(source.into()));
+        let page = Some(("<b>重</b>点".into(), Some("https://a.cn/".into())));
+        let intake = inspect(Payload::text("重点".into(), page), Path::new("C:/inbox")).unwrap();
+        let source = "**重**点\n\n来源：<https://a.cn/>\n";
+        assert_eq!(intake.items[0].source, Source::Bytes(source.into()));
+        let code = Payload::text("  a".into(), Some(("<div>a</div>".into(), None)));
+        let intake = inspect(code, Path::new("C:/inbox")).unwrap();
+        assert_eq!(intake.items[0].source, Source::Bytes("  a".into()));
         assert!(inspect(Payload::text(" \n".into(), None), Path::new("C:/")).is_err());
     }
 
