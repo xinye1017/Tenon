@@ -6,7 +6,7 @@ use std::{
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
 
-use super::{Index, Records, RuleSet, Scope};
+use super::{Index, Policy, Records, Scope};
 use crate::{Error, Result, settings::write_atomically, workspace::Workspace};
 
 const VERSION: u64 = 1;
@@ -52,13 +52,21 @@ impl Store {
         self.save("records.json", records)
     }
 
-    pub fn rules(&self) -> Result<RuleSet> {
-        let rules: RuleSet = self.load("rules.json")?;
-        rules.check().map_err(|message| Error::InvalidRecords {
-            path: self.directory.join("rules.json"),
-            message,
-        })?;
-        Ok(rules)
+    pub fn policy(&self) -> Result<Policy> {
+        let policy: Policy = self.load("policy.json")?;
+        policy
+            .rules
+            .current()
+            .check()
+            .map_err(|message| Error::InvalidRecords {
+                path: self.directory.join("policy.json"),
+                message,
+            })?;
+        Ok(policy)
+    }
+
+    pub fn save_policy(&self, policy: &Policy) -> Result<()> {
+        self.save("policy.json", policy)
     }
 
     /// 索引可以重建，损坏时当作不存在。
@@ -70,12 +78,13 @@ impl Store {
         self.save("index.json", index)
     }
 
-    /// 决定、集合与范围，不含索引。
+    /// 决定、集合、规则与范围，不含索引。
     pub fn export(&self) -> Result<String> {
         let data = serde_json::json!({
             "version": VERSION,
             "scope": self.scope()?,
             "records": self.records()?,
+            "policy": self.policy()?,
         });
         Ok(format!("{data:#}\n"))
     }

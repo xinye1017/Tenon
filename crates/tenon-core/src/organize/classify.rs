@@ -23,6 +23,7 @@ pub struct Request {
     items: Vec<Item>,
     targets: Vec<(String, String)>,
     scope_revision: u64,
+    guidance: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +67,7 @@ impl Request {
     pub fn new<'a>(
         index: &Index,
         scope: &Scope,
+        guidance: &str,
         paths: impl IntoIterator<Item = &'a Path>,
     ) -> Self {
         let items = paths
@@ -98,6 +100,7 @@ impl Request {
                 .map(|target| (target.id.clone(), target.name.clone()))
                 .collect(),
             scope_revision: scope.revision,
+            guidance: guidance.to_owned(),
         }
     }
 
@@ -140,15 +143,22 @@ impl Request {
             .iter()
             .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
             .collect();
-        let data = serde_json::json!({"targets": targets, "items": items});
+        let data =
+            serde_json::json!({"targets": targets, "guidance": self.guidance, "items": items});
         format!(
             "为每篇笔记选择一个类别，或弃权。\n\n\
              返回 JSON 数组，每篇一项：\n\
              {{\"item\": \"u1\", \"decision\": \"suggest\", \"target\": \"类别 id\", \"evidence\": [\"h1\"], \"reason\": \"一句话\"}}\n\
              弃权时 decision 为 \"abstain\"，target 为 null，evidence 为 []。\
-             evidence 只能引用同一篇的片段 id。\n\n\
+             guidance 是用户确认的区分标准。evidence 只能引用同一篇的片段 id。\n\n\
              资料：\n{data:#}\n"
         )
+    }
+
+    /// 所含笔记的修订摘要。
+    pub fn revisions(&self) -> String {
+        let revisions: Vec<_> = self.items.iter().map(|item| item.revision).collect();
+        super::store::digest(&format!("{revisions:?}"), 8)
     }
 
     /// 逐项检查回答。缺失、重复或越界的项记为 `Refused`。

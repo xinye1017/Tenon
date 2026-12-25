@@ -812,3 +812,35 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 
 - `Proposal::rules` 是采纳后的完整规则集；先回测 `Records::decisions`，再预览变化并启用。
 - `Proposal::guidance` 与规则分开启用。
+
+## P4-4（2026-12-25）
+
+### 交付
+
+- `crates/tenon-core/src/organize/review.rs`：用全部已确认的归类回测，并列出其余笔记的全部变化
+- `crates/tenon-core/src/organize/policy.rs`：规则与分类说明各自的版本、回退、示例撤回提示；保存在 `policy.json`
+- `crates/tenon-ui/src/organize/review.rs`：预览、启用、停用、回退与分类说明核对
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 没有留出集时可以启用；U2 是唯一变化 | PASS | |
+| 正确建议退为待判断、给保留原处的笔记强推类别、旧错误改成新错误 | PASS | 均拒绝启用 |
+| 已确认的笔记读不到时拒绝启用 | PASS | |
+| 确认时重新计算，结果不同则要求再次确认 | NOT RUN | 已实现，没有单独的自动测试 |
+| 撤回示例只提示复核，规则与原文件不变；回退到上一版 | PASS | |
+| 发布版窗口：预览与启用 | PASS | 截图在 `docs/images/p4-4` |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | 164 项通过，8 项按设计忽略 |
+| 真实 Codex 核对分类说明 | **NOT RUN** | 需要登录。步骤：用“请 Codex 提炼”得到说明草稿，选“请 Codex 核对”，通过后启用 |
+
+### 已知限制
+
+- 用户主动停用规则或回退时，允许原有正确建议退为待判断，但仍不允许出现新的错误去向。
+- 核对记录只有 Provider 名称，没有模型标识；现有协议事件不提供。
+- 桌面端没有指定独立留出集的高级模式；独立留出评估由 P4-6 的 CLI 提供。
+
+### P4-5a 接手入口
+
+- 只为 `Outcome::Target` 的已确认笔记生成计划；计划不写入工作区。
+- P4-5b（真实移动）未获授权。

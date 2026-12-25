@@ -1169,7 +1169,6 @@ fn suggestions_show_their_source_and_wait_for_confirmation(cx: &mut TestAppConte
     app.click("organizer/target/算法");
     app.click("organizer/target/计算机网络");
     app.cx.run_until_parked();
-    // 本阶段还不能在界面中启用规则，直接放入应用数据。
     let store = tenon_core::organize::Store::new(
         app.data.path(),
         &app.view.read_with(app.cx, |view, _| {
@@ -1183,10 +1182,13 @@ fn suggestions_show_their_source_and_wait_for_confirmation(cx: &mut TestAppConte
         .find(|target| target.name == "计算机网络")
         .unwrap();
     let rules = format!(
-        r#"{{"version": 1, "data": {{"version": 1, "rules": [{{"id": "r3", "field": "heading", "all": ["接收窗口"], "target": "{}"}}]}}}}"#,
+        r#"{{"version": 1, "rules": [{{"id": "r3", "field": "heading", "all": ["接收窗口"], "target": "{}"}}]}}"#,
         net.id
     );
-    fs::write(store.directory().join("rules.json"), rules).unwrap();
+    let mut policy = tenon_core::organize::Policy::default();
+    let rules = tenon_core::organize::RuleSet::parse(&rules).unwrap();
+    policy.enable_rules(rules, &store.records().unwrap());
+    store.save_policy(&policy).unwrap();
     app.navigate("双指针.md");
     app.view.clone().update(app.cx, |view, _| {
         view.session.as_mut().unwrap().organizer = None;
@@ -1251,7 +1253,7 @@ fn one_question_at_a_time_leads_to_a_draft_that_changes_nothing(cx: &mut TestApp
     app.click("organizer/rules");
     app.click("organizer/draft");
     assert!(app.has("organizer/proposal"));
-    assert!(store.rules().unwrap().rules.is_empty());
+    assert!(store.policy().unwrap().rules.current().rules.is_empty());
     // 移除示例后，由它得出的草稿与待发送内容一并消失。
     app.click("organizer/refine");
     assert!(app.has("organizer/request"));
@@ -1261,4 +1263,46 @@ fn one_question_at_a_time_leads_to_a_draft_that_changes_nothing(cx: &mut TestApp
     ));
     assert!(!app.has("organizer/proposal") && !app.has("organizer/request"));
     assert_eq!(store.records().unwrap().decisions.len(), 1);
+}
+
+#[gpui_kit::test]
+fn drafts_are_enabled_once_and_can_be_rolled_back(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    let before = snapshot(&app.data.path().join("vault"));
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/target/计算机网络");
+    app.click("organizer/start");
+    let workspace = app.view.read_with(app.cx, |view, _| {
+        view.session.as_ref().unwrap().workspace.clone()
+    });
+    let store = tenon_core::organize::Store::new(app.data.path(), &workspace);
+    // 首问 U1；回答并允许学习。
+    app.click("organizer/answer/计算机网络");
+    app.click("organizer/learn");
+    app.click("organizer/rules");
+    app.click("organizer/draft");
+    assert!(app.has("organizer/change/收件箱\\U2.md"));
+    app.click("organizer/enable");
+    assert!(!app.has("organizer/proposal"));
+    assert_eq!(store.policy().unwrap().rules.revision(), 1);
+    app.click("organizer/notes");
+    assert!(app.has("organizer/accept/收件箱\\U2.md"));
+    assert_eq!(store.records().unwrap().decisions.len(), 1);
+
+    // 撤回示例只提示复核，不停用规则。
+    app.click("organizer/rules");
+    app.click("organizer/forget/收件箱\\U1.md");
+    assert!(app.has("organizer/examples-changed"));
+    assert_eq!(store.policy().unwrap().rules.current().rules.len(), 1);
+    app.click("organizer/acknowledge");
+    assert!(!app.has("organizer/examples-changed"));
+
+    app.click("organizer/rollback");
+    assert_eq!(store.policy().unwrap().rules.revision(), 1);
+    app.click("organizer/enable");
+    assert!(store.policy().unwrap().rules.current().rules.is_empty());
+    assert_eq!(snapshot(&app.data.path().join("vault")), before);
 }

@@ -19,40 +19,44 @@ use super::{Organizer, action, section};
 pub(super) enum Outgoing {
     Classify(classify::Request),
     Refine(refine::Request),
+    /// 用已确认的笔记核对新的分类说明。
+    Verify(classify::Request, String),
 }
 
 impl Outgoing {
     fn instructions(&self) -> &'static str {
         match self {
-            Self::Classify(_) => classify::INSTRUCTIONS,
+            Self::Classify(_) | Self::Verify(..) => classify::INSTRUCTIONS,
             Self::Refine(_) => refine::INSTRUCTIONS,
         }
     }
 
     fn prompt(&self) -> String {
         match self {
-            Self::Classify(request) => request.prompt(),
+            Self::Classify(request) | Self::Verify(request, _) => request.prompt(),
             Self::Refine(request) => request.prompt(),
         }
     }
 
     fn check(&self) -> Result<(), String> {
         match self {
-            Self::Classify(request) => request.check(),
+            Self::Classify(request) | Self::Verify(request, _) => request.check(),
             Self::Refine(request) => request.check(),
         }
     }
 
     fn paths(&self) -> Vec<PathBuf> {
         match self {
-            Self::Classify(request) => request.paths().map(Path::to_owned).collect(),
+            Self::Classify(request) | Self::Verify(request, _) => {
+                request.paths().map(Path::to_owned).collect()
+            }
             Self::Refine(request) => request.paths().map(Path::to_owned).collect(),
         }
     }
 
     fn remove(&mut self, path: &Path) {
         match self {
-            Self::Classify(request) => request.remove(path),
+            Self::Classify(request) | Self::Verify(request, _) => request.remove(path),
             Self::Refine(request) => request.remove(path),
         }
     }
@@ -82,6 +86,7 @@ impl Organizer {
             return;
         };
         self.request_error = None;
+        let name = provider.name();
         let data_directory = self.data_directory.clone();
         let reply = cx.background_spawn({
             let (instructions, prompt) = (request.instructions(), request.prompt());
@@ -91,7 +96,7 @@ impl Organizer {
             let reply = reply.await;
             let _ = this.update(cx, |this, cx| {
                 this.asking = None;
-                match reply.and_then(|reply| this.apply_reply(&request, &reply)) {
+                match reply.and_then(|reply| this.apply_reply(&request, name, &reply)) {
                     Ok(()) => this.request = None,
                     Err(message) => this.request_error = Some(message.into()),
                 }
@@ -101,7 +106,12 @@ impl Organizer {
         cx.notify();
     }
 
-    fn apply_reply(&mut self, request: &Outgoing, reply: &str) -> Result<(), String> {
+    fn apply_reply(
+        &mut self,
+        request: &Outgoing,
+        provider: &str,
+        reply: &str,
+    ) -> Result<(), String> {
         match request {
             Outgoing::Classify(request) => {
                 for (path, candidate) in request.parse(reply)? {
@@ -113,10 +123,14 @@ impl Organizer {
             }
             Outgoing::Refine(request) => {
                 let proposal = request.parse(reply)?;
-                if !proposal.is_current(&self.records, &self.rules, &self.scope) {
+                if !proposal.is_current(&self.records, self.policy.rules.current(), &self.scope) {
                     return Err("等待期间示例、规则或范围已改变，请重新提炼".into());
                 }
-                self.proposal = Some(proposal);
+                self.propose(proposal);
+            }
+            Outgoing::Verify(request, text) => {
+                let answers = request.parse(reply)?;
+                self.verify_guidance(text, provider, &request.revisions(), &answers)?;
             }
         }
         Ok(())
@@ -145,7 +159,12 @@ impl Organizer {
                         .tooltip("先核对要发送的内容")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let paths = paths.iter().map(PathBuf::as_path);
-                            let request = classify::Request::new(&this.index, &this.scope, paths);
+                            let request = classify::Request::new(
+                                &this.index,
+                                &this.scope,
+                                &this.policy.guidance.current().text,
+                                paths,
+                            );
                             this.prepare_request(Outgoing::Classify(request), cx);
                         })),
                 )

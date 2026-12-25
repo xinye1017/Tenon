@@ -158,6 +158,7 @@ impl Request {
             guidance,
             question: reply.question.chars().take(MAX_QUESTION).collect(),
             unresolved: Vec::new(),
+            withdraws: false,
             basis: self.basis.clone(),
         })
     }

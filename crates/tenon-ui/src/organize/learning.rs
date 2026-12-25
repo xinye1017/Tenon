@@ -73,14 +73,17 @@ impl Organizer {
 
     pub(super) fn examples_changed(&mut self, cx: &mut Context<Self>) {
         // 旧示例不能再留在草稿或待发送的内容里。
-        if self
-            .proposal
-            .as_ref()
-            .is_some_and(|proposal| !proposal.is_current(&self.records, &self.rules, &self.scope))
-        {
+        if self.proposal.as_ref().is_some_and(|proposal| {
+            !proposal.is_current(&self.records, self.policy.rules.current(), &self.scope)
+        }) {
             self.proposal = None;
         }
-        if matches!(self.request, Some(Outgoing::Refine(_))) {
+        self.guidance = None;
+        self.refresh_review();
+        if matches!(
+            self.request,
+            Some(Outgoing::Refine(_) | Outgoing::Verify(..))
+        ) {
             self.request = None;
             self.asking = None;
         }
@@ -90,14 +93,14 @@ impl Organizer {
 
     fn draft(&mut self, cx: &mut Context<Self>) {
         let (index, records) = (self.index.clone(), self.records.clone());
-        let (rules, scope) = (self.rules.clone(), self.scope.clone());
+        let (rules, scope) = (self.policy.rules.current().clone(), self.scope.clone());
         let draft =
             cx.background_spawn(async move { Proposal::draft(&index, &records, &rules, &scope) });
         self.drafting = cx.spawn(async move |this, cx| {
             let draft = draft.await;
             let _ = this.update(cx, |this, cx| {
-                if draft.is_current(&this.records, &this.rules, &this.scope) {
-                    this.proposal = Some(draft);
+                if draft.is_current(&this.records, this.policy.rules.current(), &this.scope) {
+                    this.propose(draft);
                 }
                 cx.notify();
             });
@@ -248,10 +251,13 @@ impl Organizer {
     pub(super) fn render_rules(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
         let note = |text: &'static str| div().text_sm().text_color(muted).child(text);
-        let rules = &self.rules.rules;
+        let rules = &self.policy.rules.current().rules;
         let examples = &self.records.examples;
         let refine = format!("请 {} 提炼…", self.provider_name(cx));
-        let outgoing = matches!(self.request, Some(Outgoing::Refine(_)));
+        let outgoing = matches!(
+            self.request,
+            Some(Outgoing::Refine(_) | Outgoing::Verify(..))
+        );
         v_flex()
             .w_full()
             .gap_1()
@@ -261,7 +267,8 @@ impl Organizer {
                     "还没有规则。归类几篇笔记并选择“用于学习”，再生成草稿。",
                 ))
             })
-            .children(rules.iter().map(|rule| self.describe(rule)))
+            .children(rules.iter().map(|rule| self.render_rule(rule, cx)))
+            .children(self.render_versions(cx))
             .child(section(format!("学习示例 {}", examples.len())))
             .when(examples.is_empty(), |this| {
                 this.child(note("在“笔记”中归类后，选择“用于学习”。"))
@@ -288,8 +295,8 @@ impl Organizer {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let request = refine::Request::new(
                                     &this.records,
-                                    &this.rules,
-                                    "",
+                                    this.policy.rules.current(),
+                                    &this.policy.guidance.current().text,
                                     &this.scope,
                                 );
                                 this.prepare_request(Outgoing::Refine(request), cx);
@@ -298,9 +305,10 @@ impl Organizer {
             )
             .when(outgoing, |this| this.children(self.render_request(cx)))
             .children(self.render_proposal(cx))
+            .children(self.render_guidance(cx))
     }
 
-    fn describe(&self, rule: &Rule) -> String {
+    pub(super) fn describe(&self, rule: &Rule) -> String {
         let target = self.scope.target(&rule.target);
         rule.describe(target.map_or("已移除的目标", |target| target.name.as_str()))
     }
@@ -344,55 +352,5 @@ impl Organizer {
                     })),
             )
             .into_any_element()
-    }
-
-    fn render_proposal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let proposal = self.proposal.as_ref()?;
-        let line = |label: &str, text: String| div().text_sm().child(format!("{label}{text}"));
-        let content = v_flex()
-            .debug_selector(|| "organizer/proposal".into())
-            .w_full()
-            .gap_1()
-            .child(section("规则草稿"))
-            .when(proposal.is_unchanged(&self.rules), |this| {
-                this.child(line("", "现有规则已能解释全部示例，没有修改。".into()))
-            })
-            .children(
-                proposal
-                    .added(&self.rules)
-                    .map(|rule| line("新增：", self.describe(rule))),
-            )
-            .children(
-                proposal
-                    .removed(&self.rules)
-                    .map(|rule| line("移除：", self.describe(rule))),
-            )
-            .children(
-                proposal
-                    .guidance
-                    .as_ref()
-                    .map(|text| line("分类说明改为：", text.clone())),
-            )
-            .when(!proposal.question.is_empty(), |this| {
-                this.child(line("需要您确认：", proposal.question.clone()))
-            })
-            .children(proposal.unresolved.iter().map(|path| {
-                line(
-                    "未能得出规则：",
-                    format!("{}，会与其他已确认的归类冲突", path.display()),
-                )
-            }))
-            .child(
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .child(
-                        action("discard", "不采用").on_click(cx.listener(|this, _, _, cx| {
-                            this.proposal = None;
-                            cx.notify();
-                        })),
-                    ),
-            );
-        Some(content.into_any_element())
     }
 }

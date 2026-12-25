@@ -342,6 +342,7 @@ fn model_answers_are_checked_item_by_item() {
     let request = Request::new(
         &vault.index,
         &vault.scope,
+        "",
         paths.iter().map(PathBuf::as_path),
     );
     let prompt = request.prompt();
@@ -559,4 +560,110 @@ fn refinements_only_change_rules_and_guidance() {
     assert!(request.parse(&reply("../私人", "")).is_err());
     assert!(request.parse(&reply(&net, r#", "scope": "全部""#)).is_err());
     assert!(request.parse(r#"{"add": [], "remove": ["r9"]}"#).is_err());
+}
+
+/// 与样本对应的已确认历史：T1、T2、U1。
+fn confirmed_vault() -> Vault {
+    let mut vault = Vault::new();
+    for (name, folder) in [("T1", "算法"), ("T2", "计算机网络"), ("U1", "计算机网络")] {
+        vault
+            .records
+            .confirm(&vault.index, &note(name), target(folder));
+        vault.records.learn(&vault.index, &note(name), "");
+    }
+    vault
+}
+
+fn review(vault: &Vault, before: &RuleSet, after: RuleSet) -> Review {
+    let mut proposal = Proposal::draft(&vault.index, &vault.records, before, &vault.scope);
+    proposal.rules = after;
+    Review::new(
+        &vault.index,
+        &vault.records,
+        before,
+        &proposal,
+        &vault.scope,
+    )
+}
+
+#[test]
+fn review_lists_every_change_and_passes_without_a_holdout() {
+    let vault = confirmed_vault();
+    let r1 = sample_rules("rules-r1.json");
+    let review = review(&vault, &r1, sample_rules("rules-r2.json"));
+    assert!(review.is_passed());
+    assert_eq!(review.checked, 3);
+    let changed: Vec<_> = review.changes.iter().map(|change| &change.path).collect();
+    assert_eq!(changed, [&note("U2")]);
+    assert_eq!(review.new_suggestions().count(), 1);
+}
+
+#[test]
+fn locks_do_not_hide_regressions() {
+    let mut vault = confirmed_vault();
+    let none = RuleSet::default();
+    let r2 = sample_rules("rules-r2.json");
+    // 正确的建议退为待判断。
+    let lost = review(&vault, &r2, sample_rules("rules-r1.json"));
+    assert_eq!(lost.regressions.len(), 1);
+    assert_eq!(lost.regressions[0].path, note("U1"));
+    // 用户主动停用时可以接受。
+    let r1 = sample_rules("rules-r1.json");
+    let withdrawal = Proposal::withdraw(r1.clone(), &vault.records, &r2, &vault.scope);
+    assert!(Review::new(&vault.index, &vault.records, &r2, &withdrawal, &vault.scope).is_passed());
+    // 给保留原处的笔记强推类别。
+    vault
+        .records
+        .confirm(&vault.index, &note("U3"), Outcome::Keep);
+    let overreach = review(&vault, &r2, sample_rules("rules-overreach.json"));
+    assert_eq!(overreach.regressions[0].path, note("U3"));
+    // 已有的同一个错误不算倒退，改为待判断可以接受，改成别的错误不行。
+    vault
+        .records
+        .confirm(&vault.index, &note("T1"), target("计算机网络"));
+    assert!(review(&vault, &r1, r1.clone()).is_passed());
+    assert!(
+        review(&vault, &r1, none.clone())
+            .regressions
+            .iter()
+            .all(|item| item.path != note("T1"))
+    );
+    assert!(!review(&vault, &none, r1).is_passed());
+
+    // 已确认的笔记读不到时，不能启用。
+    fs::write(vault.path("收件箱/T2.md"), [0xff, 0xfe, 0x00]).unwrap();
+    vault.scan();
+    let review = review(&vault, &none, none.clone());
+    assert_eq!(review.unverifiable, [note("T2")]);
+    assert!(!review.is_passed());
+}
+
+#[test]
+fn policies_keep_a_previous_version_and_notice_withdrawn_examples() {
+    let mut vault = confirmed_vault();
+    let (r1, r2) = (sample_rules("rules-r1.json"), sample_rules("rules-r2.json"));
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path(), &vault.workspace);
+    let mut policy = store.policy().unwrap();
+    assert!(policy.rules.previous().is_none());
+    policy.enable_rules(r1.clone(), &vault.records);
+    policy.enable_rules(r2.clone(), &vault.records);
+    store.save_policy(&policy).unwrap();
+    let mut policy = store.policy().unwrap();
+    assert_eq!(policy.rules.current(), &r2);
+    assert_eq!(policy.rules.revision(), 2);
+
+    assert!(!policy.examples_withdrawn(&vault.records));
+    vault.records.withdraw(&note("U1"));
+    assert!(policy.examples_withdrawn(&vault.records));
+    assert_eq!(policy.rules.current(), &r2);
+    policy.acknowledge(&vault.records);
+    assert!(!policy.examples_withdrawn(&vault.records));
+
+    policy.enable_rules(r1.clone(), &vault.records);
+    assert_eq!((policy.rules.current(), policy.rules.revision()), (&r1, 1));
+    policy.enable_rules(RuleSet::default(), &vault.records);
+    assert!(policy.rules.previous().is_none());
+    policy.enable_rules(r2, &vault.records);
+    assert_eq!(policy.rules.revision(), 3);
 }

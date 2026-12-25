@@ -2,6 +2,7 @@ mod collections;
 mod learning;
 mod model;
 mod notes;
+mod review;
 mod setup;
 
 use std::{
@@ -28,8 +29,8 @@ use gpui_kit::{
 };
 use tenon_core::{
     organize::{
-        Index, Judgments, Outcome, Progress, Proposal, Records, Round, RuleSet, Scope, Store,
-        classify::Candidate,
+        Index, Judgments, Outcome, Policy, Progress, Proposal, Records, Review, Round, Scope,
+        Store, classify::Candidate,
     },
     watcher::Changes,
     workspace::Workspace,
@@ -56,7 +57,7 @@ pub struct Organizer {
     scope: Scope,
     index: Index,
     records: Records,
-    rules: RuleSet,
+    policy: Policy,
     judgments: Judgments,
     /// 展开依据的笔记。
     explained: Option<PathBuf>,
@@ -71,6 +72,10 @@ pub struct Organizer {
     prompt: learning::Prompt,
     reason: Entity<InputState>,
     proposal: Option<Proposal>,
+    review: Review,
+    /// 预览在确认时已经过期，需要重新确认。
+    review_updated: bool,
+    guidance: Option<review::GuidanceDraft>,
     drafting: Task<()>,
     page: Page,
     /// 整理数据损坏时只显示原因，不写入。
@@ -110,7 +115,7 @@ impl Organizer {
         let mut loaded = |error: tenon_core::Error| broken = Some(error.to_string().into());
         let scope = store.scope().map_err(&mut loaded).unwrap_or_default();
         let records = store.records().map_err(&mut loaded).unwrap_or_default();
-        let rules = store.rules().map_err(&mut loaded).unwrap_or_default();
+        let policy = store.policy().map_err(&mut loaded).unwrap_or_default();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("集合名称"));
         let heading = cx.new(|cx| InputState::new(window, cx).placeholder("标题包含（可留空）"));
         let reason = cx.new(|cx| InputState::new(window, cx).placeholder("理由（可留空）"));
@@ -134,7 +139,7 @@ impl Organizer {
             store,
             scope,
             records,
-            rules,
+            policy,
             judgments: Judgments::default(),
             explained: None,
             assistant,
@@ -147,6 +152,9 @@ impl Organizer {
             prompt: learning::Prompt::default(),
             reason,
             proposal: None,
+            review: Review::default(),
+            review_updated: false,
+            guidance: None,
             drafting: Task::ready(()),
             broken,
             choices: Vec::new(),
@@ -215,7 +223,7 @@ impl Organizer {
         let (workspace, scope) = (self.workspace.clone(), self.scope.clone());
         let (previous, cancelled) = (self.index.clone(), self.cancelled.clone());
         let store = self.store.clone();
-        let (rules, mut judgments) = (self.rules.clone(), self.judgments.clone());
+        let (rules, mut judgments) = (self.policy.rules.current().clone(), self.judgments.clone());
         let (sender, receiver) = async_channel::bounded(1);
         let scan = cx.background_spawn(async move {
             let index = Index::scan(&workspace, &scope, &previous, &cancelled, |progress| {
@@ -244,6 +252,7 @@ impl Organizer {
                         candidate.is_current(&this.index, &this.scope, path)
                     });
                     this.refresh_question();
+                    this.refresh_review();
                 }
                 cx.notify();
             });
@@ -290,6 +299,7 @@ impl Organizer {
     fn confirm(&mut self, path: &Path, outcome: Outcome, cx: &mut Context<Self>) {
         if self.records.confirm(&self.index, path, outcome) {
             self.answer_question(path);
+            self.refresh_review();
             self.save_records(cx);
         }
     }
@@ -305,12 +315,13 @@ impl Organizer {
         self.scope = Scope::default();
         self.records = Records::default();
         self.index = Index::default();
-        self.rules = RuleSet::default();
+        self.policy = Policy::default();
         self.judgments = Judgments::default();
         self.candidates.clear();
         self.round = Round::default();
         self.prompt = learning::Prompt::default();
         self.proposal = None;
+        self.guidance = None;
         self.drafting = Task::ready(());
         self.request = None;
         self.asking = None;
