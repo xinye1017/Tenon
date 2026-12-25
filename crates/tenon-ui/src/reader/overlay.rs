@@ -242,16 +242,14 @@ impl Reader {
                         continue;
                     }
                     let color = if block.code { code } else { table };
-                    let ends = [block.range.start, block.range.end].map(|offset| {
-                        text.bounds_for_source_offset(offset, CaretAffinity::Downstream)
-                            .or_else(|| bounds(offset))
-                    });
-                    let top = ends[0].map_or(viewport.top(), |start| start.top() - BLOCK_PADDING);
+                    let top = text
+                        .bounds_for_source_offset(block.range.start, CaretAffinity::Downstream)
+                        .map_or(viewport.top(), |start| start.top() - BLOCK_PADDING);
                     let bottom = block
                         .ends
                         .iter()
+                        .chain([&block.range.end])
                         .filter_map(|end| bounds(*end))
-                        .chain(ends[1])
                         .map(|end| end.bottom() + BLOCK_PADDING)
                         .fold(top, Pixels::max);
                     let area = Bounds::from_corners(
