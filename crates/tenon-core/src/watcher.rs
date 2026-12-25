@@ -28,6 +28,8 @@ const BATCH_CAPACITY: usize = 16;
 pub struct Changes {
     /// 内容或直接子项可能发生变化的路径。
     pub paths: BTreeSet<PathBuf>,
+    /// `paths` 中可能被新建、删除或重命名的部分；其余只是内容或子项改变。
+    pub entries: BTreeSet<PathBuf>,
     /// 能够确认的重命名，按发生顺序排列。
     pub renames: Vec<(PathBuf, PathBuf)>,
     /// 事件丢失，必须重新扫描已加载的目录。
@@ -117,6 +119,13 @@ impl Batch {
             }
             _ => {}
         }
+        let modified = matches!(
+            event.kind,
+            EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_))
+        );
+        if !modified {
+            self.changes.entries.extend(event.paths.iter().cloned());
+        }
         self.changes.paths.extend(event.paths);
     }
 }
@@ -136,6 +145,7 @@ mod tests {
         while !done(&all) && Instant::now() < deadline {
             if let Ok(changes) = receiver.try_recv() {
                 all.paths.extend(changes.paths);
+                all.entries.extend(changes.entries);
                 all.renames.extend(changes.renames);
                 all.rescan |= changes.rescan;
             } else {
@@ -154,15 +164,19 @@ mod tests {
         let (old, new) = (root.join("旧 名.md"), root.join("新 名.md"));
 
         fs::write(&old, "a").unwrap();
-        collect(&receiver, |all| all.paths.contains(&old));
+        collect(&receiver, |all| all.entries.contains(&old));
+        // 写入新文件的内容可能随后单独报告。
+        thread::sleep(QUIET * 3);
+        while receiver.try_recv().is_ok() {}
         fs::write(&old, "b").unwrap();
-        collect(&receiver, |all| all.paths.contains(&old));
+        let changes = collect(&receiver, |all| all.paths.contains(&old));
+        assert!(changes.entries.is_empty(), "{changes:?}");
         fs::rename(&old, &new).unwrap();
         collect(&receiver, |all| {
             all.renames.contains(&(old.clone(), new.clone()))
         });
         fs::remove_file(&new).unwrap();
-        collect(&receiver, |all| all.paths.contains(&new));
+        collect(&receiver, |all| all.entries.contains(&new));
 
         drop(watcher);
         let deadline = Instant::now() + Duration::from_secs(5);

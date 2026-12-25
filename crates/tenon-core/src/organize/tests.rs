@@ -83,6 +83,12 @@ impl Vault {
     }
 }
 
+fn apply(index: &mut Index, vault: &Vault, path: &Path) -> bool {
+    let touched = index.touch(path, true);
+    let found = touched.read(&vault.workspace, &vault.scope).unwrap();
+    index.apply(path, found)
+}
+
 fn note(name: &str) -> PathBuf {
     Path::new("收件箱").join(format!("{name}.md"))
 }
@@ -143,14 +149,14 @@ fn tags_and_headings_keep_their_source_position() {
                   `#代码` [链接](#锚点)\n\n### 小节 `ack`\n";
     fs::write(vault.path("收件箱/T1.md"), source).unwrap();
     let mut index = vault.index.clone();
-    assert!(index.update(&vault.workspace, &vault.scope, &note("T1")));
+    assert!(apply(&mut index, &vault, &note("T1")));
     let found = &index.notes[&note("T1")];
     let tags: Vec<_> = found.tags.iter().map(|tag| tag.text.as_str()).collect();
     assert_eq!(tags, ["计算机网络", "tcp", "复习/本周"]);
     assert_eq!(&source[found.tags[2].range.clone()], "#复习/本周");
     assert_eq!(found.headings[0].text, "小节 ack");
     // 没有改变时不更新。
-    assert!(!index.update(&vault.workspace, &vault.scope, &note("T1")));
+    assert!(!apply(&mut index, &vault, &note("T1")));
 }
 
 #[test]
@@ -186,11 +192,7 @@ fn an_offline_rename_needs_confirmation() {
     // 原文件仍在时，副本是独立的笔记。
     fs::copy(vault.path("收件箱/T1.md"), vault.path("收件箱/副本.md")).unwrap();
     vault.scan();
-    let suspected = |vault: &Vault| {
-        vault
-            .records
-            .suspected_renames(&vault.workspace, &vault.index)
-    };
+    let suspected = |vault: &Vault| vault.records.suspected_renames(&vault.index);
     assert_eq!(suspected(&vault), []);
     assert_eq!(vault.records.outcome(&note("副本")), None);
 
@@ -199,6 +201,20 @@ fn an_offline_rename_needs_confirmation() {
     let found = suspected(&vault);
     assert_eq!(found[0].to, [note("副本")]);
     assert_eq!(vault.records.outcome(&note("副本")), None);
+    // 确认之前不对改名后的笔记提问。
+    let judgments = Judgments::default();
+    let ask = |suspected: &[SuspectedRename]| {
+        let mut round = Round::default();
+        let mut asked = Vec::new();
+        while let Some(question) = round.next(&vault.index, &vault.records, &judgments, suspected) {
+            asked.push(question.path.clone());
+            asked.extend(question.related.iter().cloned());
+            round.finish(&question);
+        }
+        asked
+    };
+    assert!(ask(&[]).contains(&note("副本")));
+    assert!(!ask(&found).contains(&note("副本")));
     let mut linked = vault.records.clone();
     linked.link(&found[0], &note("副本"));
     assert_eq!(linked.outcome(&note("副本")), Some(&target("算法")));
@@ -399,7 +415,7 @@ fn the_most_representative_note_is_asked_once() {
     judgments.refresh(&vault.index, &sample_rules("rules-r1.json"), &vault.scope);
     let mut round = Round::default();
     let question = round
-        .next(&vault.index, &vault.records, &judgments)
+        .next(&vault.index, &vault.records, &judgments, &[])
         .unwrap();
     assert_eq!(question.path, note("U1"));
     assert_eq!(question.related, [note("U2")]);
@@ -410,7 +426,7 @@ fn the_most_representative_note_is_asked_once() {
     round.finish(&question);
     assert!(vault.records.outcome(&note("U2")).is_none());
     let next = round
-        .next(&vault.index, &vault.records, &judgments)
+        .next(&vault.index, &vault.records, &judgments, &[])
         .unwrap();
     assert_eq!(next.path, note("U4"));
 
@@ -421,13 +437,16 @@ fn the_most_representative_note_is_asked_once() {
         .skip(&note("U4"), note_u4, judgments.get(&note("U4")));
     round.finish(&next);
     let last = round
-        .next(&vault.index, &vault.records, &judgments)
+        .next(&vault.index, &vault.records, &judgments, &[])
         .unwrap();
     round.finish(&last);
     assert!(round.is_finished());
-    assert_eq!(round.next(&vault.index, &vault.records, &judgments), None);
+    assert_eq!(
+        round.next(&vault.index, &vault.records, &judgments, &[]),
+        None
+    );
     let reopened = Round::default()
-        .next(&vault.index, &vault.records, &judgments)
+        .next(&vault.index, &vault.records, &judgments, &[])
         .unwrap();
     assert_ne!(reopened.path, note("U4"));
     judgments.refresh(&vault.index, &RuleSet::default(), &vault.scope);
@@ -453,7 +472,7 @@ fn notes_without_headings_are_grouped_by_name_and_tag() {
     }
     vault.scan();
     let question = Round::default()
-        .next(&vault.index, &vault.records, &Judgments::default())
+        .next(&vault.index, &vault.records, &Judgments::default(), &[])
         .unwrap();
     assert_eq!(question.path, note("cache 二"));
     assert_eq!(question.shared.as_deref(), Some("cache"));
@@ -864,8 +883,170 @@ fn ten_thousand_notes() {
     time("选题", &mut || {
         assert!(
             Round::default()
-                .next(&vault.index, &vault.records, &judgments)
+                .next(&vault.index, &vault.records, &judgments, &[])
                 .is_some()
         );
     });
+    let mut index = vault.index.clone();
+    fs::write(vault.path("收件箱/第 2.md"), "# 已修改\n").unwrap();
+    time("只更新改动的一篇", &mut || {
+        assert!(apply(&mut index, &vault, &note("第 2")));
+        judgments.update(&index, &note("第 2"));
+    });
+    for number in 0..1000 {
+        fs::remove_file(vault.path(&format!("收件箱/第 {number}.md"))).unwrap();
+    }
+    for number in 0..1000 {
+        let path = note(&format!("第 {number}"));
+        vault.records.confirm(&vault.index, &path, target("算法"));
+    }
+    vault.scan();
+    time("一千条来源失效时查找重命名", &mut || {
+        vault.records.suspected_renames(&vault.index);
+    });
+}
+
+/// 按监听器的方式更新索引：`entries` 是新建、删除或重命名的路径，另外还会报告其所在文件夹。
+/// 结果必须与全量扫描相同。返回是否只靠增量完成。
+fn follow(vault: &mut Vault, entries: &[&str], modified: &[&str]) -> bool {
+    let native = |path: &&str| Path::new(path).components().collect::<PathBuf>();
+    let entries: Vec<_> = entries.iter().map(native).collect();
+    let modified: Vec<_> = modified.iter().map(native).collect();
+    let mut touched = BTreeMap::new();
+    for path in entries.iter().chain(&modified) {
+        touched.insert(path.parent().unwrap(), false);
+    }
+    touched.extend(modified.iter().map(|path| (path.as_path(), false)));
+    touched.extend(entries.iter().map(|path| (path.as_path(), true)));
+    let mut index = vault.index.clone();
+    let mut incremental = true;
+    for (path, entry) in touched {
+        match index
+            .touch(path, entry)
+            .read(&vault.workspace, &vault.scope)
+        {
+            Some(found) => {
+                index.apply(path, found);
+            }
+            None => incremental = false,
+        }
+    }
+    vault.scan();
+    if incremental {
+        assert_eq!(index, vault.index, "{entries:?} {modified:?}");
+    }
+    incremental
+}
+
+#[test]
+fn incremental_updates_match_a_full_scan() {
+    let mut vault = Vault::new();
+    vault.scope.set_source(Path::new("收件箱"), true);
+    vault.scope.set_excluded(Path::new("收件箱/草稿"), true);
+    fs::create_dir(vault.path("收件箱/子")).unwrap();
+    fs::write(vault.path("收件箱/子/a.md"), "# a").unwrap();
+    vault.scan();
+    let write = |vault: &Vault, name: &str, text: &str| fs::write(vault.path(name), text).unwrap();
+    let rename = |vault: &Vault, from: &str, to: &str| {
+        fs::rename(vault.path(from), vault.path(to)).unwrap();
+    };
+
+    write(&vault, "收件箱/T1.md", "# 新标题 #标签");
+    assert!(follow(&mut vault, &[], &["收件箱/T1.md"]));
+    assert_eq!(
+        vault.index.notes[&note("T1")].headings[0].text,
+        "新标题 #标签"
+    );
+    write(&vault, "收件箱/子/b.md", "# b");
+    assert!(follow(&mut vault, &["收件箱/子/b.md"], &[]));
+    // 仅改大小写时只留下新名称。
+    rename(&vault, "收件箱/子/b.md", "收件箱/子/B.md");
+    assert!(follow(
+        &mut vault,
+        &["收件箱/子/b.md", "收件箱/子/B.md"],
+        &[]
+    ));
+    assert_eq!(vault.index.notes.len(), 8);
+    // 离开范围：隐藏名称、其他类型、目标文件夹、排除的文件夹、无法读取的内容。
+    rename(&vault, "收件箱/子/B.md", "收件箱/子/.B.md");
+    assert!(follow(
+        &mut vault,
+        &["收件箱/子/B.md", "收件箱/子/.B.md"],
+        &[]
+    ));
+    rename(&vault, "收件箱/T1.md", "收件箱/T1.txt");
+    assert!(follow(&mut vault, &["收件箱/T1.md", "收件箱/T1.txt"], &[]));
+    rename(&vault, "收件箱/T2.md", "算法/T2.md");
+    assert!(follow(&mut vault, &["收件箱/T2.md", "算法/T2.md"], &[]));
+    fs::write(vault.path("收件箱/U1.md"), b"\xff\xfe").unwrap();
+    assert!(follow(&mut vault, &[], &["收件箱/U1.md"]));
+    assert_eq!(vault.index.skipped.len(), 1);
+    write(&vault, "收件箱/U1.md", "# 恢复");
+    assert!(follow(&mut vault, &[], &["收件箱/U1.md"]));
+    assert_eq!(vault.index.skipped, []);
+    fs::remove_file(vault.path("收件箱/U2.md")).unwrap();
+    assert!(follow(&mut vault, &["收件箱/U2.md"], &[]));
+
+    // 文件夹的变化需要重新枚举。
+    rename(&vault, "收件箱/子", "收件箱/新子");
+    assert!(!follow(&mut vault, &["收件箱/子", "收件箱/新子"], &[]));
+    fs::remove_dir_all(vault.path("收件箱/新子")).unwrap();
+    assert!(!follow(&mut vault, &["收件箱/新子"], &[]));
+    // 目标与排除的文件夹不影响索引。
+    fs::create_dir(vault.path("收件箱/草稿")).unwrap();
+    assert!(follow(&mut vault, &["收件箱/草稿"], &[]));
+    rename(&vault, "收件箱", "别处");
+    assert!(!follow(&mut vault, &["收件箱", "别处"], &[]));
+    assert_eq!(vault.index.skipped.len(), 1);
+    rename(&vault, "别处", "收件箱");
+    assert!(!follow(&mut vault, &["收件箱", "别处"], &[]));
+    assert_eq!(vault.index.skipped, []);
+}
+
+/// 大小与修改时间都相同的另一个文件：身份必须更新，否则随后的重命名无法核验。
+#[test]
+fn an_incremental_update_notices_a_replaced_file() {
+    let mut vault = Vault::new();
+    let path = vault.path("收件箱/T1.md");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let other = vault.path("另一份");
+    fs::copy(&path, &other).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let before = vault.index.notes[&note("T1")].clone();
+    fs::rename(&other, &path).unwrap();
+    assert!(follow(&mut vault, &["收件箱/T1.md"], &[]));
+    let after = &vault.index.notes[&note("T1")];
+    assert_eq!(after.revision, before.revision);
+    assert_ne!(after.identity, before.identity);
+}
+
+#[cfg(windows)]
+#[test]
+fn incremental_updates_do_not_follow_junctions() {
+    let mut vault = Vault::new();
+    vault.scope.set_source(Path::new("收件箱"), true);
+    let link = |from: &str, to: PathBuf| {
+        let to: PathBuf = to.components().collect();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([to, vault.workspace.root().join(from)])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    };
+    link("私人", vault.path("收件箱/联接"));
+    assert!(follow(&mut vault, &["收件箱/联接"], &[]));
+    assert_eq!(vault.index.skipped.len(), 1);
+    let inside = fs::read_dir(vault.path("私人")).unwrap().next().unwrap();
+    let inside = format!("收件箱/联接/{}", inside.unwrap().file_name().display());
+    assert!(follow(&mut vault, &["收件箱/联接"], &[&inside]));
+    assert_eq!(vault.index.skipped.len(), 1);
+    fs::remove_dir(vault.path("收件箱/联接")).unwrap();
+    assert!(follow(&mut vault, &["收件箱/联接"], &[]));
+    assert_eq!(vault.index.skipped, []);
 }

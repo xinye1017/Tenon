@@ -1,6 +1,11 @@
-use std::path::{Component, Path, PathBuf};
+use std::{
+    io,
+    path::{Component, Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
+
+use crate::workspace::Workspace;
 
 /// 用户选择的整理范围。路径都相对工作区根目录。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +108,24 @@ impl Scope {
             && self.sources.iter().any(|source| {
                 source.path == directory || source.recursive && directory.starts_with(&source.path)
             })
+    }
+
+    /// 路径本身是来源，或包含某个来源。
+    pub(super) fn holds_source(&self, path: &Path) -> bool {
+        self.sources
+            .iter()
+            .any(|source| source.path.starts_with(path))
+    }
+
+    /// 从某个来源逐级列出时能否到达这篇笔记或文件夹。
+    pub(super) fn reaches(&self, workspace: &Workspace, path: &Path) -> io::Result<bool> {
+        for source in self.sources.iter().filter(|source| source.covers(path)) {
+            let relative = path.strip_prefix(&source.path).unwrap_or(path);
+            if workspace.lists(&workspace.root().join(&source.path), relative)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn is_closed(&self, path: &Path) -> bool {

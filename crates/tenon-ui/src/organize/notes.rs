@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::{
     component::{
@@ -25,11 +28,12 @@ impl Organizer {
         let (suggested, waiting): (Vec<_>, Vec<_>) = open
             .into_iter()
             .partition(|path| self.judgments.get(path).target().is_some());
-        let suspected = self.records.suspected_renames(&self.workspace, &self.index);
+        let suspected = &self.suspected;
+        let listed: BTreeSet<_> = suspected.iter().map(|item| item.from.as_path()).collect();
         let lost: Vec<_> = self
             .records
             .lost(&self.index)
-            .filter(|path| suspected.iter().all(|item| item.from != *path))
+            .filter(|path| !listed.contains(path))
             .map(Path::to_owned)
             .collect();
         let mut content = v_flex()
@@ -41,13 +45,22 @@ impl Organizer {
         if self.progress.is_none() {
             if !suspected.is_empty() {
                 content = content
-                    .child(section("疑似重命名"))
-                    .children(suspected.iter().map(|item| self.render_suspected(item, cx)));
+                    .child(section(format!("疑似重命名 {}", suspected.len())))
+                    .children(
+                        suspected
+                            .iter()
+                            .take(MAX_ROWS)
+                            .map(|item| self.render_suspected(item, cx)),
+                    );
             }
             if !lost.is_empty() {
                 content = content
                     .child(section(format!("来源失效 {}", lost.len())))
-                    .children(lost.into_iter().map(|path| self.render_lost(path, cx)));
+                    .children(
+                        lost.into_iter()
+                            .take(MAX_ROWS)
+                            .map(|path| self.render_lost(path, cx)),
+                    );
             }
         }
         let mut model = [

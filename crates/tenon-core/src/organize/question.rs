@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Index, Judgment, Judgments, Note, Records, rules::normalize};
+use super::{Index, Judgment, Judgments, Note, Records, SuspectedRename, rules::normalize};
 
 const MAX_KEYWORDS: usize = 128;
 /// 每轮最多提问的次数，跳过也计入。
@@ -43,16 +43,20 @@ impl Round {
         index: &Index,
         records: &Records,
         judgments: &Judgments,
+        suspected: &[SuspectedRename],
     ) -> Option<Question> {
         if self.is_finished() {
             return None;
         }
+        // 可能只是改了名，先由用户确认，不重复提问。
+        let renamed: BTreeSet<_> = suspected.iter().flat_map(|item| &item.to).collect();
         let open: Vec<_> = index
             .notes
             .iter()
             .filter(|(path, note)| {
                 let judgment = judgments.get(path);
-                !self.covered.contains(*path)
+                !renamed.contains(path)
+                    && !self.covered.contains(*path)
                     && judgment.target().is_none()
                     && records.outcome(path).is_none()
                     && !records.is_skipped(path, note, judgment)

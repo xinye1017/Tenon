@@ -464,7 +464,7 @@ fn an_external_rename_updates_the_open_document(cx: &mut TestAppContext) {
         let changes = Changes {
             paths: [from.clone(), to.clone()].into(),
             renames: vec![(from, to)],
-            rescan: false,
+            ..Changes::default()
         };
         view.apply_changes(&changes, cx);
     });
@@ -1178,6 +1178,86 @@ fn organizing_stays_within_the_chosen_scope_and_off_the_disk(cx: &mut TestAppCon
     app.click("organizer/remove/收件箱\\U3.md");
     assert!(!app.has("organizer/remove/收件箱\\U3.md"));
     assert_eq!(snapshot(&vault), before);
+}
+
+#[gpui_kit::test]
+fn external_changes_update_only_the_affected_notes(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/算法");
+    let inbox = app.data.path().join("vault").join("收件箱");
+    for number in 0..500 {
+        fs::write(inbox.join(format!("z{number:03}.md")), "# 窗口").unwrap();
+    }
+    app.click("organizer/start");
+    app.click("organizer/collections");
+    app.type_into("organizer/collection-name", "窗口");
+    app.type_into("organizer/collection-heading", "窗口");
+    app.click("organizer/create-collection");
+    // 只创建可见的行。
+    assert!(app.has("organizer/remove/收件箱\\U3.md"));
+    assert!(!app.has("organizer/remove/收件箱\\z499.md"));
+
+    let apply = |app: &mut App, changes: Changes| {
+        app.view
+            .update(app.cx, |view, cx| view.apply_changes(&changes, cx));
+    };
+    let edited = |name: &str| Changes {
+        paths: [inbox.clone(), inbox.join(name)].into(),
+        ..Changes::default()
+    };
+    let created = |name: &str| Changes {
+        entries: [inbox.join(name)].into(),
+        ..edited(name)
+    };
+    // 没有报告的变化仍是旧状态，说明没有重新扫描。
+    fs::remove_file(inbox.join("U3.md")).unwrap();
+    fs::write(inbox.join("A.md"), "# 窗口").unwrap();
+    apply(&mut app, created("A.md"));
+    app.settle();
+    assert!(app.has("organizer/remove/收件箱\\A.md"));
+    assert!(app.has("organizer/remove/收件箱\\U3.md"));
+    fs::write(inbox.join("A.md"), "# 其他").unwrap();
+    apply(&mut app, edited("A.md"));
+    app.settle();
+    assert!(!app.has("organizer/remove/收件箱\\A.md"));
+
+    // 扫描期间的变化在扫描后核对；文件夹变化触发完整扫描。
+    apply(&mut app, created("U3.md"));
+    let rescan = Changes {
+        rescan: true,
+        ..Changes::default()
+    };
+    apply(&mut app, rescan);
+    fs::write(inbox.join("B.md"), "# 窗口").unwrap();
+    apply(&mut app, created("B.md"));
+    app.settle();
+    assert!(app.has("organizer/remove/收件箱\\B.md"));
+    assert!(!app.has("organizer/remove/收件箱\\U3.md"));
+}
+
+#[gpui_kit::test]
+fn a_suspected_rename_is_confirmed_before_asking(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    let inbox = app.data.path().join("vault").join("收件箱");
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/start");
+    app.click("organizer/算法/收件箱\\T1.md");
+    for name in ["T2", "U1", "U2", "U3", "U4"] {
+        fs::remove_file(inbox.join(format!("{name}.md"))).unwrap();
+    }
+    fs::rename(inbox.join("T1.md"), inbox.join("改名.md")).unwrap();
+    app.reload();
+    assert!(app.has("organizer/separate"));
+    assert!(!app.has("organizer/question"));
+    app.click("organizer/separate");
+    assert!(!app.has("organizer/separate"));
+    assert!(app.has("organizer/question"));
 }
 
 #[gpui_kit::test]

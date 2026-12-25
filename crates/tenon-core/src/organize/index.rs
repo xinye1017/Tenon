@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeMap,
-    fs,
-    ops::Range,
+    fs::{self, Metadata},
+    io,
+    ops::{Bound, Range},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::UNIX_EPOCH,
@@ -23,6 +24,7 @@ use crate::{
 };
 
 const MAX_TAGS: usize = 64;
+const LINK: &str = "不跟随符号链接或目录联接";
 
 /// 授权范围内笔记的派生信息，可以随时删除重建。不包含正文。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -84,6 +86,7 @@ impl Index {
             });
             index.read(workspace, path, previous.notes.get(path));
         }
+        index.sort_skipped();
         progress(Progress {
             scanned: paths.len(),
             total: Some(paths.len()),
@@ -91,20 +94,56 @@ impl Index {
         Some(index)
     }
 
-    /// 重新读取一篇笔记；已不存在或不再授权时移除。返回内容是否改变。
-    pub fn update(&mut self, workspace: &Workspace, scope: &Scope, path: &Path) -> bool {
-        let previous = self.notes.remove(path);
-        self.skipped.retain(|skipped| skipped.path != path);
-        if scope.allows(path)
-            && is_markdown(path)
-            && workspace
-                .ensure_inside(&workspace.root().join(path))
-                .is_ok()
-            && workspace.root().join(path).is_file()
-        {
-            self.read(workspace, path, previous.as_ref());
+    /// 准备核对一个变化的路径；`entry` 表示它可能被新建、删除或重命名。
+    pub fn touch(&self, path: &Path, entry: bool) -> Touched {
+        let below = (Bound::Excluded(path), Bound::Unbounded);
+        let next = self.notes.range::<Path, _>(below).next();
+        let mut touched = Touched {
+            path: path.to_owned(),
+            entry,
+            previous: self.notes.get(path).cloned(),
+            holds_known: next.is_some_and(|(note, _)| note.starts_with(path)),
+        };
+        for skipped in &self.skipped {
+            if skipped.path == path {
+                touched.entry = true;
+            } else if skipped.path.starts_with(path) {
+                touched.holds_known = true;
+            }
         }
-        self.notes.get(path) != previous.as_ref()
+        touched
+    }
+
+    /// 写入 [`Touched::read`] 的结果，返回索引是否改变。
+    pub fn apply(&mut self, path: &Path, found: Found) -> bool {
+        let position = self.skipped.iter().position(|item| item.path == path);
+        let skipped = position.map(|position| self.skipped.remove(position).reason);
+        let note = self.notes.remove(path);
+        let known = match (note, skipped) {
+            (Some(note), _) => Found::Note(Box::new(note)),
+            (None, Some(reason)) => Found::Skipped(reason),
+            (None, None) => Found::Nothing,
+        };
+        let changed = known != found;
+        match found {
+            Found::Note(note) => {
+                self.notes.insert(path.to_owned(), *note);
+            }
+            Found::Skipped(reason) => {
+                self.skip(path.to_owned(), reason);
+                self.sort_skipped();
+            }
+            Found::Nothing => {}
+        }
+        changed
+    }
+
+    fn skip(&mut self, path: PathBuf, reason: String) {
+        self.skipped.push(Skipped { path, reason });
+    }
+
+    fn sort_skipped(&mut self) {
+        self.skipped.sort_by(|a, b| a.path.cmp(&b.path));
     }
 
     fn enumerate(
@@ -142,7 +181,7 @@ impl Index {
                             EntryKind::Markdown if scope.allows(&child) => found.push(child),
                             EntryKind::Link if scope.allows(&child) => self.skipped.push(Skipped {
                                 path: child,
-                                reason: "不跟随符号链接或目录联接".into(),
+                                reason: LINK.into(),
                             }),
                             _ => {}
                         }
@@ -169,6 +208,92 @@ impl Index {
                 reason: error.to_string(),
             }),
         }
+    }
+}
+
+/// 等待核对的一个路径。读取时不需要索引，可以放在后台。
+#[derive(Debug, Clone)]
+pub struct Touched {
+    pub path: PathBuf,
+    entry: bool,
+    previous: Option<Note>,
+    /// 索引中有位于这个路径之下的条目。
+    holds_known: bool,
+}
+
+/// 一个路径现在应有的索引内容。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found {
+    Note(Box<Note>),
+    Skipped(String),
+    Nothing,
+}
+
+impl Touched {
+    /// 核对磁盘上的现状，结果与全量扫描一致；涉及整个文件夹、必须重新枚举时返回 `None`。
+    pub fn read(&self, workspace: &Workspace, scope: &Scope) -> Option<Found> {
+        let full = workspace.root().join(&self.path);
+        let metadata = fs::symlink_metadata(&full).ok();
+        let is_plain_note =
+            is_markdown(&self.path) && metadata.as_ref().is_some_and(Metadata::is_file);
+        let found = match &metadata {
+            Some(metadata) if metadata.is_dir() => {
+                return (!self.is_directory_changed(workspace, scope)).then_some(Found::Nothing);
+            }
+            // 原来是文件夹。
+            _ if self.holds_known => return None,
+            _ if scope.holds_source(&self.path) && !is_plain_note => return None,
+            Some(metadata) if scope.allows(&self.path) => {
+                self.read_file(workspace, scope, &full, metadata)
+            }
+            _ => return Some(Found::Nothing),
+        };
+        match found {
+            Ok(found) => Some(found),
+            // 核对期间被删除，删除事件随后到达。
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Found::Nothing),
+            Err(_) => None,
+        }
+    }
+
+    /// 子项变化时系统也会报告文件夹，但其中的笔记会单独报告，不必重新枚举。
+    fn is_directory_changed(&self, workspace: &Workspace, scope: &Scope) -> bool {
+        if !scope.enters(&self.path) {
+            return self.entry && scope.holds_source(&self.path);
+        }
+        self.entry
+            || self.previous.is_some()
+            || !self.holds_known
+            || !matches!(scope.reaches(workspace, &self.path), Ok(true))
+    }
+
+    fn read_file(
+        &self,
+        workspace: &Workspace,
+        scope: &Scope,
+        full: &Path,
+        metadata: &Metadata,
+    ) -> io::Result<Found> {
+        if metadata.is_symlink() {
+            // 链接会解析到别处，只核对它所在的文件夹。
+            let parent = self.path.parent().unwrap_or(Path::new(""));
+            let name = full.file_name().unwrap_or_default().to_string_lossy();
+            let listed = scope.reaches(workspace, parent)? && !workspace.is_hidden(&name, metadata);
+            return Ok(if listed {
+                Found::Skipped(LINK.into())
+            } else {
+                Found::Nothing
+            });
+        }
+        if !is_markdown(&self.path) || !scope.reaches(workspace, &self.path)? {
+            return Ok(Found::Nothing);
+        }
+        Ok(
+            match read_note(workspace, &self.path, self.previous.as_ref()) {
+                Ok(note) => Found::Note(Box::new(note)),
+                Err(error) => Found::Skipped(error.to_string()),
+            },
+        )
     }
 }
 

@@ -1,6 +1,7 @@
 use std::{
     cmp::Ordering,
     fs::{self, Metadata},
+    io,
     path::{Component, Path, PathBuf},
 };
 
@@ -106,7 +107,24 @@ impl Workspace {
         Ok(entries)
     }
 
-    fn is_hidden(&self, name: &str, metadata: &Metadata) -> bool {
+    /// 从 `directory` 逐级列出时能否到达 `relative`：每一级都存在、未隐藏，且大小写与磁盘一致。
+    pub(crate) fn lists(&self, directory: &Path, relative: &Path) -> io::Result<bool> {
+        let expected = directory.canonicalize()?.join(relative);
+        if directory.join(relative).canonicalize()? != expected {
+            return Ok(false);
+        }
+        let mut path = directory.to_owned();
+        for component in relative.components() {
+            path.push(component);
+            let metadata = fs::symlink_metadata(&path)?;
+            if self.is_hidden(&component.as_os_str().to_string_lossy(), &metadata) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn is_hidden(&self, name: &str, metadata: &Metadata) -> bool {
         name.starts_with('.')
             || has_hidden_attribute(metadata)
             || self

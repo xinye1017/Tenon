@@ -314,6 +314,20 @@ impl Judgments {
         judged
     }
 
+    /// 按上次的规则重新判断一篇笔记；笔记已不在索引中时移除。
+    pub fn update(&mut self, index: &Index, path: &Path) {
+        let Some(note) = index.notes.get(path) else {
+            self.notes.remove(path);
+            return;
+        };
+        let known = self.notes.get(path);
+        if known.is_none_or(|(revision, _)| *revision != note.revision) {
+            let judgment = self.rules.matcher().judge(path, note);
+            self.notes
+                .insert(path.to_owned(), (note.revision, judgment));
+        }
+    }
+
     pub fn get(&self, path: &Path) -> &Judgment {
         const UNKNOWN: &Judgment = &Judgment::Unknown;
         self.notes

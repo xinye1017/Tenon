@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -181,27 +181,29 @@ impl Records {
         }
     }
 
-    /// 只比较已有的内容摘要，不为此读取其他文件。
-    pub fn suspected_renames(&self, workspace: &Workspace, index: &Index) -> Vec<SuspectedRename> {
-        self.lost(index)
-            .filter(|from| !workspace.root().join(from).exists())
+    /// 只比较已有的内容摘要，不访问磁盘；调用者还需确认旧路径已不存在。
+    pub fn suspected_renames(&self, index: &Index) -> Vec<SuspectedRename> {
+        let lost: Vec<_> = self.lost(index).collect();
+        if lost.is_empty() {
+            return Vec::new();
+        }
+        let mut undecided: HashMap<Revision, Vec<&Path>> = HashMap::new();
+        for (path, note) in &index.notes {
+            if !self.decisions.contains_key(path) {
+                undecided.entry(note.revision).or_default().push(path);
+            }
+        }
+        lost.into_iter()
             .filter_map(|from| {
                 let revision = self.decisions[from].revision;
-                let to: Vec<_> = index
-                    .notes
-                    .iter()
-                    .filter(|(path, note)| {
-                        note.revision == revision && !self.decisions.contains_key(*path)
-                    })
-                    .map(|(path, _)| path.clone())
-                    .collect();
+                let to = undecided.get(&revision)?;
+                let to = to.iter().map(|path| (*path).to_owned()).collect();
                 let suspected = SuspectedRename {
                     from: from.to_owned(),
                     to,
                     revision,
                 };
-                (!suspected.to.is_empty() && !self.separate.contains(&suspected))
-                    .then_some(suspected)
+                (!self.separate.contains(&suspected)).then_some(suspected)
             })
             .collect()
     }
