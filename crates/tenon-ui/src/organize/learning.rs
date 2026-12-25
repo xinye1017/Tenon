@@ -333,6 +333,7 @@ impl Organizer {
             .when(outgoing, |this| this.children(self.render_request(cx)))
             .children(self.render_proposal(cx))
             .children(self.render_guidance(cx))
+            .child(self.render_metrics(cx))
     }
 
     pub(super) fn describe(&self, rule: &Rule) -> String {
