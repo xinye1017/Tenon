@@ -27,7 +27,12 @@ pub struct Request {
 impl Request {
     pub fn new(records: &Records, rules: &RuleSet, guidance: &str, scope: &Scope) -> Self {
         Self {
-            examples: records.examples.clone(),
+            examples: records
+                .examples
+                .iter()
+                .filter(|example| scope.allows(&example.path))
+                .cloned()
+                .collect(),
             rules: rules.clone(),
             guidance: guidance.to_owned(),
             targets: scope
@@ -37,6 +42,10 @@ impl Request {
                 .collect(),
             basis: basis(records, rules, scope),
         }
+    }
+
+    pub fn is_current(&self, records: &Records, rules: &RuleSet, scope: &Scope) -> bool {
+        self.basis == basis(records, rules, scope) && self.paths().all(|path| scope.allows(path))
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {

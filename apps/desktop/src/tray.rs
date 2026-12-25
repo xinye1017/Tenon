@@ -116,6 +116,10 @@ impl Tray {
     }
 
     pub fn set_hotkey(&mut self, enabled: bool) -> anyhow::Result<()> {
+        self.set_key(enabled, VK_SPACE.0.into())
+    }
+
+    fn set_key(&mut self, enabled: bool, key: u32) -> anyhow::Result<()> {
         if enabled == self.hotkey {
             return Ok(());
         }
@@ -123,7 +127,7 @@ impl Tray {
         unsafe {
             if enabled {
                 let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-                RegisterHotKey(Some(self.window), HOTKEY, modifiers, VK_SPACE.0.into())
+                RegisterHotKey(Some(self.window), HOTKEY, modifiers, key)
                     .with_context(|| format!("无法使用 {HOTKEY_LABEL}，可能被其他程序占用"))?;
             } else {
                 UnregisterHotKey(Some(self.window), HOTKEY)?;
@@ -435,13 +439,32 @@ mod tests {
 
     #[test]
     fn the_hotkey_and_window_are_released() {
-        // 本机正在运行的 Tenon 会占用快捷键。
-        if is_running() {
-            return;
+        use windows::Win32::{
+            Foundation::ERROR_HOTKEY_ALREADY_REGISTERED, UI::Input::KeyboardAndMouse::VK_F23,
+        };
+        // 实测默认快捷键。桌面上的其他程序可能已占用它，只允许系统明确报告这一种冲突。
+        let (mut tray, _events) = Tray::new().unwrap();
+        match tray.set_hotkey(true) {
+            Ok(()) => {
+                drop(tray);
+                let (mut reopened, _) = Tray::new().unwrap();
+                reopened.set_hotkey(true).unwrap();
+            }
+            Err(error) => {
+                assert_eq!(
+                    error.downcast_ref::<windows::core::Error>().unwrap().code(),
+                    ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult()
+                );
+                assert!(!tray.hotkey);
+            }
         }
-        for _ in 0..2 {
-            let (mut tray, _events) = Tray::new().unwrap();
-            tray.set_hotkey(true).unwrap();
-        }
+        // 无论默认键是否冲突，真实注册、检测独占、释放后再次注册都必须通过。
+        let (mut first, _) = Tray::new().unwrap();
+        let (mut second, _) = Tray::new().unwrap();
+        let key = VK_F23.0.into();
+        first.set_key(true, key).unwrap();
+        assert!(second.set_key(true, key).is_err());
+        drop(first);
+        second.set_key(true, key).unwrap();
     }
 }

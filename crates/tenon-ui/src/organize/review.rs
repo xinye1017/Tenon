@@ -435,7 +435,7 @@ impl Organizer {
                 let (removed, added) = self.policy.guidance.current().changes(&draft.text);
                 let checked = match self.records.holdout(&self.index).count() {
                     0 => "没有留出的笔记，只能用学习示例核对，结果不能说明对新笔记的效果。确认归类时取消“同时作为学习示例”，即可留出。".to_owned(),
-                    count => format!("用 {} 篇从未用于学习的笔记核对。启用后不会改变已确认的归类。", count.min(classify::MAX_ITEMS)),
+                    count => format!("单独预览后可发送 {} 篇留出笔记的文件名、标题与标签核对，不发送正确归类。", count.min(classify::MAX_ITEMS)),
                 };
                 v_flex()
                     .debug_selector(|| "organizer/guidance".into())
@@ -481,20 +481,12 @@ impl Organizer {
                                     .tooltip("用已确认的笔记核对，通过后才能启用")
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            let mut paths: Vec<_> =
-                                                this.records.holdout(&this.index).collect();
-                                            if paths.is_empty() {
-                                                paths.extend(
-                                                    this.records.decisions.keys().map(PathBuf::as_path),
-                                                );
-                                            }
-                                            paths.truncate(classify::MAX_ITEMS);
-                                            let request = classify::Request::new(
+                                            let request = classify::Request::verification(
                                                 &this.index,
                                                 &this.scope,
                                                 &this.recall(),
                                                 &text,
-                                                paths,
+                                                &this.records,
                                             );
                                             this.prepare_request(
                                                 Outgoing::Verify(request, text.clone()),

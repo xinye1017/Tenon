@@ -76,7 +76,7 @@ From the extracted portable folder, check which agents Tenon can find and locate
 
 ![Organization view with six sample inbox notes awaiting a choice between algorithms and computer networks](docs/assets/organize.png)
 
-Choose source folders and possible destinations. Local rules can suggest a category or leave the note undecided. You can also preview the fields to send and ask a configured agent for a suggestion. Confirming a category records a local decision. **It does not move the file.**
+Choose source folders and possible destinations. When the inbox is in scope, Home can suggest a destination for a saved Markdown capture. Hover over the confirmation button to see which local rule matched. Local rules can suggest a category or leave the note undecided. You can also preview the fields to send and ask a configured agent for a suggestion. Confirming a category records a local decision. **It does not move the file.**
 
 Only the desktop app can move notes. Enable moves and workspace-wide link checks, review the paths and confirm one note or the batch. Tenon skips unsafe moves, including those that would break links. Moves require local NTFS. A stopped batch can be partially complete. You can undo eligible moves individually or together while the files remain unchanged. [Move safeguards](docs/adr/0008-controlled-moves.md)
 
@@ -128,7 +128,7 @@ Historical P95 measurements on a **ROG G513RM · RTX 3060 Laptop · 165 Hz · Wi
 | 03 · Interactive notes | Comparisons, charts, quizzes and preview | Live generation and usability checks |
 | 04 · Organization | Scoped indexing, rules, move plans, batch moves and undo | Real-model and manual validation |
 | 05 · Home and capture | Inbox, web capture, tray, tabs and portable build | [Hardware and integration checks](docs/phase-05-home-capture.md) |
-| 06 · Classification | Through P6-4, including candidate retrieval, guidance review, held-out evaluation and threshold calibration logic | [P6-5 inbox suggestions](docs/phase-06-autonomous-organization.md), then acceptance testing |
+| 06 · Classification | Local inbox suggestions, candidate retrieval, guidance review, held-out evaluation and calibration logic | [Phase 06 acceptance](docs/phase-06-acceptance.md) · Live provider checks pending |
 
 The first decision provider uses local rules. Calibration has only been tested with synthetic probabilities. A custom service URL is a proposal. Intelligent editing (Phase 07) and a configurable home screen (Phase 08) are longer-term ideas.
 

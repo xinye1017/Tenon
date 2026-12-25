@@ -249,6 +249,7 @@ impl Organizer {
     }
 
     fn save_records(&mut self, cx: &mut Context<Self>) {
+        self.metrics = metrics::State::default();
         self.find_renames(cx);
         let (store, records) = (self.store.clone(), self.records.clone());
         self.save(move || store.save_records(&records), cx);

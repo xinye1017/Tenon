@@ -158,6 +158,7 @@ impl Organizer {
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
+        self.metrics = super::metrics::State::default();
         self.candidates
             .retain(|path, candidate| candidate.is_current(&self.index, &self.scope, path));
         self.find_renames(cx);
