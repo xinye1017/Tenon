@@ -1,10 +1,13 @@
 //! 用离线用例评估规则。只处理传入的内容，不读取工作区。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Field, Judgment, RuleSet, rules::normalize};
+use super::{
+    Coverage, Field, Judgment, Recall, RuleSet, decide::Value, recall::MAX_CANDIDATES,
+    rules::normalize,
+};
 
 const VERSION: u64 = 1;
 
@@ -13,6 +16,9 @@ const VERSION: u64 = 1;
 pub struct Cases {
     version: u64,
     targets: Vec<String>,
+    /// 类别名称，用于选出候选；可以省略。
+    #[serde(default)]
+    names: BTreeMap<String, String>,
     /// 规则可以参考的示例。
     examples: Vec<Case>,
     /// 没有参与编写规则的用例。
@@ -38,6 +44,8 @@ struct Case {
 pub struct Evaluation {
     pub examples: Score,
     pub holdout: Score,
+    /// 留出用例的候选召回，不计入分类结果。
+    pub recall: Coverage,
 }
 
 /// 只含编号与计数，不含用例内容。
@@ -108,22 +116,47 @@ impl Cases {
         Ok(Evaluation {
             examples: score(&self.examples, rules),
             holdout: score(&self.holdout, rules),
+            recall: self.recall(rules),
         })
+    }
+
+    fn recall(&self, rules: &RuleSet) -> Coverage {
+        let targets = self.targets.iter().map(|id| {
+            let name = self.names.get(id).map_or("", String::as_str);
+            (id.as_str(), name)
+        });
+        let examples = self.examples.iter().filter_map(|case| {
+            let texts = case.filename.iter().chain(&case.headings).chain(&case.tags);
+            Some((case.target.as_deref()?, texts.map(String::as_str).collect()))
+        });
+        let recall = Recall::from_parts(targets, rules, examples);
+        let mut coverage = Coverage {
+            categories: recall.len(),
+            limit: MAX_CANDIDATES,
+            ..Coverage::default()
+        };
+        for case in &self.holdout {
+            if let Some(target) = &case.target {
+                let candidates = recall.candidates(&case.values(), MAX_CANDIDATES);
+                coverage.add(&candidates, target);
+            }
+        }
+        coverage
     }
 }
 
 impl Case {
-    fn values(&self) -> Vec<(Field, String)> {
+    fn values(&self) -> Vec<Value> {
         let of = |field, texts: &[String]| {
             texts
                 .iter()
-                .map(|text| (field, text.clone()))
+                .map(|text| (field, text.clone(), None))
                 .collect::<Vec<_>>()
         };
         let mut values: Vec<_> = self
             .filename
             .iter()
-            .map(|name| (Field::Filename, name.clone()))
+            .map(|name| (Field::Filename, name.clone(), None))
             .collect();
         values.extend(of(Field::Heading, &self.headings));
         values.extend(of(Field::Tag, &self.tags));
@@ -135,10 +168,10 @@ impl Case {
         let mut values: Vec<_> = self
             .values()
             .into_iter()
-            .filter(|(field, _)| {
+            .filter(|(field, ..)| {
                 *field != Field::Filename || self.headings.is_empty() && self.tags.is_empty()
             })
-            .map(|(field, text)| (field, normalize(&text)))
+            .map(|(field, text, _)| (field, normalize(&text)))
             .collect();
         values.sort();
         values
@@ -152,12 +185,7 @@ fn score(cases: &[Case], rules: &RuleSet) -> Score {
         ..Score::default()
     };
     for case in cases {
-        let values: Vec<_> = case
-            .values()
-            .into_iter()
-            .map(|(field, text)| (field, text, None))
-            .collect();
-        let judgment = matcher.judge_values(&values);
+        let judgment = matcher.judge_values(&case.values());
         let target = judgment.target().map(str::to_owned);
         let result = if target.is_some() {
             score.suggested += 1;
@@ -214,6 +242,17 @@ mod tests {
         }
         let empty = cases.evaluate(&RuleSet::default()).unwrap();
         assert_eq!(empty.holdout.precision, None);
+    }
+
+    #[test]
+    fn recall_is_counted_apart_from_the_answers() {
+        let many = Cases::parse(&sample("cases-many.json")).unwrap();
+        let recall = many.evaluate(&RuleSet::default()).unwrap().recall;
+        assert_eq!((recall.categories, recall.total), (32, 15));
+        assert!(recall.found <= recall.total && recall.offered < 15 * 32);
+        let few = Cases::parse(&sample("cases.json")).unwrap();
+        let recall = few.evaluate(&RuleSet::default()).unwrap().recall;
+        assert_eq!((recall.found, recall.total, recall.offered), (3, 3, 6));
     }
 
     #[test]

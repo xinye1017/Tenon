@@ -10,7 +10,7 @@ use gpui_kit::{
     *,
 };
 use tenon_ai::task;
-use tenon_core::organize::{classify, refine};
+use tenon_core::organize::{Recall, classify, refine};
 
 use super::{Organizer, action};
 
@@ -49,7 +49,15 @@ impl Outgoing {
                 self.paths().len()
             ),
         };
-        format!("{content}（共 {size:.1} KiB，不含路径和正文）")
+        let narrowed = match self {
+            Self::Classify(request) | Self::Verify(request, _) => {
+                let (offered, all) = request.candidates();
+                (offered < all).then(|| format!("，以及从 {all} 个目标中选出的 {offered} 个候选"))
+            }
+            Self::Refine(_) => None,
+        }
+        .unwrap_or_default();
+        format!("{content}{narrowed}（共 {size:.1} KiB，不含路径和正文）")
     }
 
     fn check(&self) -> Result<(), String> {
@@ -77,6 +85,10 @@ impl Outgoing {
 }
 
 impl Organizer {
+    pub(super) fn recall(&self) -> Recall<'_> {
+        Recall::new(&self.scope, self.policy.rules.current(), &self.records)
+    }
+
     pub(super) fn provider_name(&self, cx: &App) -> &'static str {
         self.assistant
             .read(cx)
@@ -177,6 +189,7 @@ impl Organizer {
                             let request = classify::Request::new(
                                 &this.index,
                                 &this.scope,
+                                &this.recall(),
                                 &this.policy.guidance.current().text,
                                 paths,
                             );

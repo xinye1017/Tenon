@@ -358,6 +358,7 @@ fn model_answers_are_checked_item_by_item() {
     let request = Request::new(
         &vault.index,
         &vault.scope,
+        &Recall::new(&vault.scope, &RuleSet::default(), &vault.records),
         "",
         paths.iter().map(PathBuf::as_path),
     );
@@ -399,6 +400,41 @@ fn model_answers_are_checked_item_by_item() {
     fs::write(vault.path("收件箱/U1.md"), "# 已修改\n").unwrap();
     vault.scan();
     assert!(!answers[&paths[0]].is_current(&vault.index, &vault.scope, &paths[0]));
+}
+
+#[test]
+fn many_targets_are_narrowed_before_asking_the_model() {
+    use classify::{Answer, Request};
+    let mut vault = Vault::new();
+    for number in 0..200 {
+        vault
+            .scope
+            .add_target(&PathBuf::from(format!("无关 {number}")));
+    }
+    vault.scan();
+    let rules = sample_rules("rules-r2.json");
+    let recall = Recall::new(&vault.scope, &rules, &vault.records);
+    let paths = [note("U1")];
+    let request = Request::new(
+        &vault.index,
+        &vault.scope,
+        &recall,
+        "",
+        paths.iter().map(PathBuf::as_path),
+    );
+    let (offered, all) = request.candidates();
+    assert_eq!((offered, all), (20, vault.scope.targets.len()));
+    let hidden = vault.scope.targets.last().unwrap();
+    assert!(!request.prompt().contains(&hidden.id));
+    // 没有提供给模型的类别，即使存在也不采用。
+    let reply = format!(
+        r#"[{{"item": "u1", "decision": "suggest", "target": "{}", "evidence": ["h1"], "reason": ""}}]"#,
+        hidden.id
+    );
+    assert_eq!(
+        request.parse(&reply).unwrap()[&paths[0]].answer,
+        Answer::Refused
+    );
 }
 
 #[test]
