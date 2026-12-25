@@ -779,3 +779,36 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 
 - 提问候选取自 `Judgment::Unknown` 与 `Judgment::Conflict`；反馈写入 `Records`。
 - 规则提炼沿用 `tenon_ai::task::run` 与同样的发送预览。
+
+## P4-3（2026-12-25）
+
+### 交付
+
+- `crates/tenon-core/src/organize/question.rs`：按共有文字选出最有代表性的一篇；每轮最多三题
+- `crates/tenon-core/src/organize/records.rs`：示例与跳过记录，和归类决定分开保存
+- `crates/tenon-core/src/organize/proposal.rs`：在本机由示例生成规则草稿，过期判断
+- `crates/tenon-core/src/organize/refine.rs`：请模型提炼规则的请求与检查
+- `crates/tenon-ui/src/organize/learning.rs`：提问卡片与“规则”页
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 首问 U1，U2 只获提示；同组本轮不再追问；依据不变时不重复询问 | PASS | T1、T2 已确认 |
+| 没有标题时按文件名与标签选样 | PASS | |
+| 只有“用于学习”才成为示例；撤回或移除后草稿过期 | PASS | |
+| T1、T2、U1 的草稿与 R2 一致，不与已确认的归类冲突 | PASS | |
+| 模型提案的越权目标、未知字段、不存在的规则 | PASS | 使用固定文本，不代表真实模型 |
+| 发布版窗口：提问、回答、学习、草稿 | PASS | 截图在 `docs/images/p4-3` |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | 160 项通过，8 项按设计忽略 |
+| 真实 Codex 完成一次规则提炼 | **NOT RUN** | 需要登录。步骤：允许至少一篇用于学习，在“规则”页选“请 Codex 提炼”，核对内容后发送 |
+
+### 已知限制
+
+- 草稿与模型提案只在内存中，关闭整理页后消失。
+- 本机草稿每篇示例最多得出一条单词规则，不生成排除词。
+
+### P4-4 接手入口
+
+- `Proposal::rules` 是采纳后的完整规则集；先回测 `Records::decisions`，再预览变化并启用。
+- `Proposal::guidance` 与规则分开启用。

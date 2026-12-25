@@ -101,6 +101,15 @@ impl Judgment {
     }
 }
 
+impl FromIterator<Rule> for RuleSet {
+    fn from_iter<T: IntoIterator<Item = Rule>>(rules: T) -> Self {
+        Self {
+            rules: rules.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+}
+
 pub(super) fn normalize(text: &str) -> String {
     text.trim().to_lowercase()
 }

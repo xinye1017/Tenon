@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use tenon_core::organize::{Evidence, Judgment, Outcome, SuspectedRename, classify::Answer};
 
-use super::{Organizer, action, section};
+use super::{Organizer, action, model::Outgoing, section};
 
 /// 每组最多显示的行数；筛选请使用集合。
 const MAX_ROWS: usize = 200;
@@ -32,7 +32,11 @@ impl Organizer {
             .filter(|path| suspected.iter().all(|item| item.from != *path))
             .map(Path::to_owned)
             .collect();
-        let mut content = v_flex().w_full().gap_1().child(self.render_progress(cx));
+        let mut content = v_flex()
+            .w_full()
+            .gap_1()
+            .child(self.render_progress(cx))
+            .children(self.render_question(cx));
         // 扫描未完成时，尚未读到的笔记不能算作丢失。
         if self.progress.is_none() {
             if !suspected.is_empty() {
@@ -48,7 +52,9 @@ impl Organizer {
         }
         let mut model = [
             self.render_model_entry(&waiting, cx),
-            self.render_request(cx),
+            matches!(self.request, Some(Outgoing::Classify(_)))
+                .then(|| self.render_request(cx))
+                .flatten(),
         ]
         .into_iter()
         .flatten()
@@ -96,17 +102,37 @@ impl Organizer {
         };
         let actions: Vec<AnyElement> = match self.records.outcome(path) {
             Some(outcome) => {
+                let learned = self.records.is_example(path);
                 let path = path.to_owned();
+                let example = path.clone();
                 vec![
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(self.outcome_text(outcome))
                         .into_any_element(),
+                    button(
+                        "learn",
+                        if learned {
+                            "不再用于学习"
+                        } else {
+                            "用于学习"
+                        }
+                        .into(),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if learned {
+                            this.records.forget_example(&example);
+                            this.examples_changed(cx);
+                        } else {
+                            this.learn(&example, "", cx);
+                        }
+                    }))
+                    .into_any_element(),
                     button("withdraw", "撤回".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.records.withdraw(&path);
-                            this.save_records(cx);
+                            this.examples_changed(cx);
                         }))
                         .into_any_element(),
                 ]

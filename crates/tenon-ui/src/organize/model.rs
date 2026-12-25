@@ -10,12 +10,56 @@ use gpui_kit::{
     *,
 };
 use tenon_ai::task;
-use tenon_core::organize::classify::{INSTRUCTIONS, Request};
+use tenon_core::organize::{classify, refine};
 
 use super::{Organizer, action, section};
 
+/// 等待用户核对的模型请求。
+#[derive(Clone)]
+pub(super) enum Outgoing {
+    Classify(classify::Request),
+    Refine(refine::Request),
+}
+
+impl Outgoing {
+    fn instructions(&self) -> &'static str {
+        match self {
+            Self::Classify(_) => classify::INSTRUCTIONS,
+            Self::Refine(_) => refine::INSTRUCTIONS,
+        }
+    }
+
+    fn prompt(&self) -> String {
+        match self {
+            Self::Classify(request) => request.prompt(),
+            Self::Refine(request) => request.prompt(),
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Classify(request) => request.check(),
+            Self::Refine(request) => request.check(),
+        }
+    }
+
+    fn paths(&self) -> Vec<PathBuf> {
+        match self {
+            Self::Classify(request) => request.paths().map(Path::to_owned).collect(),
+            Self::Refine(request) => request.paths().map(Path::to_owned).collect(),
+        }
+    }
+
+    fn remove(&mut self, path: &Path) {
+        match self {
+            Self::Classify(request) => request.remove(path),
+            Self::Refine(request) => request.remove(path),
+        }
+    }
+}
+
 impl Organizer {
-    fn provider_name(&self, cx: &App) -> &'static str {
+    pub(super) fn provider_name(&self, cx: &App) -> &'static str {
         self.assistant
             .read(cx)
             .provider()
@@ -23,13 +67,10 @@ impl Organizer {
     }
 
     /// 只生成预览，用户核对后才发送。
-    fn prepare_request(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    pub(super) fn prepare_request(&mut self, request: Outgoing, cx: &mut Context<Self>) {
         self.request_error = None;
-        self.request = Some(Request::new(
-            &self.index,
-            &self.scope,
-            paths.iter().map(PathBuf::as_path),
-        ));
+        self.asking = None;
+        self.request = Some(request);
         cx.notify();
     }
 
@@ -43,23 +84,15 @@ impl Organizer {
         self.request_error = None;
         let data_directory = self.data_directory.clone();
         let reply = cx.background_spawn({
-            let prompt = request.prompt();
-            async move { task::run(&*provider, &data_directory, INSTRUCTIONS, prompt).await }
+            let (instructions, prompt) = (request.instructions(), request.prompt());
+            async move { task::run(&*provider, &data_directory, instructions, prompt).await }
         });
         self.asking = Some(cx.spawn(async move |this, cx| {
-            let answers = reply.await.and_then(|reply| request.parse(&reply));
+            let reply = reply.await;
             let _ = this.update(cx, |this, cx| {
                 this.asking = None;
-                match answers {
-                    Ok(answers) => {
-                        this.request = None;
-                        for (path, candidate) in answers {
-                            // 等待期间笔记或范围已改变，回答不再适用。
-                            if candidate.is_current(&this.index, &this.scope, &path) {
-                                this.candidates.insert(path, candidate);
-                            }
-                        }
-                    }
+                match reply.and_then(|reply| this.apply_reply(&request, &reply)) {
+                    Ok(()) => this.request = None,
                     Err(message) => this.request_error = Some(message.into()),
                 }
                 cx.notify();
@@ -68,19 +101,40 @@ impl Organizer {
         cx.notify();
     }
 
+    fn apply_reply(&mut self, request: &Outgoing, reply: &str) -> Result<(), String> {
+        match request {
+            Outgoing::Classify(request) => {
+                for (path, candidate) in request.parse(reply)? {
+                    // 等待期间笔记或范围已改变，回答不再适用。
+                    if candidate.is_current(&self.index, &self.scope, &path) {
+                        self.candidates.insert(path, candidate);
+                    }
+                }
+            }
+            Outgoing::Refine(request) => {
+                let proposal = request.parse(reply)?;
+                if !proposal.is_current(&self.records, &self.rules, &self.scope) {
+                    return Err("等待期间示例、规则或范围已改变，请重新提炼".into());
+                }
+                self.proposal = Some(proposal);
+            }
+        }
+        Ok(())
+    }
+
     /// 待判断一组下的入口；发送前显示全部内容。
     pub(super) fn render_model_entry(
         &self,
         waiting: &[&PathBuf],
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.request.is_some() {
+        if matches!(self.request, Some(Outgoing::Classify(_))) {
             return None;
         }
         let paths: Vec<_> = waiting
             .iter()
             .filter(|path| !self.candidates.contains_key(**path))
-            .take(tenon_core::organize::classify::MAX_ITEMS)
+            .take(classify::MAX_ITEMS)
             .map(|path| (*path).clone())
             .collect();
         (!paths.is_empty()).then(|| {
@@ -89,9 +143,11 @@ impl Organizer {
                 .child(
                     action("ask-model", label)
                         .tooltip("先核对要发送的内容")
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.prepare_request(&paths, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let paths = paths.iter().map(PathBuf::as_path);
+                            let request = classify::Request::new(&this.index, &this.scope, paths);
+                            this.prepare_request(Outgoing::Classify(request), cx);
+                        })),
                 )
                 .into_any_element()
         })
@@ -104,6 +160,7 @@ impl Organizer {
         let problem = request.check().err();
         let rows: Vec<_> = request
             .paths()
+            .iter()
             .map(|path| self.render_item(path, asking, cx))
             .collect();
         let muted = cx.theme().muted_foreground;
@@ -131,7 +188,7 @@ impl Organizer {
                         .bg(cx.theme().muted)
                         .text_xs()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .child(format!("{INSTRUCTIONS}\n\n{}", request.prompt())),
+                        .child(format!("{}\n\n{}", request.instructions(), request.prompt())),
                 )
                 .children(problem.clone().map(|text| div().text_sm().child(text)))
                 .children(

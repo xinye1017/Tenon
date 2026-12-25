@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Collection, Index, identity::file_identity};
+use super::{Collection, Field, Index, Judgment, Note, identity::file_identity};
 use crate::{anchor::Revision, workspace::Workspace};
 
 /// 用户做出的决定。索引重建后仍然保留。
@@ -16,6 +16,23 @@ pub struct Records {
     pub collections: Vec<Collection>,
     /// 用户选择独立保留的疑似重命名，不再询问。
     pub separate: Vec<SuspectedRename>,
+    /// 用户允许用于学习的示例，与归类决定分开。
+    pub examples: Vec<Example>,
+    /// 跳过的问题；依据没有改变时不再询问。
+    pub skipped: BTreeMap<PathBuf, String>,
+}
+
+const MAX_REASON: usize = 300;
+
+/// 示例只保存确认当时的文件名、标题与标签。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Example {
+    pub path: PathBuf,
+    pub revision: Revision,
+    pub outcome: Outcome,
+    pub snippets: Vec<(Field, String)>,
+    /// 用户填写的理由，可以为空。
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +60,11 @@ pub struct SuspectedRename {
     pub revision: Revision,
 }
 
+/// 笔记内容与规则命中情况的摘要。
+fn evidence(note: &Note, judgment: &Judgment) -> String {
+    super::store::digest(&format!("{:?}{judgment:?}", note.revision), 8)
+}
+
 impl Records {
     pub fn outcome(&self, path: &Path) -> Option<&Outcome> {
         self.decisions.get(path).map(|decision| &decision.outcome)
@@ -62,8 +84,53 @@ impl Records {
         true
     }
 
+    /// 撤回决定时，以它为依据的示例一并移除。
     pub fn withdraw(&mut self, path: &Path) {
         self.decisions.remove(path);
+        self.forget_example(path);
+    }
+
+    /// 用户明确允许后，才把已确认的归类作为示例。
+    pub fn learn(&mut self, index: &Index, path: &Path, reason: &str) -> bool {
+        let (Some(note), Some(outcome)) = (index.notes.get(path), self.outcome(path).cloned())
+        else {
+            return false;
+        };
+        self.forget_example(path);
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let snippets = std::iter::once((Field::Filename, name.into_owned()))
+            .chain(
+                note.headings
+                    .iter()
+                    .map(|item| (Field::Heading, item.text.clone())),
+            )
+            .chain(note.tags.iter().map(|item| (Field::Tag, item.text.clone())))
+            .collect();
+        self.examples.push(Example {
+            path: path.to_owned(),
+            revision: note.revision,
+            outcome,
+            snippets,
+            reason: reason.trim().chars().take(MAX_REASON).collect(),
+        });
+        true
+    }
+
+    pub fn forget_example(&mut self, path: &Path) {
+        self.examples.retain(|example| example.path != path);
+    }
+
+    pub fn is_example(&self, path: &Path) -> bool {
+        self.examples.iter().any(|example| example.path == path)
+    }
+
+    pub fn skip(&mut self, path: &Path, note: &Note, judgment: &Judgment) {
+        self.skipped
+            .insert(path.to_owned(), evidence(note, judgment));
+    }
+
+    pub fn is_skipped(&self, path: &Path, note: &Note, judgment: &Judgment) -> bool {
+        self.skipped.get(path) == Some(&evidence(note, judgment))
     }
 
     /// 决定仍在，但笔记已经消失、无法读取或不再授权。
@@ -96,6 +163,14 @@ impl Records {
     pub(super) fn rename(&mut self, from: &Path, to: &Path) {
         if let Some(decision) = self.decisions.remove(from) {
             self.decisions.insert(to.to_owned(), decision);
+        }
+        if let Some(skipped) = self.skipped.remove(from) {
+            self.skipped.insert(to.to_owned(), skipped);
+        }
+        for example in &mut self.examples {
+            if example.path == from {
+                example.path = to.to_owned();
+            }
         }
         for collection in &mut self.collections {
             for members in [&mut collection.added, &mut collection.removed] {
