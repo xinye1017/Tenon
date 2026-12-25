@@ -137,6 +137,10 @@ pub trait AgentProvider: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
     fn capabilities(&self) -> Capabilities;
+    /// 安装或升级所用程序的命令，由用户自行运行。
+    fn install_command(&self) -> Option<&'static str> {
+        None
+    }
     /// 可能启动外部程序查询版本，应在后台线程调用。
     fn detect(&self) -> Detection;
     /// 启动会话线程后立即返回；连接结果通过事件报告。

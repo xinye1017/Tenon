@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+        Disableable as _, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
@@ -349,35 +349,37 @@ impl Organizer {
     }
 
     pub(super) fn render_data(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(section("整理数据"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("保存在 {}", self.store.directory().display())),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        action("export", "复制为 JSON")
-                            .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                    )
-                    .child(
-                        action(
-                            "clear",
-                            if self.clearing {
-                                "再按一次清除"
+        v_flex().w_full().gap_1().child(section("整理数据")).child(
+            h_flex()
+                .gap_1()
+                .child(
+                    action("open-data", "打开本机整理数据目录")
+                        .link()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let directory = this.store.directory();
+                            if directory.is_dir() {
+                                cx.open_with_system(directory);
                             } else {
-                                "清除"
-                            },
-                        )
-                        .tooltip("清除本工作区的范围、决定与集合，不影响笔记")
-                        .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-                    ),
-            )
+                                cx.emit(OrganizerEvent::Failed("还没有整理数据".into()));
+                            }
+                        })),
+                )
+                .child(
+                    action("export", "复制为 JSON")
+                        .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                )
+                .child(
+                    action(
+                        "clear",
+                        if self.clearing {
+                            "再按一次清除"
+                        } else {
+                            "清除"
+                        },
+                    )
+                    .tooltip("清除本工作区的范围、决定与集合，不影响笔记")
+                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                ),
+        )
     }
 }

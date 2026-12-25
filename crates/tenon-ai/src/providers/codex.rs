@@ -64,6 +64,10 @@ impl AgentProvider for CodexProvider {
         }
     }
 
+    fn install_command(&self) -> Option<&'static str> {
+        Some("npm install -g @openai/codex@latest")
+    }
+
     fn detect(&self) -> Detection {
         super::detect(
             self.executable(),

@@ -1404,8 +1404,9 @@ fn one_question_at_a_time_leads_to_a_draft_that_changes_nothing(cx: &mut TestApp
     });
     let store = tenon_core::organize::Store::new(app.data.path(), &workspace);
 
-    // 回答只确认被问的一篇，学习需要另外允许。
+    // 取消勾选后，回答只确认被问的一篇，学习需要另外允许。
     assert!(app.has("organizer/question"));
+    app.click("organizer/also-learn");
     app.click("organizer/answer/计算机网络");
     let records = store.records().unwrap();
     assert_eq!((records.decisions.len(), records.examples.len()), (1, 0));
@@ -1450,9 +1451,10 @@ fn drafts_are_enabled_once_and_can_be_rolled_back(cx: &mut TestAppContext) {
         view.session.as_ref().unwrap().workspace.clone()
     });
     let store = tenon_core::organize::Store::new(app.data.path(), &workspace);
-    // 首问 U1；回答并允许学习。
+    // 首问 U1；默认同时作为学习示例。
     app.click("organizer/answer/计算机网络");
-    app.click("organizer/learn");
+    assert!(!app.has("organizer/learn"));
+    assert_eq!(store.records().unwrap().examples.len(), 1);
     app.click("organizer/rules");
     app.click("organizer/draft");
     assert!(app.has("organizer/change/收件箱\\U2.md"));
@@ -1912,4 +1914,50 @@ fn matches_stop_in_the_upper_third(cx: &mut TestAppContext) {
     app.settle();
     let top = app.top_of("与枚举方法相比").unwrap();
     assert!((150. ..300.).contains(&top), "{top}");
+}
+
+#[gpui_kit::test]
+fn the_start_button_needs_no_scrolling_and_the_tree_returns(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    let vault = app.data.path().join("vault");
+    for number in 0..60 {
+        fs::create_dir(vault.join(format!("文件夹{number:02}"))).unwrap();
+    }
+    let shown = |app: &mut App| {
+        app.view
+            .read_with(app.cx, |view, _| {
+                view.layout.arrange(view.width, &view.settings)
+            })
+            .tree
+    };
+    assert_eq!(shown(&mut app), Display::Hidden);
+    app.click("toggle-organizer");
+    assert_eq!(shown(&mut app), Display::Docked);
+    app.click("toggle-organizer");
+    app.settle();
+    assert!(app.bounds("organizer/start").bottom() <= px(800.));
+
+    // 同一文件夹不能既是来源又是目标。
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/start");
+    let workspace = app.view.read_with(app.cx, |view, _| {
+        view.session.as_ref().unwrap().workspace.clone()
+    });
+    let scope = tenon_core::organize::Store::new(app.data.path(), &workspace)
+        .scope()
+        .unwrap();
+    assert_eq!((scope.sources.len(), scope.targets.len()), (1, 1));
+}
+
+#[gpui_kit::test]
+fn a_missing_agent_offers_the_command_to_install_it(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.click("assistant/copy-install");
+    assert_eq!(app.copied(""), "npm install -g @openai/codex@latest");
+    assert!(app.has("assistant/choose-executable"));
 }

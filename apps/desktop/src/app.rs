@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    layout::{ASSISTANT_RANGE, Arrangement, Display, Layout, Panel, READING_MIN, TREE_RANGE},
+    layout::{ASSISTANT_RANGE, Arrangement, Display, Layout, Panel, READING_MIN, TREE_RANGE, View},
     themes::{self, Themes, ThemesEvent},
 };
 use gpui_kit::{
@@ -291,6 +291,15 @@ impl Tenon {
                 AssistantEvent::ProviderSelected(id) => {
                     this.settings.provider = (*id).to_owned();
                     this.save_settings(cx);
+                }
+                AssistantEvent::ExecutableChosen(id, path) => {
+                    this.settings
+                        .executables
+                        .insert((*id).to_owned(), path.clone());
+                    this.save_settings(cx);
+                    let providers = providers(&this.settings);
+                    this.assistant
+                        .update(cx, |assistant, cx| assistant.set_providers(providers, cx));
                 }
                 AssistantEvent::OpenReference(anchor) => {
                     this.open_reference((**anchor).clone(), window, cx);
@@ -1695,6 +1704,15 @@ impl Render for Tenon {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
+        self.layout.enter(if self.on_home() {
+            View::Reading
+        } else if self.playground_visible {
+            View::Playground
+        } else if self.organizing {
+            View::Organizer
+        } else {
+            View::Reading
+        });
         let shown = if self.on_home() {
             Arrangement::default()
         } else {

@@ -66,6 +66,10 @@ impl AgentProvider for ClaudeProvider {
         }
     }
 
+    fn install_command(&self) -> Option<&'static str> {
+        Some("npm install -g @agentclientprotocol/claude-agent-acp@latest")
+    }
+
     fn detect(&self) -> Detection {
         super::detect(
             self.executable(),
