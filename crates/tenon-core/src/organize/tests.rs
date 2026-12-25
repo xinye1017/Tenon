@@ -807,3 +807,65 @@ fn recovery_is_rehearsed_without_touching_files() {
     fs::remove_file(&to).unwrap();
     assert_eq!(item.observe(&vault.workspace), Recovery::Hold);
 }
+
+/// 用 `--release -- --ignored --nocapture` 运行，结果记录在 `docs/performance.md`。
+#[test]
+#[ignore = "一万篇笔记的耗时测量"]
+fn ten_thousand_notes() {
+    let mut vault = Vault::new();
+    for number in 0..10_000 {
+        let text = format!("# 第 {number} 篇 接收窗口\n\n[[第 {}]] #网络\n", number + 1);
+        fs::write(vault.path(&format!("收件箱/第 {number}.md")), text).unwrap();
+    }
+    let time = |name: &str, run: &mut dyn FnMut()| {
+        let start = std::time::Instant::now();
+        run();
+        println!("{name}: {:?}", start.elapsed());
+    };
+    time("首次扫描", &mut || vault.scan());
+    assert!(vault.index.notes.len() > 10_000);
+    let rules = sample_rules("rules-r2.json");
+    let mut judgments = Judgments::default();
+    time("首次判断", &mut || {
+        judgments.refresh(&vault.index, &rules, &vault.scope);
+    });
+    fs::write(vault.path("收件箱/第 1.md"), "# 已修改\n").unwrap();
+    time("改一篇后扫描", &mut || vault.scan());
+    let mut judged = 0;
+    time("改一篇后判断", &mut || {
+        judged = judgments.refresh(&vault.index, &rules, &vault.scope);
+    });
+    assert_eq!(judged, 1);
+    let cancelled = AtomicBool::new(false);
+    let mut seen = 0;
+    time("扫描中取消", &mut || {
+        let index = Index::scan(
+            &vault.workspace,
+            &vault.scope,
+            &Index::default(),
+            &cancelled,
+            |progress| {
+                seen = progress.scanned;
+                if seen >= 100 {
+                    cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        );
+        assert!(index.is_none());
+    });
+    assert!(seen < 10_000);
+    for number in 0..100 {
+        let path = note(&format!("第 {number}"));
+        vault.records.confirm(&vault.index, &path, target("算法"));
+    }
+    time("一百篇的整理计划", &mut || {
+        assert_eq!(plan(&vault, |_| true).items.len(), 100);
+    });
+    time("选题", &mut || {
+        assert!(
+            Round::default()
+                .next(&vault.index, &vault.records, &judgments)
+                .is_some()
+        );
+    });
+}

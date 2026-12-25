@@ -46,6 +46,20 @@ Tenon 是本地 Markdown 阅读器，可以就正在阅读的内容向本机的 
 
 在 `%APPDATA%\Tenon\settings.toml` 中设置 `interactive_blocks = false` 并重新启动，可以全部显示为代码块。
 
+## 整理
+
+点击工具栏的“整理”。Tenon 只读取你选择的范围，决定保存在本机应用数据目录；笔记文件不会被移动或修改。
+
+1. **范围**：选择来源（例如收件箱）与已有的目标文件夹，再点击“开始”。没有选择的文件夹不会读取。
+2. **笔记**：回答一个问题，或直接为笔记选择去向。归类只是记录。点击“用于学习”后，它才成为改进规则的示例。
+3. **规则**：在本机由示例生成草稿，查看会改变哪些建议，再决定是否启用。与已确认的归类冲突时不能启用。可以停用规则或回退到上一版。
+4. **集合**：按文件夹、标签、标题或归类状态查看笔记，同一篇可以出现在多个集合中。
+5. **计划**：检查已确认的笔记移动后，哪些链接会失效。本版本不会移动文件。
+
+“请 Codex 判断”和“请 Codex 提炼”会先显示将要发送的全部内容；只有点击“发送”后才会发出。
+
+在“集合”页可以把整理数据复制为 JSON，或清除本工作区的整理数据。
+
 ## 主题
 
 工具栏的调色板可以切换主题、导入或导出 TOML 文件，以及为当前主题创建可编辑的副本。保存主题文件后立即生效；文件有错误时，界面保留上一个可用的主题并显示错误位置。
@@ -80,14 +94,18 @@ tenon agents list
 tenon markdown check <文件> [--workspace <文件夹>]
 tenon theme validate <主题.toml>
 tenon ui capabilities
-tenon skills path
+tenon skills path [tenon-markdown | tenon-organize]
+tenon rules validate <规则.json>
+tenon rules evaluate <规则.json> --cases <用例.json>
 ```
+
+`rules evaluate` 用离线用例评估规则，分别列出示例与独立留出的结果。它只读取这两个文件，不会启用规则。
 
 除 `skills path` 外都支持 `--json`。退出码：0 通过，1 发现问题，2 参数错误或无法读取。
 
 ## 在其他 Agent 中使用 Skill
 
-Tenon 启动的 Agent 已包含 `tenon-markdown` Skill。要在单独运行的 Codex 或 Claude Code 中使用，请自行复制；Tenon 不会改动它们的配置：
+Tenon 启动的 Agent 已包含 `tenon-markdown` Skill。要在单独运行的 Codex 或 Claude Code 中使用，请自行复制；Tenon 不会改动它们的配置。编写整理规则的 `tenon-organize` 也可以这样复制，把命令改为 `tenon skills path tenon-organize`：
 
 ```powershell
 Copy-Item (tenon skills path) "$HOME\.agents\skills\" -Recurse   # Codex

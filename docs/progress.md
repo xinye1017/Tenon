@@ -24,6 +24,13 @@
 | P3-4 生成入口与试验区 | 完成 | 自动项通过；真实 Provider NOT RUN |
 | P3-5 验收 | 自动项完成 | **未完整通过**：滚动帧间隔为 FAIL，人工体验为 NOT RUN（V6） |
 | P4-0 整理样本与权限 | 完成 | 通过 |
+| P4-1 范围、索引、归类与集合 | 完成 | 通过 |
+| P4-2 规则与待判断队列 | 完成 | 自动项通过；真实模型分类为 NOT RUN（V7） |
+| P4-3 提问与规则草稿 | 完成 | 自动项通过；真实模型提炼为 NOT RUN（V7） |
+| P4-4 回测、预览与启用 | 完成 | 自动项通过；真实模型核对说明为 NOT RUN（V7） |
+| P4-5a 只读整理计划 | 完成 | 通过 |
+| P4-5b 真实文件移动 | **未实现** | 等待用户明确授权 |
+| P4-6 只读版验收 | 自动项完成 | **未完整通过**：真实模型与人工体验为 NOT RUN（V7） |
 
 用户决定：
 
@@ -41,6 +48,7 @@
 | V4 | 真实 Agent 按 Skill 生成笔记与主题 | `docs/manual-checklist.md` D 节 |
 | V5 | Phase 02 布局、输入法、真实问答与演示、离线复制 | `docs/manual-checklist.md` E 节 |
 | V6 | Phase 03 键盘操作、答案保护、真实回答转入试验区、离线修改 | `docs/manual-checklist.md` F 节 |
+| V7 | Phase 04 范围、真实分类与提炼、启用规则、重命名与计划 | `docs/manual-checklist.md` G 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
 ## M0（2026-12-25）
@@ -878,3 +886,37 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 ### P4-6 接手入口
 
 - 只读交付：分类 Skill、`tenon rules validate` 与 `tenon rules evaluate`、整体验收。
+
+## P4-6（2026-12-25）
+
+**交付的是只读版，不含受控移动。**
+
+| 结论 | 结果 |
+|---|---|
+| 只读整理 | 自动项通过；人工体验为 NOT RUN（V7） |
+| 真实分类与规则提炼 | **NOT RUN**：需要登录（V7） |
+| 受控移动（P4-5b） | **未授权，未交付** |
+
+### 交付
+
+- `skills/tenon-organize`：整理规则的 Skill 与可运行的示例
+- `apps/cli`：`tenon rules validate`、`tenon rules evaluate`、`tenon skills path tenon-organize`
+- `crates/tenon-core/src/organize/evaluate.rs`：示例与独立留出分开评估；缺少留出或留出与示例相同时报错
+- `docs/user-guide.md` 整理一节、`docs/manual-checklist.md` G 节、`docs/performance.md`
+
+### 自动验证
+
+| 编号 | 结果 | 说明 |
+|---|---|---|
+| A1 范围和身份 | PASS | 运行时改名核验、离线疑似、多份副本、未授权目录不读取。丢失事件时重新扫描，没有单独测试 |
+| A2 规则 | PASS | R1、R2 与反例的留出结果和任务书一致；缺少留出集时明确失败 |
+| A3 选样 | PASS | 首问 U1；提问只出现在整理页 |
+| A4 规则启用 | PASS | 预览后归类改变，草稿不能启用；撤回示例不停用规则；可以回退 |
+| A5 文件移动 | 预演 PASS，真实移动 **NOT RUN** | 没有移动代码，因此没有测试写入失败、登记中断与撤销 |
+| A6 只读与负载 | PASS | 一万篇的扫描、取消、单篇更新与内存见 `docs/performance.md`；首屏时间没有测量 |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | 173 项通过，9 项按设计忽略 |
+
+### 下一入口
+
+- 按 `docs/manual-checklist.md` 完成登录与真机验收。
+- P4-5b 需要用户明确批准，并先修改 `AGENTS.md` 的只读约束。

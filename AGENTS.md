@@ -16,7 +16,7 @@
 ## 1. 项目定位与当前阶段
 - **项目**：Tenon（榫）— 本地优先、AI 原生的个人知识工作台（Windows x64 首发）。
 - **技术栈**：Pure Rust + GPUI（优先复用 `gpui-kit`）+ TOML 主题 + 本地 Agent（Codex App Server / Claude Agent ACP）。
-- **当前阶段**：`Phase 04 — 知识组织（只读）`，任务书 `docs/phase-04-knowledge-organization.md`。Phase 01–03 的自动项已完成（滚动帧间隔在虚拟机上未达标），登录与真机验收待用户完成。P4-5b（真实文件移动）未获授权，禁止实现。
+- **当前阶段**：Phase 01–04 的只读交付与自动项已完成（滚动帧间隔在虚拟机上未达标），等待用户完成登录与真机验收；步骤见 `docs/manual-checklist.md`。P4-5b（真实文件移动）未获授权，禁止实现。
 - **进度追踪**：每次开始与结束任务前，必须读写 `docs/progress.md`。
 
 ## 2. 不可违背的红线（Hard Constraints）

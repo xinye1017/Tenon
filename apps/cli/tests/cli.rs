@@ -75,3 +75,48 @@ fn every_supported_component_has_a_bundled_example() {
         assert_eq!(json(&note)["issues"], serde_json::json!([]), "{file}");
     }
 }
+
+#[test]
+fn rules_are_evaluated_on_an_independent_holdout() {
+    let evaluate =
+        |rules: &str, cases: &str| tenon(&["rules", "evaluate", rules, "--cases", cases, "--json"]);
+    let cases = "fixtures/organize/cases.json";
+    let passed = evaluate("fixtures/organize/rules-r2.json", cases);
+    assert_eq!(passed.status.code(), Some(0));
+    assert_eq!(json(&passed)["holdout"]["suggested"], 3);
+    // 只输出编号与计数。
+    assert!(!String::from_utf8_lossy(&passed.stdout).contains("子串"));
+    let failed = evaluate("fixtures/organize/rules-overreach.json", cases);
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(json(&failed)["holdout"]["wrong"], 1);
+
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("cases.json");
+    let mut value: Value =
+        serde_json::from_str(&fs::read_to_string(Path::new(ROOT).join(cases)).unwrap()).unwrap();
+    value["holdout"] = serde_json::json!([]);
+    fs::write(&file, value.to_string()).unwrap();
+    let missing = evaluate("fixtures/organize/rules-r2.json", file.to_str().unwrap());
+    assert_eq!(missing.status.code(), Some(2));
+
+    let invalid = tenon(&["rules", "validate", cases, "--json"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert_eq!(json(&invalid)["valid"], false);
+}
+
+#[test]
+fn the_organize_skill_ships_working_examples() {
+    let output = tenon(&["skills", "path", "tenon-organize"]);
+    let skill = String::from_utf8(output.stdout).unwrap();
+    let examples = Path::new(skill.trim()).join("examples");
+    let example = |name: &str| examples.join(name).to_str().unwrap().to_owned();
+    let output = tenon(&[
+        "rules",
+        "evaluate",
+        &example("rules.json"),
+        "--cases",
+        &example("cases.json"),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0));
+}
