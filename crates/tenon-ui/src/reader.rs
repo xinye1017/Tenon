@@ -500,7 +500,11 @@ pub fn outline_button(reader: &Entity<Reader>, cx: &App) -> Button {
         })
 }
 
-fn copy_code_button(block: &CodeBlock, _: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+pub(crate) fn copy_code_button(
+    block: &CodeBlock,
+    _: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     let code = block.code();
     h_flex()
         .gap_1()

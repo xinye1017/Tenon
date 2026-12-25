@@ -6525,6 +6525,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenon-ai"
+version = "0.1.0-alpha"
+dependencies = [
+ "async-channel",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tenon-core"
 version = "0.1.0-alpha"
 dependencies = [
@@ -6547,6 +6559,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "gpui-kit",
+ "tenon-ai",
  "tenon-core",
  "tenon-ui",
 ]
@@ -6556,6 +6569,7 @@ name = "tenon-ui"
 version = "0.1.0-alpha"
 dependencies = [
  "gpui-kit",
+ "tenon-ai",
  "tenon-core",
 ]
 

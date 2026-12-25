@@ -9,6 +9,7 @@ version = "0.1.0-alpha"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+tenon-ai = { path = "crates/tenon-ai" }
 tenon-core = { path = "crates/tenon-core" }
 tenon-ui = { path = "crates/tenon-ui" }
 anyhow = "1"
