@@ -458,6 +458,7 @@ impl Organizer {
                                             let request = classify::Request::new(
                                                 &this.index,
                                                 &this.scope,
+                                                &this.recall(),
                                                 &text,
                                                 paths,
                                             );

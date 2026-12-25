@@ -5,7 +5,11 @@ use std::{
 
 use serde::Deserialize;
 
-use super::{Evidence, Field, Index, Scope};
+use super::{
+    Evidence, Index, Recall, Scope,
+    decide::{Value, values},
+    recall::MAX_CANDIDATES,
+};
 use crate::anchor::Revision;
 
 pub const MAX_ITEMS: usize = 20;
@@ -30,7 +34,9 @@ pub struct Request {
 struct Item {
     path: PathBuf,
     revision: Revision,
-    snippets: Vec<(Field, String, Option<std::ops::Range<usize>>)>,
+    snippets: Vec<Value>,
+    /// 为这一篇选出的候选类别。
+    candidates: Vec<String>,
 }
 
 /// 经过检查的模型回答。仅供用户参考，不会自动确认。
@@ -67,6 +73,7 @@ impl Request {
     pub fn new<'a>(
         index: &Index,
         scope: &Scope,
+        recall: &Recall,
         guidance: &str,
         paths: impl IntoIterator<Item = &'a Path>,
     ) -> Self {
@@ -74,19 +81,11 @@ impl Request {
             .into_iter()
             .filter_map(|path| {
                 let note = index.notes.get(path)?;
-                let name = path.file_stem()?.to_string_lossy().into_owned();
-                let mentions = |field, items: &[super::index::Mention]| {
-                    items
-                        .iter()
-                        .map(|item| (field, item.text.clone(), Some(item.range.clone())))
-                        .collect::<Vec<_>>()
-                };
-                let mut snippets = vec![(Field::Filename, name, None)];
-                snippets.extend(mentions(Field::Heading, &note.headings));
-                snippets.extend(mentions(Field::Tag, &note.tags));
+                let snippets = values(path, note);
                 Some(Item {
                     path: path.to_owned(),
                     revision: note.revision,
+                    candidates: recall.candidates(&snippets, MAX_CANDIDATES),
                     snippets,
                 })
             })
@@ -106,6 +105,18 @@ impl Request {
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.items.iter().map(|item| item.path.as_path())
+    }
+
+    /// 发送的候选数与目标总数。
+    pub fn candidates(&self) -> (usize, usize) {
+        (self.offered().count(), self.targets.len())
+    }
+
+    /// 任何一篇的候选都提供给模型。
+    fn offered(&self) -> impl Iterator<Item = &(String, String)> {
+        self.targets
+            .iter()
+            .filter(|(id, _)| self.items.iter().any(|item| item.candidates.contains(id)))
     }
 
     pub fn remove(&mut self, path: &Path) {
@@ -139,8 +150,7 @@ impl Request {
             })
             .collect();
         let targets: Vec<_> = self
-            .targets
-            .iter()
+            .offered()
             .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
             .collect();
         let data =
@@ -197,7 +207,7 @@ impl Request {
                 return reply.target.is_none().then_some(Answer::Abstain);
             }
             let target = reply.target.clone()?;
-            if !self.targets.iter().any(|(id, _)| *id == target) || reply.evidence.is_empty() {
+            if !self.offered().any(|(id, _)| *id == target) || reply.evidence.is_empty() {
                 return None;
             }
             let evidence = reply

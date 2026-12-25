@@ -302,6 +302,23 @@ impl fmt::Display for EvaluationReport {
                 writeln!(formatter, "  误分：{}", case.id)?;
             }
         }
+        let recall = &self.evaluation.recall;
+        if recall.categories > recall.limit {
+            writeln!(
+                formatter,
+                "候选召回（留出）：{}/{}，{} 个类别中平均给出 {:.1} 个候选",
+                recall.found,
+                recall.total,
+                recall.categories,
+                recall.offered as f64 / recall.total.max(1) as f64
+            )?;
+        } else {
+            writeln!(
+                formatter,
+                "候选召回：只有 {} 个类别，没有筛选",
+                recall.categories
+            )?;
+        }
         write!(formatter, "{}", if self.passed { "通过" } else { "未通过" })
     }
 }
