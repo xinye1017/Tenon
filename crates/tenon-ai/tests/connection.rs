@@ -20,6 +20,18 @@ fn echo_agent() -> Command {
     command
 }
 
+/// 内核异步终止 Job 中的进程，输出关闭可能略早于进程退出。
+fn all_exit(pids: &[u32]) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pids.iter().any(|pid| is_process_running(*pid)) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 #[test]
 fn exchanges_lines_and_exits_when_stdin_closes() {
     let (sender, inputs) = sync_channel(16);
@@ -42,7 +54,7 @@ fn exchanges_lines_and_exits_when_stdin_closes() {
         inputs.recv_timeout(Duration::from_secs(10)),
         Ok(Input::Closed)
     ));
-    assert!(pids.iter().all(|pid| !is_process_running(*pid)));
+    assert!(all_exit(&pids));
 }
 
 #[test]
@@ -62,5 +74,5 @@ fn a_hanging_agent_is_terminated_after_the_timeout() {
         inputs.recv_timeout(Duration::from_secs(10)),
         Ok(Input::Closed)
     ));
-    assert!(pids.iter().all(|pid| !is_process_running(*pid)));
+    assert!(all_exit(&pids));
 }
