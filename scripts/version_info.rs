@@ -4,7 +4,7 @@ fn embed_version_info(file_name: &str) {
     use std::{env, fs, path::PathBuf};
 
     println!("cargo:rerun-if-changed=../../scripts/version_info.rs");
-    println!("cargo:rerun-if-changed=../../assets/tenon.ico");
+    println!("cargo:rerun-if-changed=../../assets/brand/tenon.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -15,7 +15,7 @@ fn embed_version_info(file_name: &str) {
     let version = variable("CARGO_PKG_VERSION");
     let description = variable("CARGO_PKG_DESCRIPTION");
     let icon = PathBuf::from(variable("CARGO_MANIFEST_DIR"))
-        .join("../../assets/tenon.ico")
+        .join("../../assets/brand/tenon.ico")
         .display()
         .to_string()
         .replace('\\', "/");
