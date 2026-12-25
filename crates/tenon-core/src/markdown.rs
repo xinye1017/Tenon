@@ -11,8 +11,8 @@ use crate::{
     Result,
     anchor::{DocumentId, Revision},
     document::read_document,
-    interactive::display_limit_in,
-    links::{WIKI_SCHEME, is_image, resolve_image},
+    interactive::{display_limit_in, is_closed},
+    links::{Listing, WIKI_SCHEME, is_image, resolve_image_in},
     workspace::Workspace,
 };
 
@@ -151,7 +151,8 @@ impl Document {
                 ..Self::default()
             }
         } else {
-            Self::prepare(source, |url| resolve_image(workspace, path, url))
+            let files = Listing::new(workspace);
+            Self::prepare(source, |url| resolve_image_in(&files, workspace, path, url))
         };
         document.id = DocumentId {
             workspace: workspace.root().to_owned(),
@@ -171,6 +172,7 @@ impl Document {
             definitions: HashMap::new(),
             replacements: Vec::new(),
             images: HashMap::new(),
+            rejected: HashMap::new(),
         };
         let tree = parse(&source);
         if let Some(tree) = &tree {
@@ -293,8 +295,104 @@ impl Document {
     }
 }
 
-/// 解析选项必须与阅读器一致。
+/// 与整篇解析的结果相同。
+///
+/// 解析器处理表格的时间随单次输入中的单元格总数平方增长，因此长文档分段解析。
 pub(crate) fn parse(source: &str) -> Option<Node> {
+    parse_in_pieces(source).or_else(|| parse_whole(source))
+}
+
+const PIECE_BYTES: usize = 8 * 1024;
+
+fn parse_in_pieces(source: &str) -> Option<Node> {
+    // 链接与脚注的定义对整篇生效。
+    if source.len() <= PIECE_BYTES || source.contains("]:") {
+        return None;
+    }
+    let mut merged: Option<Node> = None;
+    let (mut start, mut lines) = (0, 0);
+    while start < source.len() {
+        let end = piece_end(source, start)?;
+        let piece = &source[start..end];
+        let mut tree = parse_whole(piece)?;
+        if end < source.len() && ends_inside_fence(&tree, piece) {
+            return None;
+        }
+        shift(&mut tree, start, lines);
+        match &mut merged {
+            None => merged = Some(tree),
+            Some(root) => {
+                if let (Some(whole), Some(added)) = (root.position_mut(), tree.position()) {
+                    whole.end = added.end.clone();
+                }
+                root.children_mut()?.append(tree.children_mut()?);
+            }
+        }
+        lines += piece.matches('\n').count();
+        start = end;
+    }
+    merged
+}
+
+/// 空行之后、行首为普通文字、标题或表格的位置，此前的列表与引用必然已经结束。
+fn piece_end(source: &str, start: usize) -> Option<usize> {
+    let mut offset = start;
+    let mut after_blank = false;
+    let mut front_matter = match &source[start..] {
+        rest if start == 0 && rest.starts_with("---") => Some("---"),
+        rest if start == 0 && rest.starts_with("+++") => Some("+++"),
+        _ => None,
+    };
+    for line in source[start..].split_inclusive('\n') {
+        let text = line.trim_end();
+        if let Some(fence) = front_matter {
+            if offset > start && text == fence {
+                front_matter = None;
+            }
+        } else if after_blank
+            && offset - start >= PIECE_BYTES
+            && text.starts_with(|first: char| first == '#' || first == '|' || first.is_alphabetic())
+        {
+            return Some(offset);
+        }
+        after_blank = text.is_empty();
+        offset += line.len();
+    }
+    // 没有结束的 Front Matter 会按普通内容解析。
+    front_matter.is_none().then_some(source.len())
+}
+
+fn ends_inside_fence(tree: &Node, source: &str) -> bool {
+    let mut last = tree;
+    while let Some(child) = last.children().and_then(|children| children.last()) {
+        last = child;
+    }
+    let (Node::Code(_) | Node::Math(_)) = last else {
+        return false;
+    };
+    let Some(block) = range(last).map(|range| &source[range]) else {
+        return true;
+    };
+    match last {
+        Node::Code(_) => block.starts_with(['`', '~']) && !is_closed(block),
+        _ => block.lines().count() < 2 || !block.trim_end().ends_with("$$"),
+    }
+}
+
+fn shift(node: &mut Node, offset: usize, lines: usize) {
+    if let Some(position) = node.position_mut() {
+        for point in [&mut position.start, &mut position.end] {
+            point.offset += offset;
+            point.line += lines;
+        }
+    }
+    for child in node.children_mut().into_iter().flatten() {
+        shift(child, offset, lines);
+    }
+}
+
+/// 解析选项必须与阅读器一致。
+fn parse_whole(source: &str) -> Option<Node> {
     let mut options = ParseOptions::gfm();
     options.constructs.frontmatter = true;
     options.constructs.math_text = true;
@@ -310,9 +408,30 @@ struct Rewriter<'a> {
     definitions: HashMap<String, String>,
     replacements: Vec<(Range<usize>, String)>,
     images: HashMap<String, PathBuf>,
+    rejected: HashMap<String, &'static str>,
 }
 
 impl Rewriter<'_> {
+    /// 同一张图片可能出现多次，只检查一次。
+    fn image(&mut self, url: &str) -> Result<(), &'static str> {
+        if self.images.contains_key(url) {
+            return Ok(());
+        }
+        if let Some(reason) = self.rejected.get(url) {
+            return Err(reason);
+        }
+        match (self.resolve_image)(url) {
+            Ok(path) => {
+                self.images.insert(url.to_owned(), path);
+                Ok(())
+            }
+            Err(reason) => {
+                self.rejected.insert(url.to_owned(), reason);
+                Err(reason)
+            }
+        }
+    }
+
     fn collect_definitions(&mut self, node: &Node) {
         if let Node::Definition(definition) = node {
             self.definitions
@@ -355,11 +474,8 @@ impl Rewriter<'_> {
 
     fn check_image(&mut self, node: &Node, url: &str, alt: &str) {
         let Some(range) = range(node) else { return };
-        match (self.resolve_image)(url) {
-            Ok(path) => {
-                self.images.insert(url.to_owned(), path);
-            }
-            Err(reason) => self.replacements.push((range, placeholder(reason, alt))),
+        if let Err(reason) = self.image(url) {
+            self.replacements.push((range, placeholder(reason, alt)));
         }
     }
 
@@ -390,11 +506,8 @@ impl Rewriter<'_> {
             let file = target.split('#').next().unwrap_or(target);
             let start = open - usize::from(embedded);
             let replacement = if embedded && is_image(Path::new(file)) {
-                match (self.resolve_image)(&url) {
-                    Ok(path) => {
-                        self.images.insert(url.clone(), path);
-                        format!("![{}]({url})", escape(file))
-                    }
+                match self.image(&url) {
+                    Ok(()) => format!("![{}]({url})", escape(file)),
                     Err(reason) => placeholder(reason, file),
                 }
             } else {
@@ -666,5 +779,70 @@ mod tests {
         assert_eq!(slugs, [(1, "标题-a"), (2, "b"), (2, "b-1")]);
         assert_eq!(document.heading("标题 A!").unwrap().level, 1);
         assert_eq!(document.heading("上级#B").unwrap().slug, "b");
+    }
+
+    #[test]
+    fn parsing_in_pieces_gives_the_same_tree() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let mut fixtures = Vec::new();
+        let mut pending = vec![root];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "md") {
+                    fixtures.extend(read_document(&path));
+                }
+            }
+        }
+        let long = "填充 *文字* 与 `代码`。\n\n".repeat(260);
+        let table = "| 甲 | 乙 |\n|---|---|\n| 1 | **2** |\n";
+        let samples = [
+            "- 项目\n\n  续行\n\n",
+            "- 项目\n\n  ```\n  没有结束\n\n",
+            "> 引用\n惰性续行\n\n",
+            "1. 甲\n\n\n2. 乙\n\n",
+            "```\n代码\n\n# 不是标题\n\n",
+            "~~~\n代码\n\n# 不是标题\n~~~\n\n",
+            "$$\nx\n\n# 不是标题\n\n",
+            "$$\nx\n\n# 不是标题\n$$\n\n",
+            "    缩进代码\n\n",
+            "[^1] 与 [名]\n\n",
+            table,
+        ];
+        for sample in &fixtures {
+            let text = format!("{long}{sample}\n\n{long}{sample}");
+            assert_eq!(parse(&text), parse_whole(&text), "{sample}");
+        }
+        for sample in samples {
+            for text in [
+                format!("{long}{sample}\n\n{long}{sample}"),
+                format!("{sample}\n\n{long}{table}\n\n# 标题\n\n{long}"),
+                format!("---\na: 1\n\nb: 2\n{long}---\n\n{sample}\n\n{long}"),
+                format!("---\n\n{long}{sample}\n\n{long}"),
+                format!("[名]: a.md\n\n{long}{sample}\n\n{long}"),
+            ] {
+                for text in [text.replace('\n', "\r\n"), text] {
+                    assert_eq!(parse(&text), parse_whole(&text), "{sample}");
+                }
+            }
+        }
+        assert!(parse_in_pieces(&long).is_some());
+    }
+
+    #[test]
+    fn a_repeated_image_is_checked_once() {
+        let checked = std::cell::Cell::new(0);
+        let document = Document::prepare("![](a.png) ![[b.png]]\n\n".repeat(50), |url| {
+            checked.set(checked.get() + 1);
+            if url == "a.png" {
+                Ok("a.png".into())
+            } else {
+                Err("找不到图片")
+            }
+        });
+        assert_eq!(checked.get(), 2);
+        assert_eq!(document.display.matches("找不到图片").count(), 50);
     }
 }
