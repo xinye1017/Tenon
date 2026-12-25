@@ -1315,3 +1315,11 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 
 - 按 `docs/manual-checklist.md` 完成登录与真机验收。
 - P4-5b 需要用户明确批准，并先修改 `AGENTS.md` 的只读约束。
+
+## 2026-12-26 README 与实机截图
+
+- 基于 main `5365cf0` 编写英文 README，附中文入口。用 [#54 的 Windows 便携包](https://github.com/xinye1017/Tenon/actions/runs/51777528833) 运行合成笔记，截取主页、阅读器、对照和整理页，见 `docs/assets/`。包的 SHA-256 已核对，源码树与合并版本一致。
+- PASS：Edge 本地预览、Mermaid 渲染、图片与链接检查。`tenon rules evaluate fixtures/organize/rules-r2.json --cases fixtures/organize/cases.json` 得到 3 条正确建议、2 条弃权。
+- PASS：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo build --release --locked`、[main Windows CI](https://github.com/xinye1017/Tenon/actions/runs/51812947656)。
+- 本地 FAIL：`cargo test --workspace --locked` 首次受 Claude 环境变量影响。在测试进程中隔离后用 `cargo test --workspace --locked --no-fail-fast` 复测，283 通过、11 忽略、1 失败。仅托盘热键测试因 Ctrl+Alt+空格已注册而失败（0x80070581）。未改测试。
+- NOT RUN：真实账号和新一轮性能测量。等待 README 验收。未更改许可证、程序或开发阶段，后续入口仍为 P6-5。
