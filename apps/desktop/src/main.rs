@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui_kit::*;
+use gpui_kit::{component::TitleBar, *};
 use tenon_core::{
     settings::data_directory,
     watcher::{Changes, WorkspaceWatcher},
@@ -58,9 +58,9 @@ fn main() {
                 window_min_size: Some(MINIMUM_SIZE),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Tenon".into()),
-                    ..Default::default()
+                    ..TitleBar::title_bar_options()
                 }),
-                ..Default::default()
+                ..TitleBar::window_options()
             };
             let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| app::Tenon::new(data_directory(), workspace, window, cx))

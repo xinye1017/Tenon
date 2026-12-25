@@ -9,12 +9,14 @@ use crate::{Error, Result, document::read_document, settings::write_atomically};
 
 const SCHEMA_VERSION: u32 = 1;
 const DIRECTORY: &str = "themes";
-pub const DEFAULT_THEME: &str = "paper";
+pub const DEFAULT_THEME: &str = "light";
+/// 设置中的特殊值：随系统外观使用 Light 或 Dark。
+pub const SYSTEM_THEME: &str = "system";
 
 const BUILT_IN: &[(&str, &str)] = &[
-    ("paper", include_str!("../../../themes/paper.toml")),
     ("light", include_str!("../../../themes/light.toml")),
     ("dark", include_str!("../../../themes/dark.toml")),
+    ("paper", include_str!("../../../themes/paper.toml")),
 ];
 
 /// 一份主题文件。省略的字段取 Light 或 Dark 的值，由 `dark` 决定。
@@ -281,7 +283,7 @@ impl ThemeStore {
             .filter_map(|file| {
                 let path = file.path();
                 let id = path.file_stem()?.to_str()?.to_owned();
-                if path.extension()? != "toml" || built_in(&id).is_some() {
+                if path.extension()? != "toml" || built_in(&id).is_some() || id == SYSTEM_THEME {
                     return None;
                 }
                 let theme = read_document(&path)
@@ -306,7 +308,8 @@ impl ThemeStore {
     /// 用户主题的文件；内置主题没有可编辑的文件。
     pub fn path(&self, id: &str) -> Option<PathBuf> {
         let is_file_name = Path::new(id).file_name().is_some_and(|name| name == id);
-        (built_in(id).is_none() && is_file_name).then(|| self.directory.join(format!("{id}.toml")))
+        (built_in(id).is_none() && id != SYSTEM_THEME && is_file_name)
+            .then(|| self.directory.join(format!("{id}.toml")))
     }
 
     pub fn source(&self, id: &str) -> Result<String> {
@@ -356,7 +359,10 @@ impl ThemeStore {
         self.ensure_directory()?;
         let mut id = stem.to_owned();
         let mut suffix = 2;
-        while built_in(&id).is_some() || self.directory.join(format!("{id}.toml")).exists() {
+        while built_in(&id).is_some()
+            || id == SYSTEM_THEME
+            || self.directory.join(format!("{id}.toml")).exists()
+        {
             id = format!("{stem}-{suffix}");
             suffix += 1;
         }

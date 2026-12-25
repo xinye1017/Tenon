@@ -15,6 +15,7 @@ use gpui_kit::{
     base::FocusTrapElement as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+        TitleBar,
         button::{Button, ButtonVariants as _},
         h_flex,
         resizable::{ResizableState, h_resizable, resizable_panel},
@@ -56,6 +57,8 @@ actions!(
     ]
 );
 
+/// 单行顶栏，兼作窗口标题栏。
+const TOOLBAR_HEIGHT: Pixels = px(40.);
 /// 覆盖面板至少让出的正文宽度，提示用户正文仍在下面。
 const COVER_MARGIN: Pixels = px(48.);
 
@@ -81,6 +84,9 @@ pub struct Tenon {
     organizing: bool,
     session: Option<Session>,
     notice: Option<SharedString>,
+    /// 与 `notice` 分开：打开文档等操作会清除提示，但主题在修好之前仍然无效。
+    theme_error: Option<SharedString>,
+    theme_error_expanded: bool,
     /// 提示是否展开了首行之后的详情。
     notice_expanded: bool,
     choices: Option<Choices>,
@@ -214,7 +220,8 @@ impl Tenon {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (settings, mut notice) = match Settings::load(&data_directory) {
+        let mut theme_error = None;
+        let (settings, notice) = match Settings::load(&data_directory) {
             Ok(settings) => (settings, None),
             Err(error) => (Settings::default(), Some(error.to_string().into())),
         };
@@ -222,21 +229,25 @@ impl Tenon {
         let theme = settings.theme.clone();
         let themes = cx.new(|cx| {
             let (themes, error) = Themes::new(store, theme, cx);
-            notice = notice.take().or(error);
+            theme_error = error;
             themes
         });
         cx.subscribe(&themes, |this, _, event, cx| match event {
             ThemesEvent::Selected(id) => {
-                this.notice = None;
+                this.theme_error = None;
                 this.settings.theme = id.clone();
                 this.save_settings(cx);
                 cx.notify();
             }
             ThemesEvent::Reloaded => {
-                this.notice = None;
+                this.theme_error = None;
                 cx.notify();
             }
-            ThemesEvent::Failed(message) => this.show_notice(message.to_string(), cx),
+            ThemesEvent::Failed(message) => {
+                this.theme_error = Some(message.clone());
+                this.theme_error_expanded = false;
+                cx.notify();
+            }
         })
         .detach();
         let assistant = cx.new(|cx| {
@@ -275,6 +286,11 @@ impl Tenon {
             this.update(cx, |this, cx| this.can_quit(cx))
                 .unwrap_or(true)
         });
+        cx.observe_window_appearance(window, |this, _, cx| {
+            this.themes
+                .update(cx, |themes, cx| themes.appearance_changed(cx));
+        })
+        .detach();
         cx.observe_window_bounds(window, |this, window, cx| this.resize(window, cx))
             .detach();
         let mut this = Self {
@@ -288,6 +304,8 @@ impl Tenon {
             session: None,
             notice,
             notice_expanded: false,
+            theme_error,
+            theme_error_expanded: false,
             choices: None,
             focus,
             layout: Layout::default(),
@@ -1069,43 +1087,47 @@ impl Tenon {
                 .as_ref()
                 .is_some_and(|session| session.history.can_step(offset))
         };
-        h_flex()
-            .w_full()
-            .h(px(44.))
-            .flex_none()
-            .px_2()
+        let open = self.session.is_some();
+        let bar = h_flex()
+            .size_full()
+            .min_w_0()
             .gap_1()
-            .bg(theme.title_bar)
-            .border_b_1()
-            .border_color(theme.border)
-            .when(!reading, |this| {
+            // 按钮已处理的按下不能再交给系统：标题栏的移动循环会吞掉松开，按钮就点不动。
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                if window.default_prevented() {
+                    cx.stop_propagation();
+                }
+            })
+            .when(!reading && open, |this| {
                 this.child(
                     Button::new("toggle-tree")
                         .ghost()
                         .icon(IconName::PanelLeft)
                         .tooltip("文件树（Ctrl+B）")
-                        .selected(self.session.is_some() && shown.tree != Display::Hidden)
+                        .selected(shown.tree != Display::Hidden)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_tree(&ToggleTree, window, cx);
                         })),
                 )
             })
-            .child(
-                Button::new("back")
-                    .ghost()
-                    .icon(IconName::ArrowLeft)
-                    .tooltip("后退（Alt+←）")
-                    .disabled(!can_step(-1))
-                    .on_click(cx.listener(|this, _, _, cx| this.step_history(-1, cx))),
-            )
-            .child(
-                Button::new("forward")
-                    .ghost()
-                    .icon(IconName::ArrowRight)
-                    .tooltip("前进（Alt+→）")
-                    .disabled(!can_step(1))
-                    .on_click(cx.listener(|this, _, _, cx| this.step_history(1, cx))),
-            )
+            .when(open, |this| {
+                this.child(
+                    Button::new("back")
+                        .ghost()
+                        .icon(IconName::ArrowLeft)
+                        .tooltip("后退（Alt+←）")
+                        .disabled(!can_step(-1))
+                        .on_click(cx.listener(|this, _, _, cx| this.step_history(-1, cx))),
+                )
+                .child(
+                    Button::new("forward")
+                        .ghost()
+                        .icon(IconName::ArrowRight)
+                        .tooltip("前进（Alt+→）")
+                        .disabled(!can_step(1))
+                        .on_click(cx.listener(|this, _, _, cx| this.step_history(1, cx))),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -1188,17 +1210,26 @@ impl Tenon {
                             this.prompt_for_folder(&OpenFolder, window, cx);
                         })),
                 )
-                .child(
-                    Button::new("toggle-assistant")
-                        .ghost()
-                        .icon(IconName::PanelRight)
-                        .tooltip("AI 侧栏（Ctrl+J）")
-                        .selected(self.session.is_some() && shown.assistant != Display::Hidden)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_assistant(&ToggleAssistant, window, cx);
-                        })),
-                )
-            })
+                .when(open, |this| {
+                    this.child(
+                        Button::new("toggle-assistant")
+                            .ghost()
+                            .icon(IconName::PanelRight)
+                            .tooltip("AI 侧栏（Ctrl+J）")
+                            .selected(shown.assistant != Display::Hidden)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_assistant(&ToggleAssistant, window, cx);
+                            })),
+                    )
+                })
+            });
+        // 其余空白处用于拖动窗口与双击最大化。
+        TitleBar::new()
+            .h(TOOLBAR_HEIGHT)
+            .pl_2()
+            .bg(theme.title_bar)
+            .border_color(theme.border)
+            .child(bar)
     }
 
     fn render_cover(&self, panel: Panel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1256,7 +1287,7 @@ impl Tenon {
 
     fn breadcrumb(&self) -> SharedString {
         let Some(session) = &self.session else {
-            return "未打开工作区".into();
+            return "Tenon".into();
         };
         let mut parts = vec![session.workspace.name()];
         if let Some(relative) = session
@@ -1363,11 +1394,19 @@ impl Tenon {
     }
 
     /// 多行的解析错误只显示首末两行，源码片段在详情中用等宽字体对齐。
-    fn render_notice(&self, notice: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_notice(
+        &self,
+        id: &'static str,
+        notice: &str,
+        expanded: bool,
+        slot: fn(&mut Self) -> (&mut Option<SharedString>, &mut bool),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (summary, details) = split_notice(notice);
-        let expanded = self.notice_expanded;
         let theme = cx.theme();
         v_flex()
+            .id(id)
+            .debug_selector(|| id.into())
             .w_full()
             .flex_none()
             .bg(theme.warning.opacity(0.15))
@@ -1382,8 +1421,9 @@ impl Tenon {
                                 .ghost()
                                 .small()
                                 .label(if expanded { "收起" } else { "详情" })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.notice_expanded = !this.notice_expanded;
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let (_, expanded) = slot(this);
+                                    *expanded = !*expanded;
                                     cx.notify();
                                 })),
                         )
@@ -1394,9 +1434,10 @@ impl Tenon {
                             .small()
                             .icon(IconName::Close)
                             .tooltip("关闭提示")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notice = None;
-                                this.notice_expanded = false;
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let (notice, expanded) = slot(this);
+                                *notice = None;
+                                *expanded = false;
                                 cx.notify();
                             })),
                     ),
@@ -1666,8 +1707,25 @@ impl Render for Tenon {
                 this.with_reader(cx, Reader::ask_ai);
             }))
             .child(self.render_toolbar(shown, cx))
+            .when_some(self.theme_error.clone(), |this, error| {
+                let expanded = self.theme_error_expanded;
+                this.child(self.render_notice(
+                    "theme-error",
+                    &error,
+                    expanded,
+                    |this| (&mut this.theme_error, &mut this.theme_error_expanded),
+                    cx,
+                ))
+            })
             .when_some(self.notice.clone(), |this, notice| {
-                this.child(self.render_notice(&notice, cx))
+                let expanded = self.notice_expanded;
+                this.child(self.render_notice(
+                    "notice",
+                    &notice,
+                    expanded,
+                    |this| (&mut this.notice, &mut this.notice_expanded),
+                    cx,
+                ))
             })
             .when_some(self.choices.as_ref(), |this, choices| {
                 this.child(self.render_choices(choices, cx))
