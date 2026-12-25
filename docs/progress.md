@@ -9,7 +9,8 @@
 | M4a Agent 基础 | 完成 | 通过 |
 | M4b Codex | 代码完成 | **未通过**：真实登录后的端到端验收为 NOT RUN（V1） |
 | M4c Claude | 代码完成 | **未通过**：真实登录后的端到端验收为 NOT RUN（V3） |
-| M5–M6 | 未开始 | — |
+| M5 Skill 与 CLI | 完成 | 安装包中的 Skill 与 CLI 可用；真实 Agent 按 Skill 生成内容为 NOT RUN（V4） |
+| M6 | 未开始 | — |
 
 用户决定：
 
@@ -23,6 +24,7 @@
 |---|---|---|
 | V1 | Codex 流式、两轮会话、取消、拒绝权限、选区提问 | `docs/manual-checklist.md` A 节 |
 | V3 | Claude 流式、两轮会话、取消、拒绝权限、与 Codex 切换 | `docs/manual-checklist.md` C 节 |
+| V4 | 真实 Agent 按 Skill 生成笔记与主题 | `docs/manual-checklist.md` D 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
 ## M0（2026-12-25）
@@ -275,3 +277,32 @@
 ### M5 接手入口
 
 - 范围见任务书第 9 节。CLI 复用 `tenon-core` 的 Markdown 与主题校验，以及 `providers::all()` 的检测结果。
+
+## M5（2026-12-25）
+
+### 交付
+
+- `apps/cli`：`tenon doctor`、`agents list`、`markdown check`、`theme validate`、`skills path`
+- `tenon-core::check`：按阅读器的规则检查链接、标题、图片、提示块与 HTML，报告原文行列
+- `skills/tenon-markdown`：随程序分发；Tenon 启动的 Agent 直接收到 Skill 正文，授权工作区后还能读取其目录
+- `scripts/package.ps1`：生成便携包与 SHA-256；`docs/user-guide.md`
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 解压到仓库以外运行 CLI，源码中的 Skill 不可用 | PASS | 0、1、2 三种退出码由自动测试覆盖 |
+| Skill 自带的笔记与主题通过 CLI 校验 | PASS | 自动测试 |
+| 安装包启动的 Codex 与 Claude 在请求中带有 Skill | PASS | 本地假模型，检查实际发出的请求 |
+| 真实 Agent 按 Skill 生成可通过校验的笔记与主题 | NOT RUN | 需要登录（V4） |
+| fmt、clippy、test、`build --release --locked` | PASS | |
+
+### 限制
+
+- 便携包没有代码签名。
+- 不自动把 Skill 安装到独立运行的 Agent；用户指南给出复制命令。
+- Claude 没有命令工具，不能自行运行 CLI 校验。
+
+### M6 接手入口
+
+- 范围见任务书第 10、12、13 节。性能脚本 `scripts/m0-bench.ps1` 针对已删除的 M0 原型，需要改为测量正式应用。

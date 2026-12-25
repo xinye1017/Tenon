@@ -1,0 +1,72 @@
+schema_version = 1
+name = "Paper"
+dark = false
+
+[app]
+font_family = "system"
+background = "#F8F6F0"
+panel = "#F2EFE7"
+foreground = "#34332F"
+muted = "#77736A"
+accent = "#8A6540"
+accent_foreground = "#FFFFFF"
+border = "#E3DFD4"
+selection = "#C9A87A66"
+
+[markdown.body]
+font_family = "system"
+cjk_fallback = ["Microsoft YaHei UI", "Noto Sans CJK SC"]
+font_size = 16
+line_height = 1.8
+max_width = 820
+paragraph_spacing = 14
+
+[markdown.heading.h1]
+font_size = 30
+font_weight = 600
+spacing_before = 26
+spacing_after = 14
+
+[markdown.heading.h2]
+font_size = 23
+font_weight = 600
+spacing_before = 20
+spacing_after = 10
+
+[markdown.heading.h3]
+font_size = 18
+font_weight = 600
+spacing_before = 14
+spacing_after = 6
+
+[markdown.heading.h4]
+font_size = 16
+font_weight = 600
+spacing_before = 12
+spacing_after = 6
+
+[markdown.heading.h5]
+font_size = 16
+font_weight = 600
+spacing_before = 10
+spacing_after = 4
+
+[markdown.heading.h6]
+font_size = 14
+font_weight = 600
+spacing_before = 10
+spacing_after = 4
+
+[markdown.quote]
+foreground = "#77736A"
+border = "#CDBFA8"
+
+[markdown.table]
+border = "#E3DFD4"
+header_background = "#F2EFE7"
+
+[markdown.code]
+font_family = "Cascadia Code"
+font_size = 14
+background = "#EEECE5"
+radius = 6

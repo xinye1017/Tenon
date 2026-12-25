@@ -1,0 +1,79 @@
+# Tenon 用户指南
+
+Tenon 是本地 Markdown 阅读器，可以就正在阅读的内容向本机的 Codex 或 Claude 提问。它不修改你的笔记。
+
+## 安装
+
+解压便携包，运行 `tenon-desktop.exe`。请保持包内的文件在同一文件夹中；要在终端使用 `tenon` 命令，把该文件夹加入 PATH。
+
+当前版本没有代码签名，Windows 可能显示安全提示。
+
+## 阅读
+
+点击“打开文件夹”选择笔记目录，也可以直接打开 Obsidian Vault。
+
+| 操作 | 快捷键 |
+|---|---|
+| 查找 | Ctrl+F |
+| 下一个、上一个匹配 | F3、Shift+F3 |
+| 目录 | Ctrl+Shift+O |
+| 复制为 Markdown | Ctrl+Shift+C |
+| 就选区询问 AI | Ctrl+L |
+| 打开文件夹 | Ctrl+O |
+| 显示或隐藏文件树、AI 侧栏 | Ctrl+B、Ctrl+J |
+| 后退、前进 | Alt+←、Alt+→ |
+
+远程图片不会加载；HTML 按原文显示。
+
+## 主题
+
+工具栏的调色板可以切换主题、导入或导出 TOML 文件，以及为当前主题创建可编辑的副本。保存主题文件后立即生效；文件有错误时，界面保留上一个可用的主题并显示错误位置。
+
+## AI
+
+安装并登录至少一个 Agent：
+
+| Agent | 安装 | 登录 |
+|---|---|---|
+| Codex | `npm install -g @openai/codex@0.180.0` | `codex login` |
+| Claude | `npm install -g @agentclientprotocol/claude-agent-acp@0.119.2` | `claude-agent-acp --cli auth login` |
+
+- 发送前，输入框上方会显示将发送给谁、哪个文件和多少内容。附带全文需要勾选。
+- AI 默认不能读取文件。侧栏的文件夹按钮可以授权读取当前工作区；其他位置的文件也可能因此被读取。
+- AI 请求执行操作时会显示审批卡片，批准只对这一次有效。
+- 会话记录保存在本机应用数据目录的 `sessions` 文件夹，包含你的问题与 AI 的回答。
+
+找不到 Agent 时，在 `%APPDATA%\Tenon\settings.toml` 中指定路径，然后重新启动 Tenon：
+
+```toml
+[executables]
+codex = 'C:\path\to\codex.cmd'
+claude = 'C:\path\to\claude-agent-acp.cmd'
+```
+
+## 命令行
+
+```text
+tenon doctor
+tenon agents list
+tenon markdown check <文件> [--workspace <文件夹>]
+tenon theme validate <主题.toml>
+tenon skills path
+```
+
+除 `skills path` 外都支持 `--json`。退出码：0 通过，1 发现问题，2 参数错误或无法读取。
+
+## 在其他 Agent 中使用 Skill
+
+Tenon 启动的 Agent 已包含 `tenon-markdown` Skill。要在单独运行的 Codex 或 Claude Code 中使用，请自行复制；Tenon 不会改动它们的配置：
+
+```powershell
+Copy-Item (tenon skills path) "$HOME\.agents\skills\" -Recurse   # Codex
+Copy-Item (tenon skills path) "$HOME\.claude\skills\" -Recurse   # Claude Code
+```
+
+目标文件夹不存在时先创建。更新 Tenon 后需要重新复制。
+
+## 卸载
+
+删除程序文件夹。设置、自定义主题与会话记录位于 `%APPDATA%\Tenon`，不再需要时一并删除。

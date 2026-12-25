@@ -61,6 +61,8 @@ pub struct SessionConfig {
     /// 用户允许 Agent 读取工作区；否则不提供命令与文件工具。
     pub workspace_access: bool,
     pub instructions: String,
+    /// Agent 可以额外读取的 Skill 目录，仅在允许读取文件时使用。
+    pub skill: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

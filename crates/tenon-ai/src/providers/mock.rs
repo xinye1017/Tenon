@@ -136,6 +136,7 @@ mod tests {
                 working_directory: ".".into(),
                 workspace_access: false,
                 instructions: String::new(),
+                skill: None,
             })
             .unwrap();
         assert_eq!(next(&session), Event::SessionReady);
