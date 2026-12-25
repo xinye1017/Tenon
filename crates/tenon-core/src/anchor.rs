@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::markdown::Document;
@@ -13,12 +14,40 @@ const CONTEXT_BYTES: usize = 160;
 const MAX_CANDIDATES: usize = 1_000;
 
 /// 原文的内容摘要，相同即为同一修订。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct Revision([u8; 32]);
 
 impl Revision {
     pub fn of(source: &str) -> Self {
         Self(Sha256::digest(source).into())
+    }
+}
+
+/// 十六进制，便于保存与核对。
+impl From<Revision> for String {
+    fn from(revision: Revision) -> Self {
+        revision
+            .0
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+}
+
+impl TryFrom<String> for Revision {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let mut bytes = [0; 32];
+        if text.len() != 64 || !text.is_ascii() {
+            return Err("内容摘要需要 64 个十六进制字符");
+        }
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                .map_err(|_| "内容摘要需要 64 个十六进制字符")?;
+        }
+        Ok(Self(bytes))
     }
 }
 

@@ -1,0 +1,144 @@
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use super::{Collection, Index, identity::file_identity};
+use crate::{anchor::Revision, workspace::Workspace};
+
+/// 用户做出的决定。索引重建后仍然保留。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Records {
+    pub decisions: BTreeMap<PathBuf, Decision>,
+    pub collections: Vec<Collection>,
+    /// 用户选择独立保留的疑似重命名，不再询问。
+    pub separate: Vec<SuspectedRename>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub outcome: Outcome,
+    /// 确认时的内容，用于识别应用关闭期间的重命名。
+    pub revision: Revision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    /// 拟归入的目标；文件仍在原处。
+    Target(String),
+    /// 保留原处，不再建议。
+    Keep,
+}
+
+/// 旧路径消失，而另一处有内容完全相同的笔记。需要用户确认才接续旧记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuspectedRename {
+    pub from: PathBuf,
+    /// 内容相同的候选；多于一个时只列出，不推荐。
+    pub to: Vec<PathBuf>,
+    pub revision: Revision,
+}
+
+impl Records {
+    pub fn outcome(&self, path: &Path) -> Option<&Outcome> {
+        self.decisions.get(path).map(|decision| &decision.outcome)
+    }
+
+    pub fn confirm(&mut self, index: &Index, path: &Path, outcome: Outcome) -> bool {
+        let Some(note) = index.notes.get(path) else {
+            return false;
+        };
+        self.decisions.insert(
+            path.to_owned(),
+            Decision {
+                outcome,
+                revision: note.revision,
+            },
+        );
+        true
+    }
+
+    pub fn withdraw(&mut self, path: &Path) {
+        self.decisions.remove(path);
+    }
+
+    /// 决定仍在，但笔记已经消失、无法读取或不再授权。
+    pub fn lost<'a>(&'a self, index: &'a Index) -> impl Iterator<Item = &'a Path> {
+        self.decisions
+            .keys()
+            .filter(|path| !index.notes.contains_key(*path))
+            .map(PathBuf::as_path)
+    }
+
+    /// 应用运行时收到成对的重命名事件，并核验为同一个文件后，接续旧记录。
+    pub fn follow_rename(
+        &mut self,
+        workspace: &Workspace,
+        index: &Index,
+        from: &Path,
+        to: &Path,
+    ) -> bool {
+        let same = index.notes.get(from).is_some_and(|note| {
+            note.identity.is_some()
+                && note.identity == file_identity(&workspace.root().join(to))
+                && !workspace.root().join(from).exists()
+        });
+        if same {
+            self.rename(from, to);
+        }
+        same
+    }
+
+    pub(super) fn rename(&mut self, from: &Path, to: &Path) {
+        if let Some(decision) = self.decisions.remove(from) {
+            self.decisions.insert(to.to_owned(), decision);
+        }
+        for collection in &mut self.collections {
+            for members in [&mut collection.added, &mut collection.removed] {
+                if members.remove(from) {
+                    members.insert(to.to_owned());
+                }
+            }
+        }
+    }
+
+    /// 只比较已有的内容摘要，不为此读取其他文件。
+    pub fn suspected_renames(&self, workspace: &Workspace, index: &Index) -> Vec<SuspectedRename> {
+        self.lost(index)
+            .filter(|from| !workspace.root().join(from).exists())
+            .filter_map(|from| {
+                let revision = self.decisions[from].revision;
+                let to: Vec<_> = index
+                    .notes
+                    .iter()
+                    .filter(|(path, note)| {
+                        note.revision == revision && !self.decisions.contains_key(*path)
+                    })
+                    .map(|(path, _)| path.clone())
+                    .collect();
+                let suspected = SuspectedRename {
+                    from: from.to_owned(),
+                    to,
+                    revision,
+                };
+                (!suspected.to.is_empty() && !self.separate.contains(&suspected))
+                    .then_some(suspected)
+            })
+            .collect()
+    }
+
+    /// 用户确认 `to` 就是原来的笔记。
+    pub fn link(&mut self, suspected: &SuspectedRename, to: &Path) {
+        if suspected.to.iter().any(|candidate| candidate == to) {
+            self.rename(&suspected.from, to);
+        }
+    }
+
+    pub fn keep_separate(&mut self, suspected: SuspectedRename) {
+        self.separate.push(suspected);
+    }
+}

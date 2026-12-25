@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-channel.workspace = true
 gpui-kit.workspace = true
 tenon-ai.workspace = true
 tenon-core.workspace = true

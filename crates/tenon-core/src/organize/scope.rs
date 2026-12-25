@@ -1,0 +1,137 @@
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// 用户选择的整理范围。路径都相对工作区根目录。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    /// 每次修改递增；依赖旧范围的建议随之失效。
+    pub revision: u64,
+    pub sources: Vec<Source>,
+    pub targets: Vec<Target>,
+    pub excluded: Vec<PathBuf>,
+}
+
+/// 来源是一个文件夹，或单独选择的一篇笔记。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub path: PathBuf,
+    /// 包含子文件夹。
+    pub recursive: bool,
+}
+
+/// 已有的目标文件夹。规则与模型只能使用 `id`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub id: String,
+    pub path: PathBuf,
+    pub name: String,
+}
+
+impl Scope {
+    pub fn is_ready(&self) -> bool {
+        !self.sources.is_empty() && !self.targets.is_empty()
+    }
+
+    pub fn target(&self, id: &str) -> Option<&Target> {
+        self.targets.iter().find(|target| target.id == id)
+    }
+
+    pub fn set_source(&mut self, path: &Path, recursive: bool) {
+        match self.sources.iter_mut().find(|source| source.path == path) {
+            Some(source) => source.recursive = recursive,
+            None => self.sources.push(Source {
+                path: path.to_owned(),
+                recursive,
+            }),
+        }
+        self.revision += 1;
+    }
+
+    pub fn remove_source(&mut self, path: &Path) {
+        self.sources.retain(|source| source.path != path);
+        self.revision += 1;
+    }
+
+    /// 增加目标并分配 ID；同一文件夹再次加入时沿用原来的 ID。
+    pub fn add_target(&mut self, path: &Path) -> String {
+        if let Some(target) = self.targets.iter().find(|target| target.path == path) {
+            return target.id.clone();
+        }
+        // ID 由路径得出，移除后重新加入仍指向同一个文件夹。
+        let id = format!("t{}", super::store::digest(&relative_text(path), 4));
+        self.targets.push(Target {
+            id: id.clone(),
+            path: path.to_owned(),
+            name: path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+        });
+        self.revision += 1;
+        id
+    }
+
+    pub fn remove_target(&mut self, id: &str) {
+        self.targets.retain(|target| target.id != id);
+        self.revision += 1;
+    }
+
+    /// 排除或重新包含来源中的一个文件夹。
+    pub fn set_excluded(&mut self, path: &Path, excluded: bool) {
+        self.excluded.retain(|closed| closed != path);
+        if excluded {
+            self.excluded.push(path.to_owned());
+        }
+        self.revision += 1;
+    }
+
+    /// 是否可以读取这篇笔记。目标文件夹不作为来源，避免反复整理。
+    pub fn allows(&self, note: &Path) -> bool {
+        is_plain(note)
+            && self.sources.iter().any(|source| source.covers(note))
+            && !self.is_closed(note)
+    }
+
+    /// 是否需要进入这个文件夹寻找笔记。
+    pub(super) fn enters(&self, directory: &Path) -> bool {
+        is_plain(directory)
+            && !self.is_closed(directory)
+            && self.sources.iter().any(|source| {
+                source.path == directory || source.recursive && directory.starts_with(&source.path)
+            })
+    }
+
+    fn is_closed(&self, path: &Path) -> bool {
+        self.excluded.iter().any(|closed| path.starts_with(closed))
+            || self
+                .targets
+                .iter()
+                .any(|target| path.starts_with(&target.path))
+    }
+}
+
+impl Source {
+    fn covers(&self, note: &Path) -> bool {
+        note == self.path
+            || note.parent() == Some(&self.path)
+            || self.recursive && note.starts_with(&self.path)
+    }
+}
+
+/// 只含普通名称的相对路径。
+fn is_plain(path: &Path) -> bool {
+    path.components()
+        .all(|component| matches!(component, Component::Normal(_)))
+}
+
+/// 与平台无关的相对路径写法。
+pub fn relative_text(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}

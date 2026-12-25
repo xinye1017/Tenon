@@ -20,6 +20,8 @@ pub enum Error {
     Watch { path: PathBuf, message: String },
     #[error("设置文件 {} 无效：{message}", path.display())]
     InvalidSettings { path: PathBuf, message: String },
+    #[error("整理数据 {} 无法读取：{message}。Tenon 没有覆盖它", path.display())]
+    InvalidRecords { path: PathBuf, message: String },
     #[error("主题 {} 无效：{message}", path.display())]
     InvalidTheme { path: PathBuf, message: String },
 }
