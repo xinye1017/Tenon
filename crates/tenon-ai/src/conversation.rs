@@ -20,6 +20,9 @@ pub enum Item {
     },
     Assistant {
         text: String,
+        /// 所在的一轮正常结束，内容没有被截断。
+        #[serde(default)]
+        complete: bool,
     },
     Tool {
         id: String,
@@ -115,17 +118,23 @@ impl Conversation {
                 }
             }
             Event::TextDelta(delta) => match self.items.last_mut() {
-                Some(Item::Assistant { text }) if self.streaming => text.push_str(&delta),
+                Some(Item::Assistant { text, .. }) if self.streaming => text.push_str(&delta),
                 _ => {
-                    self.items.push(Item::Assistant { text: delta });
+                    self.items.push(Item::Assistant {
+                        text: delta,
+                        complete: false,
+                    });
                     self.streaming = true;
                 }
             },
             Event::TextCompleted(complete) => {
                 match self.items.last_mut() {
-                    Some(Item::Assistant { text }) if self.streaming => *text = complete,
+                    Some(Item::Assistant { text, .. }) if self.streaming => *text = complete,
                     _ if complete.is_empty() => {}
-                    _ => self.items.push(Item::Assistant { text: complete }),
+                    _ => self.items.push(Item::Assistant {
+                        text: complete,
+                        complete: false,
+                    }),
                 }
                 self.streaming = false;
             }
@@ -156,7 +165,16 @@ impl Conversation {
             }
             Event::ApprovalRequested(approval) => self.approvals.push_back(approval),
             Event::UsageUpdated(usage) => self.usage = Some(usage),
-            Event::TurnCompleted => self.finish(Status::Idle),
+            Event::TurnCompleted => {
+                for item in self.items.iter_mut().rev() {
+                    match item {
+                        Item::User { .. } => break,
+                        Item::Assistant { complete, .. } => *complete = true,
+                        _ => {}
+                    }
+                }
+                self.finish(Status::Idle);
+            }
             Event::Cancelled => {
                 self.finish(Status::Idle);
                 self.notice("已停止生成".into());
@@ -272,13 +290,34 @@ mod tests {
             conversation.items[1..],
             [
                 Item::Assistant {
-                    text: "答案。".into()
+                    text: "答案。".into(),
+                    complete: true,
                 },
                 Item::Assistant {
-                    text: "第二条".into()
+                    text: "第二条".into(),
+                    complete: true,
                 }
             ]
         );
+    }
+
+    #[test]
+    fn only_replies_of_a_finished_turn_are_complete() {
+        let complete = |event| {
+            let mut conversation = Conversation::default();
+            conversation.push_user("问".into(), None);
+            conversation.apply(Event::TextDelta("答".into()));
+            conversation.apply(Event::TextCompleted("答案".into()));
+            conversation.apply(event);
+            matches!(
+                conversation.items[1],
+                Item::Assistant { complete: true, .. }
+            )
+        };
+        assert!(complete(Event::TurnCompleted));
+        assert!(!complete(Event::Cancelled));
+        assert!(!complete(Event::Error("中断".into())));
+        assert!(!complete(Event::Disconnected("退出".into())));
     }
 
     #[test]

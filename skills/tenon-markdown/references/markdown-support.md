@@ -11,6 +11,7 @@
 | 图片 | 工作区内的 PNG、JPEG、GIF、WebP、BMP、SVG，不超过 32 MiB |
 | 双链 | `[[笔记]]`、`[[笔记#标题]]`、`[[笔记\|文字]]`、`![[图片.png]]` |
 | 提示块 | `> [!类型] 标题` |
+| 逐步演示 | `tenon-ui` 围栏，见 `stepper.md` |
 | Front Matter | 文件开头的 YAML，不参与正文排版 |
 
 提示块类型：note、info、abstract、summary、todo、tip、hint、important、success、question、warning、caution、attention、failure、danger、error、bug、example、quote。其他类型按普通引用显示。

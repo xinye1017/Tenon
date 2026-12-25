@@ -17,6 +17,30 @@ Tenon 是只读的本地 Markdown 阅读器。笔记是普通的 `.md` 文件，
 
 完整语法见 `references/markdown-support.md`。
 
+## 逐步演示
+
+过程需要逐步查看时，可以加入 `tenon-ui` 围栏。演示之外的正文仍要能独立读懂，因为其他阅读器只显示 JSON。
+
+```tenon-ui
+{
+  "version": 1,
+  "type": "stepper",
+  "title": "二分查找 7",
+  "items": ["1", "3", "5", "7", "9"],
+  "steps": [
+    {"range": [0, 5], "values": {"low": 0, "high": 4, "mid": 2}, "note": "中间是 5，小于 7，舍弃左半部分。"},
+    {"range": [3, 5], "values": {"low": 3, "high": 4, "mid": 3}, "note": "中间是 7，找到目标。"}
+  ]
+}
+```
+
+- `version` 为 1，`type` 为 `stepper`；五个顶层字段与每步的 `range`、`values`、`note` 都必填，不能增加字段或重复键。
+- `range` 是 `items` 的下标，从 0 开始，包含起点、不含终点；`[2, 2]` 表示空窗口。
+- `values` 最多 8 个变量，值为整数或字符串，可以是 `{}`。
+- 逐步核对下标与变量后再交付。校验只检查格式，不检查算法是否正确。
+
+长度限制与反例见 `references/stepper.md`。
+
 ## 编写主题
 
 主题是单个 TOML 文件，必须包含 `schema_version = 1`。省略的字段使用内置 Light 或 Dark 的值。字段见 `references/theme-schema.md`，完整示例见 `examples/paper.toml`。

@@ -2,7 +2,11 @@ mod place;
 
 use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
-use crate::{quote::Quote, theme::ReadingStyle};
+use crate::{
+    blocks::{self, BlockRenderers},
+    quote::Quote,
+    theme::ReadingStyle,
+};
 use gpui_kit::{
     base::{
         ElementExt as _,
@@ -12,7 +16,7 @@ use gpui_kit::{
         },
     },
     component::{
-        ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState, SelectAll},
@@ -26,6 +30,7 @@ use gpui_kit::{
 pub use place::Place;
 use place::{LayoutKey, Pending, Restore};
 use tenon_core::{
+    interactive::LANGUAGE,
     markdown::{CALLOUTS, Document},
     search::find_matches,
 };
@@ -53,6 +58,7 @@ const COMPACT_WIDTH: Pixels = px(560.);
 const FRONT_MATTER: &str = "front-matter";
 
 pub fn init(cx: &mut App) {
+    blocks::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-f", Find, None),
         KeyBinding::new("f3", FindNext, None),
@@ -73,38 +79,13 @@ pub enum ReaderEvent {
     Jumped(Box<Place>),
 }
 
-/// 交给扩展渲染器的围栏代码块。
-#[derive(Clone)]
-pub struct FencedBlock {
-    /// 块在文档中的起始位置，内容不变时保持稳定。
-    pub id: usize,
-    pub source_range: Range<usize>,
-    pub code: SharedString,
-}
-
-type BlockRenderer = dyn Fn(&FencedBlock, &mut Window, &mut App) -> AnyElement + Send + Sync;
-
-/// 按语言标识注册的原生块渲染器；未注册的语言显示为普通代码块。
-#[derive(Clone, Default)]
-pub struct BlockRenderers(HashMap<SharedString, Arc<BlockRenderer>>);
-
-impl BlockRenderers {
-    pub fn register(
-        mut self,
-        language: impl Into<SharedString>,
-        render: impl Fn(&FencedBlock, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static,
-    ) -> Self {
-        self.0.insert(language.into(), Arc::new(render));
-        self
-    }
-}
-
 /// 只读 Markdown 阅读器。
 pub struct Reader {
     text: Entity<TextViewState>,
     document: Arc<Document>,
     images: Arc<HashMap<String, PathBuf>>,
     extensions: MarkdownExtensions,
+    renderers: BlockRenderers,
     find: Option<FindBar>,
     outline_visible: bool,
     available_width: Pixels,
@@ -136,7 +117,7 @@ struct FindBar {
 impl EventEmitter<ReaderEvent> for Reader {}
 
 impl Reader {
-    pub fn new(document: Document, renderers: &BlockRenderers, cx: &mut Context<Self>) -> Self {
+    pub fn new(document: Document, renderers: BlockRenderers, cx: &mut Context<Self>) -> Self {
         // 扩展在首次渲染时才生效并触发重新解析；届时再填入正文，避免解析两次。
         let text = cx.new(|cx| TextViewState::markdown("", cx).hit_testable(true));
         let observation = cx.observe(&text, |this, _, cx| {
@@ -145,7 +126,8 @@ impl Reader {
             }
         });
         Self {
-            extensions: extensions(renderers, text.downgrade()),
+            extensions: extensions(&renderers, text.downgrade()),
+            renderers,
             text,
             images: Arc::new(document.images.clone()),
             document: Arc::new(document),
@@ -213,6 +195,7 @@ impl Reader {
 
     /// 替换内容并保留阅读位置，用于外部修改或重命名后的刷新。
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
+        self.renderers.prune();
         self.images = Arc::new(document.images.clone());
         if self.filled && document.display != self.document.display {
             let mut place = self
@@ -311,7 +294,7 @@ impl Reader {
             .filter(|range| !self.document.source[range.clone()].trim().is_empty())
             .and_then(|range| Quote::new(&self.document, range))
             .or_else(|| {
-                let text = self.text.read(cx).selected_text();
+                let text = blocks::expand(&self.text.read(cx).selected_text());
                 (!text.trim().is_empty()).then(|| Quote::plain(&text))
             })
     }
@@ -322,7 +305,7 @@ impl Reader {
             .selected_source_range(cx)
             .map(|range| self.document.source[range].to_owned());
         (
-            self.text.read(cx).selected_text(),
+            blocks::expand(&self.text.read(cx).selected_text()),
             markdown.unwrap_or_default(),
         )
     }
@@ -587,7 +570,10 @@ impl Reader {
             .scrollable(true)
             .markdown_extensions(self.extensions.clone())
             .image_source(move |url| images.get(url.as_ref()).cloned().unwrap_or_default().into())
-            .code_block_actions(copy_code_button)
+            .code_block_actions({
+                let explain = self.renderers.is_enabled();
+                move |block, _, cx| code_block_actions(block, explain, cx)
+            })
             .link_tooltip(|url, window, cx| Tooltip::new(link_description(url)).build(window, cx))
             .on_link_click(move |url, _, _, cx| {
                 let _ = reader.update(cx, |_, cx| cx.emit(ReaderEvent::OpenLink(url.clone())));
@@ -648,6 +634,7 @@ impl Render for Reader {
                                 div()
                                     .size_full()
                                     .max_w(ReadingStyle::global(cx).max_width)
+                                    .capture_action(blocks::copy_selection)
                                     .child(self.render_text(cx)),
                             )
                             .context_menu(move |menu, _, cx| {
@@ -745,9 +732,10 @@ pub fn outline_button(reader: &Entity<Reader>, cx: &App) -> Button {
         })
 }
 
-pub(crate) fn copy_code_button(
+/// `explain` 为 `true` 时，说明 `tenon-ui` 代码块为何没有显示为组件。
+pub(crate) fn code_block_actions(
     block: &CodeBlock,
-    _: &mut Window,
+    explain: bool,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let code = block.code();
@@ -755,7 +743,25 @@ pub(crate) fn copy_code_button(
         .gap_1()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .children(block.lang())
+        .map(|this| match block.lang() {
+            Some(language) if explain && language == LANGUAGE => {
+                let problem = blocks::problem(&code);
+                this.child(
+                    h_flex()
+                        .id("problem")
+                        // 按钮区浮在代码上方，底色避免文字重叠。
+                        .px_1()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().background)
+                        .gap_1()
+                        .text_color(cx.theme().warning)
+                        .child(Icon::new(IconName::TriangleAlert).xsmall())
+                        .child("未显示为演示")
+                        .tooltip(move |window, cx| Tooltip::new(problem.clone()).build(window, cx)),
+                )
+            }
+            language => this.children(language),
+        })
         .child(
             Button::new("copy-code")
                 .ghost()
@@ -777,6 +783,7 @@ fn link_description(url: &SharedString) -> SharedString {
 }
 
 fn extensions(renderers: &BlockRenderers, text: WeakEntity<TextViewState>) -> MarkdownExtensions {
+    let text_view = text.clone();
     let mut extensions = MarkdownExtensions::default()
         .frontmatter()
         .raw_html(false)
@@ -788,44 +795,12 @@ fn extensions(renderers: &BlockRenderers, text: WeakEntity<TextViewState>) -> Ma
             Some(MarkdownNode::new(FRONT_MATTER, value.clone()).text(value))
         })
         .block_renderer(FRONT_MATTER, move |node, window, cx| {
-            render_front_matter(node.as_text().to_owned().into(), &text, window, cx)
+            render_front_matter(node.as_text().to_owned().into(), &text_view, window, cx)
         });
     for (name, title) in CALLOUTS {
         extensions = extensions.block_surface(*name, |_, cx| render_callout(name, title, cx));
     }
-    for (language, render) in &renderers.0 {
-        let name = SharedString::from(format!("fence:{language}"));
-        let (language, node_name) = (language.clone(), name.clone());
-        let render = render.clone();
-        extensions = extensions
-            .block_parser(move |node, context| {
-                let markdown_ast::Node::Code(code) = node else {
-                    return None;
-                };
-                let position = code.position.as_ref()?;
-                if code.lang.as_deref() != Some(language.as_ref()) {
-                    return None;
-                }
-                let start = context.offset() + position.start.offset;
-                let block = FencedBlock {
-                    id: start,
-                    source_range: start..context.offset() + position.end.offset,
-                    code: code.value.clone().into(),
-                };
-                Some(
-                    MarkdownNode::new(node_name.clone(), block)
-                        .text(code.value.clone())
-                        .markdown(context.node_source(node).unwrap_or_default().to_owned()),
-                )
-            })
-            .block_renderer(name, move |node, window, cx| {
-                match node.data::<FencedBlock>() {
-                    Some(block) => render(block, window, cx),
-                    None => Empty.into_any_element(),
-                }
-            });
-    }
-    extensions
+    renderers.install(extensions, text)
 }
 
 fn render_front_matter(
@@ -902,7 +877,7 @@ fn render_callout(name: &str, title: &'static str, cx: &App) -> Div {
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
-                .child(gpui_kit::component::Icon::new(icon).small())
+                .child(Icon::new(icon).small())
                 .child(title),
         )
 }

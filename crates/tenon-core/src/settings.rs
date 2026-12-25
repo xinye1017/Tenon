@@ -22,6 +22,8 @@ pub struct Settings {
     pub tree_width: f32,
     pub assistant_visible: bool,
     pub assistant_width: f32,
+    /// 把 `tenon-ui` 围栏显示为可操作的演示，否则显示为代码块。
+    pub interactive_blocks: bool,
     /// 所选 AI 提供方；空值表示第一个。
     pub provider: String,
     /// 按提供方 id 手动指定的可执行文件。
@@ -38,6 +40,7 @@ impl Default for Settings {
             tree_width: 260.,
             assistant_visible: true,
             assistant_width: 340.,
+            interactive_blocks: true,
             provider: String::new(),
             executables: BTreeMap::new(),
         }

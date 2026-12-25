@@ -31,7 +31,11 @@ use tenon_core::{anchor::TextAnchor, resources::skill_directory};
 
 use draft::{Attachment, Draft};
 
-use crate::{reader::copy_code_button, theme::ReadingStyle};
+use crate::{
+    blocks::{BlockRenderers, copy_selection},
+    reader::code_block_actions,
+    theme::ReadingStyle,
+};
 
 /// 流式回复的刷新间隔；高频增量在此期间合并。
 const REFRESH_INTERVAL: Duration = Duration::from_millis(33);
@@ -76,6 +80,7 @@ pub struct Assistant {
     draft: Draft,
     /// 每个问题附带的引用，以 `conversation.items` 的下标为键。
     sent: HashMap<usize, Vec<Attachment>>,
+    interactive_blocks: bool,
     workspace: Option<PathBuf>,
     /// 用户允许 Agent 读取工作区；对新会话生效，切换工作区后收回。
     workspace_access: bool,
@@ -96,9 +101,22 @@ struct ActiveSession {
 }
 
 struct MessageText {
+    /// 回复正常结束后才显示组件，此前保持源码。
+    blocks: BlockRenderers,
+    extensions: MarkdownExtensions,
     state: Entity<TextViewState>,
     shown: String,
     _observation: Subscription,
+}
+
+impl MessageText {
+    fn set_interactive(&mut self, interactive: bool) {
+        self.blocks = BlockRenderers::new(interactive);
+        self.extensions = self.blocks.install(
+            MarkdownExtensions::default().raw_html(false),
+            self.state.downgrade(),
+        );
+    }
 }
 
 impl EventEmitter<AssistantEvent> for Assistant {}
@@ -143,6 +161,7 @@ impl Assistant {
             document: None,
             draft: Draft::default(),
             sent: HashMap::new(),
+            interactive_blocks: true,
             workspace: None,
             workspace_access: false,
             focus: cx.focus_handle(),
@@ -284,6 +303,12 @@ impl Assistant {
         }
     }
 
+    /// 关闭后，回复中的 `tenon-ui` 围栏显示为代码块。
+    pub fn set_interactive_blocks(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.interactive_blocks = enabled;
+        self.sync(cx);
+    }
+
     /// 直接发送一条消息，不经过输入框。
     pub fn ask(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input
@@ -423,12 +448,18 @@ impl Assistant {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let old = self.texts.len();
         for index in 0..self.conversation.items.len() {
-            let Item::Assistant { text } = &self.conversation.items[index] else {
+            let Item::Assistant { text, complete } = &self.conversation.items[index] else {
                 if index >= old {
                     self.texts.push(None);
                 }
                 continue;
             };
+            let interactive = self.interactive_blocks && *complete;
+            if let Some(Some(view)) = self.texts.get_mut(index)
+                && view.blocks.is_enabled() != interactive
+            {
+                view.set_interactive(interactive);
+            }
             match self.texts.get_mut(index) {
                 Some(Some(view)) if view.shown != *text => {
                     match text.strip_prefix(view.shown.as_str()) {
@@ -448,11 +479,15 @@ impl Assistant {
                         list.remeasure_items(index..index + 1);
                         cx.notify();
                     });
-                    self.texts.push(Some(MessageText {
+                    let mut view = MessageText {
+                        blocks: BlockRenderers::default(),
+                        extensions: MarkdownExtensions::default(),
                         state,
                         shown: text.clone(),
                         _observation: observation,
-                    }));
+                    };
+                    view.set_interactive(interactive);
+                    self.texts.push(Some(view));
                 }
             }
         }
@@ -649,7 +684,7 @@ impl Assistant {
                     )
                 })
                 .into_any_element(),
-            Item::Assistant { text } => {
+            Item::Assistant { text, .. } => {
                 let Some(Some(view)) = self.texts.get(index) else {
                     return Empty.into_any_element();
                 };
@@ -658,7 +693,8 @@ impl Assistant {
                 let text = text.clone();
                 v_flex()
                     .w_full()
-                    .child(render_markdown(&view.state, cx))
+                    .capture_action(copy_selection)
+                    .child(render_markdown(view, cx))
                     .when(!streaming, |this| {
                         this.child(
                             h_flex().child(
@@ -880,10 +916,11 @@ impl Render for Assistant {
 }
 
 /// 回复是不可信内容：不执行 HTML，不加载图片，只打开网页链接。
-fn render_markdown(state: &Entity<TextViewState>, cx: &App) -> impl IntoElement + use<> {
+fn render_markdown(view: &MessageText, cx: &App) -> impl IntoElement + use<> {
     let style = ReadingStyle::global(cx);
+    let explain = view.blocks.is_enabled();
     style
-        .apply(TextView::new(state))
+        .apply(TextView::new(&view.state))
         // 侧栏较窄，标题只用字重区分。
         .style(style.text().with_heading(|_| {
             StyleRefinement::default()
@@ -894,9 +931,9 @@ fn render_markdown(state: &Entity<TextViewState>, cx: &App) -> impl IntoElement 
         }))
         .text_sm()
         .selectable(true)
-        .markdown_extensions(MarkdownExtensions::default().raw_html(false))
+        .markdown_extensions(view.extensions.clone())
         .image_source(|_| PathBuf::new().into())
-        .code_block_actions(copy_code_button)
+        .code_block_actions(move |block, _, cx| code_block_actions(block, explain, cx))
         .on_link_click(|url, _, _, cx| {
             if url.starts_with("https://") || url.starts_with("http://") {
                 cx.open_url(url);

@@ -34,9 +34,10 @@ use tenon_core::{
 };
 use tenon_ui::{
     assistant::{Assistant, AssistantEvent},
+    blocks::{self, BlockRenderers},
     file_tree::{FileTreeEvent, FileTreeView},
     quote::Quote,
-    reader::{self, BlockRenderers, Place, Reader, ReaderEvent},
+    reader::{self, Place, Reader, ReaderEvent},
 };
 
 actions!(
@@ -235,6 +236,9 @@ impl Tenon {
                 cx,
             )
         });
+        assistant.update(cx, |assistant, cx| {
+            assistant.set_interactive_blocks(settings.interactive_blocks, cx);
+        });
         cx.subscribe_in(
             &assistant,
             window,
@@ -422,6 +426,7 @@ impl Tenon {
         result: tenon_core::Result<markdown::Document>,
         cx: &mut Context<Self>,
     ) {
+        let interactive = self.settings.interactive_blocks;
         let Some(document) = self
             .session
             .as_mut()
@@ -443,7 +448,7 @@ impl Tenon {
                     }
                     None => {
                         let reader =
-                            cx.new(|cx| Reader::new(loaded, &BlockRenderers::default(), cx));
+                            cx.new(|cx| Reader::new(loaded, BlockRenderers::new(interactive), cx));
                         cx.subscribe(&reader, |this, _, event, cx| match event {
                             ReaderEvent::OpenLink(url) => this.open_link(url.clone(), cx),
                             ReaderEvent::AskAi(quote) => {
@@ -1310,6 +1315,7 @@ impl Render for Tenon {
             .track_focus(&self.focus)
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_action(blocks::copy_selection)
             .on_action(cx.listener(Self::prompt_for_folder))
             .on_action(cx.listener(Self::toggle_tree))
             .on_action(cx.listener(Self::toggle_assistant))

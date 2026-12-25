@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext as _, Entity, Focusable as _, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, base::Root, point, px, size,
+    AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, base::Root, point, px, size,
 };
 use tenon_core::{settings::Settings, watcher::Changes};
 
@@ -451,4 +451,215 @@ impl App<'_> {
         self.cx.run_until_parked();
         self.settle();
     }
+}
+
+const DEMO: &str = r#"正文甲。
+
+```tenon-ui
+{"version": 1, "type": "stepper", "title": "One", "items": ["a", "b"], "steps": [
+  {"range": [0, 1], "values": {}, "note": "一之一"},
+  {"range": [0, 2], "values": {"n": 2}, "note": "一之二"},
+  {"range": [2, 2], "values": {}, "note": "一之三"}
+]}
+```
+```tenon-ui
+{"version": 1, "type": "stepper", "title": "Two", "items": ["x"], "steps": [
+  {"range": [0, 0], "values": {}, "note": "二之一"},
+  {"range": [0, 1], "values": {}, "note": "二之二"}
+]}
+```
+
+正文乙，见 [[双指针|另一篇]]。
+
+正文丙。
+"#;
+
+impl App<'_> {
+    fn open_demo(&mut self) {
+        fs::write(self.data.path().join("vault/演示.md"), DEMO).unwrap();
+        self.navigate("演示.md");
+        self.settle();
+    }
+
+    fn bounds(&mut self, selector: &'static str) -> Bounds<Pixels> {
+        self.cx.debug_bounds(selector).unwrap()
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        let position = self.bounds(selector).center();
+        self.cx.simulate_click(position, Modifiers::default());
+        self.settle();
+    }
+
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        let none = Modifiers::default();
+        self.cx.simulate_mouse_down(from, MouseButton::Left, none);
+        for step in 1..=4 {
+            let position = from + (to - from) * (step as f32 / 4.);
+            self.cx
+                .simulate_mouse_move(position, Some(MouseButton::Left), none);
+        }
+        self.cx.simulate_mouse_up(to, MouseButton::Left, none);
+        self.settle();
+    }
+
+    fn copied(&mut self, keys: &str) -> String {
+        self.press(keys);
+        self.cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    }
+
+    /// 全选后复制得到的文字包含每个演示的当前一步。
+    fn notes(&mut self) -> (char, char) {
+        self.view.clone().update_in(self.cx, |view, window, cx| {
+            let focus = view.reader().unwrap().focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        let text = self.copied("ctrl-a ctrl-c");
+        let note = |name: &str| text.split_once(name).unwrap().1.chars().next().unwrap();
+        assert!(
+            text.starts_with("正文甲。") && text.ends_with("正文丙。"),
+            "{text}"
+        );
+        (
+            note(
+                "One
+一之",
+            ),
+            note(
+                "Two
+二之",
+            ),
+        )
+    }
+
+    fn source(&self) -> Option<String> {
+        self.view.read_with(self.cx, |view, cx| {
+            let reader = view.reader()?.read(cx);
+            Some(reader.document().source[reader.selected_source_range(cx)?].to_owned())
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn demonstrations_step_independently(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.open_demo();
+    assert_eq!(app.notes(), ('一', '一'));
+    app.click("One/next");
+    assert_eq!(app.notes(), ('二', '一'));
+    app.click("Two/next");
+    app.click("Two/next");
+    app.click("One/next");
+    assert_eq!(app.notes(), ('三', '二'));
+
+    // 焦点在组件内时，方向键在步骤间移动且首尾不越界。
+    app.click("One/previous");
+    app.press("right right right");
+    assert_eq!(app.notes(), ('三', '二'));
+    app.click("One/previous");
+    app.press("left left left up");
+    assert_eq!(app.notes(), ('一', '二'));
+    app.press("right down");
+    assert_eq!(app.notes(), ('一', '二'));
+    app.click("Two/reset");
+    assert_eq!(app.notes(), ('一', '一'));
+
+    app.click("Two/next");
+    app.press("f11");
+    app.settle();
+    app.navigate("双指针.md");
+    app.navigate("演示.md");
+    app.settle();
+    assert_eq!(app.notes(), ('一', '一'));
+}
+
+#[gpui_kit::test]
+fn dragging_across_demonstrations_takes_them_whole(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.open_demo();
+    app.click("One/next");
+    let (first, second) = (app.bounds("One/next"), app.bounds("Two/next"));
+    let start = app.bounds("One").origin + point(px(1.), px(-24.));
+    let end = app.bounds("Two").bottom_left() + point(px(60.), px(24.));
+
+    for (from, to) in [(start, end), (end, start)] {
+        app.drag(from, to);
+        let source = app.source().unwrap();
+        assert!(
+            source.starts_with(
+                "正文甲。
+
+```tenon-ui
+"
+            ),
+            "{source}"
+        );
+        assert_eq!(source.matches("```tenon-ui").count(), 2);
+        assert_eq!(source.matches("\"title\"").count(), 2);
+        assert!(
+            source.contains(
+                "
+```
+
+正文乙"
+            ),
+            "{source}"
+        );
+        let text = app.copied("ctrl-c");
+        assert!(
+            text.contains(
+                "One
+一之二"
+            ) && text.contains(
+                "Two
+二之一"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("正文甲") && text.contains("正文乙"), "{text}");
+        assert!(
+            !text.contains("version") && !text.contains("一之一"),
+            "{text}"
+        );
+    }
+
+    // 在按钮上松开既不翻步，也只纳入经过的块。
+    app.drag(start, first.center());
+    let source = app.source().unwrap();
+    assert!(
+        source.contains("One") && !source.contains("Two"),
+        "{source}"
+    );
+    assert_eq!(app.copied("ctrl-c").matches("一之二").count(), 1);
+    app.drag(end, second.center());
+    let source = app.source().unwrap();
+    assert!(
+        source.contains("Two") && !source.contains("One"),
+        "{source}"
+    );
+
+    // 从按钮按下后拖到正文，不建立选区。
+    app.press("escape");
+    app.drag(start, start + point(px(40.), px(0.)));
+    let before = app.source();
+    app.drag(first.center(), end);
+    assert_eq!(app.source(), before);
+    assert_eq!(app.notes(), ('二', '一'));
+}
+
+#[gpui_kit::test]
+fn demonstrations_can_be_turned_off(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.view
+        .update(app.cx, |view, _| view.settings.interactive_blocks = false);
+    app.open_demo();
+    assert!(app.cx.debug_bounds("One/next").is_none());
+    app.press("f11 f11");
+    assert_eq!(
+        app.copied("ctrl-a ctrl-c").matches("\"version\"").count(),
+        2
+    );
 }

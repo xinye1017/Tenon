@@ -25,6 +25,7 @@ fn exit_codes_distinguish_problems_from_failures() {
     let run = |file: &str| tenon(&["markdown", "check", file, "--json"]).status.code();
     assert_eq!(run("fixtures/markdown/mixed.md"), Some(0));
     assert_eq!(run("fixtures/markdown/links.md"), Some(1));
+    assert_eq!(run("fixtures/markdown/interactive.md"), Some(1));
     assert_eq!(run("fixtures/markdown/no-such-file.md"), Some(2));
     assert_eq!(tenon(&["unknown"]).status.code(), Some(2));
 }
@@ -45,8 +46,10 @@ fn bundled_skill_examples_are_valid() {
     let skill = String::from_utf8(output.stdout).unwrap();
     let examples = Path::new(skill.trim()).join("examples");
     let example = |name: &str| examples.join(name).to_str().unwrap().to_owned();
-    let note = tenon(&["markdown", "check", &example("research-note.md"), "--json"]);
-    assert_eq!(json(&note)["issues"], serde_json::json!([]));
+    for name in ["research-note.md", "stepper.md"] {
+        let note = tenon(&["markdown", "check", &example(name), "--json"]);
+        assert_eq!(json(&note)["issues"], serde_json::json!([]));
+    }
     let theme = tenon(&["theme", "validate", &example("paper.toml"), "--json"]);
     assert_eq!(json(&theme)["valid"], true);
 }
