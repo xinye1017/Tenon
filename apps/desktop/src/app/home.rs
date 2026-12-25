@@ -205,7 +205,16 @@ impl Tenon {
                                             .child("普通文件，保存在本机。已有的文件不会被修改。"),
                                     ),
                             )
-                            .child(self.home_menu(cx)),
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .map(|this| {
+                                        #[cfg(windows)]
+                                        let this = this.child(self.background_menu(cx));
+                                        this
+                                    })
+                                    .child(self.home_menu(cx)),
+                            ),
                     )
                     .child(self.render_inbox(cx))
                     .child(capture_card(cx))
