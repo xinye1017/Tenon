@@ -1765,3 +1765,45 @@ fn pasting_captures_only_on_the_home_page(cx: &mut TestAppContext) {
     assert_eq!(names(&inbox), ["想法.md"]);
     assert_eq!(fs::read_to_string(inbox.join("想法.md")).unwrap(), text);
 }
+
+#[gpui_kit::test]
+fn a_failed_capture_can_be_retried_from_home(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let inbox = app.choose_inbox();
+    fs::remove_dir(&inbox).unwrap();
+    app.view.update(app.cx, |view, cx| {
+        view.capture(Payload::text("只有这一份".into(), None), cx);
+    });
+    app.settle();
+    app.click("home-button");
+    assert!(app.has("重试-0") && app.has("移除-0"));
+    fs::create_dir(&inbox).unwrap();
+    app.click("重试-0");
+    app.settle();
+    assert!(!app.has("重试-0"));
+    let saved = fs::read_to_string(inbox.join("只有这一份.md")).unwrap();
+    assert_eq!(saved, "只有这一份");
+}
+
+#[gpui_kit::test]
+fn many_captures_are_all_saved_once(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let inbox = app.choose_inbox();
+    let source = app.data.path().join("来源");
+    fs::create_dir(&source).unwrap();
+    let paths: Vec<_> = (0..20)
+        .map(|index| {
+            let path = source.join(format!("{index}.md"));
+            fs::write(&path, index.to_string()).unwrap();
+            path
+        })
+        .collect();
+    app.drop_files(paths, 0.3);
+    app.settle();
+    assert_eq!(names(&inbox), names(&source));
+    let unfinished = app.view.read_with(app.cx, |view, _| {
+        let jobs = view.captures.jobs.iter();
+        jobs.filter(|job| job.saved.is_none()).count()
+    });
+    assert_eq!(unfinished, 0);
+}

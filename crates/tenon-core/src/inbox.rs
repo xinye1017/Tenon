@@ -13,8 +13,6 @@ use tempfile::NamedTempFile;
 
 use crate::{Error, Result, capture::Source};
 
-/// 收件箱中临时文件的前缀；文件树不显示以点开头的文件。
-pub const TEMPORARY_PREFIX: &str = ".tenon-";
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_CONFLICTS: usize = 1000;
 /// 浏览器下载的文件带有的来源标记，Windows 据此提示风险。
@@ -51,10 +49,17 @@ pub struct Staged {
 
 impl Staged {
     /// 复制到收件箱的临时文件，落盘后重新读取并核对。`cancelled` 变为真时停止。
-    pub fn write(directory: &Path, source: &Source, cancelled: &AtomicBool) -> Result<Self> {
+    /// `id` 决定临时文件的名称，中断后可以据此清理。
+    pub fn write(
+        directory: &Path,
+        id: &str,
+        source: &Source,
+        cancelled: &AtomicBool,
+    ) -> Result<Self> {
         check(directory)?;
         let mut file = tempfile::Builder::new()
-            .prefix(TEMPORARY_PREFIX)
+            .prefix(&temporary_name(id))
+            .rand_bytes(0)
             .tempfile_in(directory)
             .map_err(|source| write_error(directory, source))?;
         let sha256 = match source {
@@ -85,8 +90,9 @@ impl Staged {
         })
     }
 
-    pub fn temporary(&self) -> &Path {
-        self.file.path()
+    #[cfg(test)]
+    pub(crate) fn leak(self) -> PathBuf {
+        self.file.keep().unwrap().1
     }
 
     /// 改为正式名称。同名时依次尝试“名称 (2)”，由操作系统保证不覆盖。
@@ -111,6 +117,20 @@ impl Staged {
             };
         }
         Err(Error::Capture(format!("“{name}”的同名文件过多，没有保存")))
+    }
+}
+
+/// 文件树不显示以点开头的文件。
+fn temporary_name(id: &str) -> String {
+    format!(".tenon-{id}.tmp")
+}
+
+/// 删除 `id` 上次中断时留下的临时文件。
+pub fn discard(directory: &Path, id: &str) -> Result<()> {
+    let path = directory.join(temporary_name(id));
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(write_error(&path, error)),
+        _ => Ok(()),
     }
 }
 
@@ -310,7 +330,7 @@ mod tests {
     }
 
     fn stage(inbox: &Path, source: Source) -> Result<Staged> {
-        Staged::write(inbox, &source, &AtomicBool::new(false))
+        Staged::write(inbox, "0", &source, &AtomicBool::new(false))
     }
 
     fn entries(directory: &Path) -> Vec<String> {
@@ -373,7 +393,7 @@ mod tests {
         fs::create_dir(&inbox).unwrap();
         assert!(stage(&inbox, Source::File(root.join("missing"))).is_err());
         assert!(stage(&inbox, Source::File(root.clone())).is_err());
-        assert!(Staged::write(&inbox, &bytes(), &AtomicBool::new(true)).is_err());
+        assert!(Staged::write(&inbox, "0", &bytes(), &AtomicBool::new(true)).is_err());
         let refused = stage(&inbox, bytes())
             .unwrap()
             .commit("a.md", |_, _| Err(Error::Capture("记录失败".into())));

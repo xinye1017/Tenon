@@ -1,8 +1,12 @@
 //! 收藏拖入与粘贴的内容。保存边界见 `docs/adr/0006-inbox-writes.md`。
 
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use gpui_kit::{
@@ -17,17 +21,24 @@ use gpui_kit::{
 };
 use tenon_core::{
     capture::{self, FolderFiles, Intake, Item, Payload, Source},
-    inbox::{self, Staged},
+    inbox,
+    jobs::{Job, State, Store},
     links::is_image,
     workspace::{is_markdown, is_text},
 };
 
-use super::Tenon;
+use super::{
+    Tenon,
+    home::{elapsed, now, section},
+};
 
 actions!(tenon, [CaptureClipboard]);
 
 /// 窗口底部这一部分用于只读打开，其余位置都是保存。
 const OPEN_ZONE: f32 = 0.3;
+const MAX_RUNNING: usize = 2;
+/// 主页最多显示的任务数。
+const MAX_SHOWN: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Captures {
@@ -38,6 +49,12 @@ pub(super) struct Captures {
     waiting: Option<Payload>,
     folders: Option<Folders>,
     report: Option<Report>,
+    /// 无法使用时不收藏，原因已经提示。
+    store: Option<Arc<Store>>,
+    /// 从新到旧。
+    pub jobs: Vec<Job>,
+    /// 正在运行的任务与取消标志。
+    running: HashMap<String, Arc<AtomicBool>>,
 }
 
 struct Drag {
@@ -61,10 +78,12 @@ struct Folders {
     scans: Vec<(PathBuf, std::result::Result<FolderFiles, SharedString>)>,
 }
 
+/// 一次收藏的结果；各项的状态见 `Captures::jobs`。
 struct Report {
-    saved: Vec<PathBuf>,
-    failed: Vec<SharedString>,
-    finished: bool,
+    jobs: HashSet<String>,
+    /// 没有登记为任务的内容与原因。
+    skipped: Vec<SharedString>,
+    accepted: bool,
 }
 
 /// 收件箱中的一个新文件；`folder` 相对收件箱。
@@ -305,52 +324,182 @@ impl Tenon {
         cx.notify();
     }
 
+    /// 先登记全部任务再逐个保存，中途退出时下次启动会继续。
     fn save(
         &mut self,
         inbox: PathBuf,
         placed: Vec<Placed>,
-        failed: Vec<String>,
+        skipped: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        let Some(store) = self.captures.store.clone() else {
+            return self.show_notice("无法记录收藏任务，没有保存".into(), cx);
+        };
         self.captures.report = Some(Report {
-            saved: Vec::new(),
-            failed: failed.into_iter().map(Into::into).collect(),
-            finished: placed.is_empty(),
+            jobs: HashSet::new(),
+            skipped: skipped.into_iter().map(Into::into).collect(),
+            accepted: false,
         });
         cx.spawn(async move |this, cx| {
-            let count = placed.len();
-            for (index, placed) in placed.into_iter().enumerate() {
-                let inbox = inbox.clone();
-                let result = cx
-                    .background_spawn(async move { save_one(&inbox, &placed) })
-                    .await;
-                let updated = this.update(cx, |this, cx| {
-                    if let Some(report) = &mut this.captures.report {
-                        match result {
-                            Ok(path) => report.saved.push(path),
-                            Err(error) => report.failed.push(error.to_string().into()),
+            let (jobs, errors) = cx
+                .background_spawn(async move {
+                    let (mut jobs, mut errors) = (Vec::new(), Vec::new());
+                    for Placed { folder, item } in placed {
+                        match store.accept(&inbox, folder, item) {
+                            Ok(job) => jobs.push(job),
+                            Err(error) => errors.push(error.to_string().into()),
                         }
-                        report.finished = index + 1 == count;
-                        cx.notify();
                     }
-                });
-                if updated.is_err() {
-                    return;
+                    (jobs, errors)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(report) = &mut this.captures.report {
+                    report.jobs.extend(jobs.iter().map(|job| job.id.clone()));
+                    report.skipped.extend(errors);
+                    report.accepted = true;
                 }
-            }
+                this.captures.jobs.splice(0..0, jobs.into_iter().rev());
+                this.run_jobs(cx);
+            });
         })
         .detach();
         cx.notify();
     }
+
+    /// 打开任务目录，并继续上次没有完成的任务。
+    pub(super) fn resume_jobs(&mut self, cx: &mut Context<Self>) {
+        let store = match Store::open(&self.data_directory) {
+            Ok(store) => Arc::new(store),
+            Err(error) => return self.show_notice(error.to_string(), cx),
+        };
+        self.captures.store = Some(store.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { store.load() }).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((jobs, errors)) => {
+                        this.captures.jobs.extend(jobs);
+                        if !errors.is_empty() {
+                            let errors: Vec<_> = errors.iter().map(ToString::to_string).collect();
+                            this.show_notice(
+                                errors.join(
+                                    "
+",
+                                ),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => this.show_notice(error.to_string(), cx),
+                }
+                this.run_jobs(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_jobs(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(store) = self.captures.store.clone() else {
+            return;
+        };
+        // 从旧到新，先收藏的先保存。
+        while self.captures.running.len() < MAX_RUNNING {
+            let running = &self.captures.running;
+            let next = self
+                .captures
+                .jobs
+                .iter()
+                .rev()
+                .find(|job| !job.is_finished() && !running.contains_key(&job.id));
+            let Some(mut job) = next.cloned() else { return };
+            let cancelled = Arc::new(AtomicBool::new(false));
+            self.captures
+                .running
+                .insert(job.id.clone(), cancelled.clone());
+            let store = store.clone();
+            cx.spawn(async move |this, cx| {
+                let (job, result) = cx
+                    .background_spawn(async move {
+                        let result = store.run(&mut job, &cancelled);
+                        (job, result)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| this.finish_job(job, result, cx));
+            })
+            .detach();
+        }
+    }
+
+    fn finish_job(&mut self, job: Job, result: tenon_core::Result<()>, cx: &mut Context<Self>) {
+        self.captures.running.remove(&job.id);
+        if let Err(error) = result {
+            self.show_notice(format!("{error}；重启后会重新核对这项收藏"), cx);
+        }
+        if let Some(known) = self.job_mut(&job.id) {
+            *known = job;
+            if !known.is_finished() {
+                known.state = State::Failed;
+                known.error = Some("无法记录任务状态".into());
+            }
+        }
+        self.run_jobs(cx);
+    }
+
+    fn job_mut(&mut self, id: &str) -> Option<&mut Job> {
+        self.captures.jobs.iter_mut().find(|job| job.id == id)
+    }
+
+    /// 取消、重试或移除一个任务。
+    pub(super) fn change_job(&mut self, id: &str, change: Change, cx: &mut Context<Self>) {
+        if change == Change::Cancel
+            && let Some(cancelled) = self.captures.running.get(id)
+        {
+            cancelled.store(true, Ordering::Relaxed);
+            return;
+        }
+        let Some(store) = self.captures.store.clone() else {
+            return;
+        };
+        let Some(job) = self.job_mut(id) else { return };
+        let result = match change {
+            Change::Cancel => {
+                job.state = State::Cancelled;
+                store.save(job)
+            }
+            Change::Retry => store.retry(job),
+            Change::Remove => store.remove(job),
+        };
+        if change == Change::Remove && result.is_ok() {
+            self.captures.jobs.retain(|job| job.id != id);
+        }
+        if let Err(error) = result {
+            self.show_notice(error.to_string(), cx);
+        }
+        self.run_jobs(cx);
+    }
+
+    /// 失败的任务可能存有唯一的一份内容，只能逐个移除。
+    fn clear_jobs(&mut self, cx: &mut Context<Self>) {
+        let finished: Vec<_> = self
+            .captures
+            .jobs
+            .iter()
+            .filter(|job| matches!(job.state, State::Done | State::Cancelled))
+            .map(|job| job.id.clone())
+            .collect();
+        for id in finished {
+            self.change_job(&id, Change::Remove, cx);
+        }
+    }
 }
 
-fn save_one(inbox: &Path, placed: &Placed) -> tenon_core::Result<PathBuf> {
-    let directory = match &placed.folder {
-        Some(folder) => inbox.join(folder),
-        None => inbox.to_owned(),
-    };
-    let staged = Staged::write(&directory, &placed.item.source, &AtomicBool::new(false))?;
-    staged.commit(&placed.item.name, |_, _| Ok(()))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Change {
+    Cancel,
+    Retry,
+    Remove,
 }
 
 /// 在收件箱中为每个文件夹新建同名文件夹，保留其中的层级。
@@ -608,20 +757,33 @@ impl Tenon {
 
 impl Tenon {
     fn render_report(&self, report: &Report, cx: &mut Context<Self>) -> impl IntoElement {
-        let summary: SharedString = match report.saved.as_slice() {
-            _ if !report.finished => "正在保存…".into(),
+        let jobs = self.captures.jobs.iter();
+        let jobs: Vec<_> = jobs.filter(|job| report.jobs.contains(&job.id)).collect();
+        let finished = report.accepted && jobs.iter().all(|job| job.is_finished());
+        let saved: Vec<_> = jobs.iter().filter_map(|job| job.saved.as_ref()).collect();
+        let summary: SharedString = match saved.as_slice() {
+            _ if !finished && jobs.len() > 1 => {
+                format!("正在保存… {} / {}", saved.len(), jobs.len()).into()
+            }
+            _ if !finished => "正在保存…".into(),
             [] => "没有保存任何文件".into(),
             [path] => format!("已保存到收件箱：{}", name(path)).into(),
             paths => format!("已保存到收件箱：{} 个文件", paths.len()).into(),
         };
-        let failed = report
-            .failed
-            .iter()
+        let failures = jobs.iter().filter_map(|job| {
+            let error = job.error.as_ref()?;
+            Some(format!("{}：{error}", job.name).into())
+        });
+        let failed: Vec<SharedString> = report.skipped.iter().cloned().chain(failures).collect();
+        let more = failed.len().saturating_sub(5);
+        let failed = failed
+            .into_iter()
             .take(5)
-            .cloned()
             .map(|error| div().text_color(cx.theme().muted_foreground).child(error));
-        let more = report.failed.len().saturating_sub(5);
-        let saved = report.saved.first().cloned().filter(|_| report.finished);
+        let saved = saved
+            .last()
+            .map(|path| (*path).clone())
+            .filter(|_| finished);
         capture_row("capture-report", cx)
             .child(
                 v_flex()
@@ -683,4 +845,99 @@ fn capture_row(id: &'static str, cx: &App) -> Div {
 
 fn text_cell(text: SharedString) -> Div {
     div().flex_1().min_w_0().child(text)
+}
+
+impl Tenon {
+    /// 主页中的任务：未完成与失败的在前，其余从新到旧。
+    pub(super) fn render_jobs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.captures.jobs.is_empty() {
+            return None;
+        }
+        let jobs = &self.captures.jobs;
+        let settled = |job: &&Job| matches!(job.state, State::Done | State::Cancelled);
+        let pending = jobs.iter().filter(|job| !settled(job));
+        let shown = pending.chain(jobs.iter().filter(settled)).take(MAX_SHOWN);
+        let rows: Vec<_> = shown
+            .enumerate()
+            .map(|(index, job)| self.render_job(index, job, cx).into_any_element())
+            .collect();
+        let hidden = jobs.len().saturating_sub(MAX_SHOWN);
+        let clear = Button::new("clear-jobs")
+            .tooltip("不影响收件箱中的文件；失败的任务会保留")
+            .on_click(cx.listener(|this, _, _, cx| this.clear_jobs(cx)));
+        let muted = cx.theme().muted_foreground;
+        let content = v_flex().children(rows).when(hidden > 0, |this| {
+            let text = format!("另有 {hidden} 项，在收件箱中查看");
+            this.child(div().px_2().text_sm().text_color(muted).child(text))
+        });
+        Some(section("收藏", clear, content, cx).into_any_element())
+    }
+
+    fn render_job(&self, index: usize, job: &Job, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let running = self.captures.running.contains_key(&job.id);
+        let (status, color): (SharedString, _) = match job.state {
+            State::Failed => (job.error.clone().unwrap_or_default().into(), theme.danger),
+            State::Cancelled => ("已取消".into(), theme.muted_foreground),
+            State::Done => (
+                format!("已保存 · {}", elapsed(now().saturating_sub(job.created))).into(),
+                theme.muted_foreground,
+            ),
+            _ if running => ("正在保存…".into(), theme.muted_foreground),
+            _ => ("等待保存".into(), theme.muted_foreground),
+        };
+        let button = |label: &'static str, change: Change| {
+            let id = job.id.clone();
+            Button::new((label, index))
+                .debug_selector(move || format!("{label}-{index}"))
+                .ghost()
+                .xsmall()
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.change_job(&id, change, cx)))
+        };
+        let saved = job.saved.clone().filter(|_| job.is_finished());
+        let title = saved.as_deref().map_or(job.name.clone(), name);
+        h_flex()
+            .px_2()
+            .py_1()
+            .gap_3()
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(color)
+                    .child(status),
+            )
+            .when_some(saved, |this, path| {
+                let shown = path.clone();
+                this.child(
+                    Button::new(("job-open", index))
+                        .ghost()
+                        .xsmall()
+                        .label("打开")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_read_only(&path, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new(("job-reveal", index))
+                        .ghost()
+                        .xsmall()
+                        .label("显示位置")
+                        .on_click(move |_, _, cx| cx.reveal_path(&shown)),
+                )
+            })
+            .when(!job.is_finished(), |this| {
+                this.child(button("取消", Change::Cancel))
+            })
+            .when(
+                matches!(job.state, State::Failed | State::Cancelled),
+                |this| {
+                    this.child(button("重试", Change::Retry))
+                        .child(button("移除", Change::Remove))
+                },
+            )
+    }
 }
