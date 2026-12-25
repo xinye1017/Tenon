@@ -4,6 +4,7 @@
 pub mod batch;
 pub mod classify;
 pub mod collection;
+pub mod decide;
 pub mod evaluate;
 pub mod identity;
 pub mod index;
@@ -21,6 +22,7 @@ pub mod store;
 
 pub use batch::{BatchRecord, BatchRecovery, Settled};
 pub use collection::{Collection, Filter};
+pub use decide::{DecisionProvider, Inquiry, LocalRules, Refusal, Reply};
 pub use index::{Found, Index, Note, Progress, Skipped, Touched};
 pub use moves::{Completed, MoveRecord, Recovery};
 pub use plan::{Plan, Survey};

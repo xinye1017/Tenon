@@ -86,7 +86,7 @@ impl Organizer {
                 let mut changed = false;
                 for (found, path) in found {
                     if this.index.apply(&path, found) {
-                        this.judgments.update(&this.index, &path);
+                        this.judgments.update(&this.index, &this.scope, &path);
                         changed = true;
                     }
                 }
