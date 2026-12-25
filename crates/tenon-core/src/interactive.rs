@@ -31,24 +31,28 @@ pub const MAX_TOTAL_BYTES: usize = 512 * 1024;
 pub const SUPPORTED: [Kind; 4] = [
     Kind {
         name: "stepper",
+        label: "逐步演示",
         purpose: "逐步回放一个过程",
         version: 1,
         read: |code| read_as(code, stepper::Raw::check).map(Component::Stepper),
     },
     Kind {
         name: "compare",
+        label: "对照",
         purpose: "按相同维度对照二到四个对象",
         version: 1,
         read: |code| read_as(code, compare::Raw::check).map(Component::Compare),
     },
     Kind {
         name: "explorer",
+        label: "参数图解",
         purpose: "改变一个参数，观察给定样本的结果",
         version: 1,
         read: |code| read_as(code, explorer::Raw::check).map(Component::Explorer),
     },
     Kind {
         name: "quiz",
+        label: "自测",
         purpose: "先作答，再看理由",
         version: 1,
         read: |code| read_as(code, quiz::Raw::check).map(Component::Quiz),
@@ -57,6 +61,8 @@ pub const SUPPORTED: [Kind; 4] = [
 
 pub struct Kind {
     pub name: &'static str,
+    /// 界面中的名称。
+    pub label: &'static str,
     /// 适合表达的内容。
     pub purpose: &'static str,
     pub version: u64,
@@ -208,6 +214,14 @@ pub fn parse(code: &str) -> Result<Component, Problem> {
             name.chars().take(32).collect::<String>()
         ))),
     }
+}
+
+/// 围栏声明的类型，不要求其余内容有效；JSON 有语法错误时无法得知。
+pub fn declared(code: &str) -> Option<&'static Kind> {
+    let Object(Header { kind, .. }) = read(code).ok()?;
+    SUPPORTED
+        .iter()
+        .find(|supported| Some(supported.name) == kind.as_deref())
 }
 
 /// 文档中的一个 `tenon-ui` 围栏。
@@ -389,10 +403,19 @@ fn explain(reason: &str) -> String {
         _ if reason.starts_with("missing field") => return format!("缺少字段 {}", field()),
         _ if reason.starts_with("duplicate field") => return format!("字段 {} 重复", field()),
         _ if reason.starts_with("invalid ") => {
-            let expected = reason
-                .split_once(", expected ")
-                .map(|(_, expected)| expected);
-            return format!("类型不符，需要 {}", expected.unwrap_or("其他类型"));
+            let expected =
+                reason
+                    .split_once(", expected ")
+                    .map_or("其他类型", |(_, expected)| match expected {
+                        "f64" => "数字",
+                        "u8" | "u32" | "u64" | "usize" => "非负整数",
+                        "a string" => "字符串",
+                        "a boolean" => "true 或 false",
+                        "a sequence" => "数组",
+                        _ if expected.starts_with("struct ") => "对象",
+                        _ => expected,
+                    });
+            return format!("类型不符，需要{expected}");
         }
         _ => reason,
     };

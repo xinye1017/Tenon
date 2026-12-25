@@ -1,5 +1,7 @@
 mod place;
 mod plain;
+#[cfg(test)]
+mod tests;
 
 use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 
@@ -31,7 +33,7 @@ use gpui_kit::{
 pub use place::Place;
 use place::{LayoutKey, Pending, Restore};
 use tenon_core::{
-    interactive::{LANGUAGE, contains_answers},
+    interactive::{self, LANGUAGE, contains_answers},
     markdown::{CALLOUTS, Document},
     search::find_matches,
 };
@@ -117,6 +119,19 @@ struct FindBar {
     /// 打开查找时的位置，首次跳到匹配后交给历史记录。
     origin: Option<Place>,
     _subscription: Subscription,
+}
+
+impl FindBar {
+    fn status(&self, cx: &App) -> String {
+        let input = self.input.read(cx);
+        match self.matches.len() {
+            // 组词中的文字还没有参与查找。
+            0 if input.value().is_empty() || input.is_composing() => String::new(),
+            0 => "无结果".to_owned(),
+            MAX_MATCHES => format!("{} / {MAX_MATCHES}+", self.current + 1),
+            count => format!("{} / {count}", self.current + 1),
+        }
+    }
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -519,12 +534,7 @@ impl Reader {
     fn render_find(&self, find: &FindBar, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let none = find.matches.is_empty();
-        let status = match find.matches.len() {
-            0 if find.input.read(cx).value().is_empty() => String::new(),
-            0 => "无结果".to_owned(),
-            MAX_MATCHES => format!("{} / {MAX_MATCHES}+", find.current + 1),
-            count => format!("{} / {count}", find.current + 1),
-        };
+        let status = find.status(cx);
         h_flex()
             .key_context(FIND_CONTEXT)
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
@@ -847,6 +857,10 @@ pub(crate) fn code_block_actions(
         .map(|this| match block.lang() {
             Some(language) if explain && language == LANGUAGE => {
                 let problem = blocks::problem(&code);
+                let label = match interactive::declared(&code) {
+                    Some(kind) => format!("{}组件未显示", kind.label),
+                    None => "组件未显示".to_owned(),
+                };
                 this.child(
                     h_flex()
                         .id("problem")
@@ -857,7 +871,7 @@ pub(crate) fn code_block_actions(
                         .gap_1()
                         .text_color(cx.theme().warning)
                         .child(Icon::new(IconName::TriangleAlert).xsmall())
-                        .child("未显示为演示")
+                        .child(label)
                         .tooltip(move |window, cx| Tooltip::new(problem.clone()).build(window, cx)),
                 )
             }

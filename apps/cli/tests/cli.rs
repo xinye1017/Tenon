@@ -34,6 +34,29 @@ fn exit_codes_distinguish_problems_from_failures() {
 }
 
 #[test]
+fn failures_are_json_when_requested() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("gbk.md");
+    fs::write(&file, [0xc4, 0xe3]).unwrap();
+    let file = file.to_str().unwrap();
+    for arguments in [
+        &["markdown", "check", "no-such-file.md", "--json"][..],
+        &["markdown", "check", file, "--json"],
+        &["theme", "validate", "no-such-file.toml", "--json"],
+        &["markdown", "check", "--json"],
+    ] {
+        let output = tenon(arguments);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(json(&output)["code"], 2);
+        assert!(!json(&output)["error"].as_str().unwrap().is_empty());
+        assert!(output.stderr.is_empty());
+    }
+    let text = tenon(&["markdown", "check", "no-such-file.md"]);
+    assert!(text.stdout.is_empty() && !text.stderr.is_empty());
+    assert_eq!(tenon(&["--help", "--json"]).status.code(), Some(0));
+}
+
+#[test]
 fn validates_themes() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("theme.toml");
@@ -98,6 +121,12 @@ fn rules_are_evaluated_on_an_independent_holdout() {
     fs::write(&file, value.to_string()).unwrap();
     let missing = evaluate("fixtures/organize/rules-r2.json", file.to_str().unwrap());
     assert_eq!(missing.status.code(), Some(2));
+    assert!(
+        json(&missing)["error"]
+            .as_str()
+            .unwrap()
+            .contains("holdout")
+    );
 
     let invalid = tenon(&["rules", "validate", cases, "--json"]);
     assert_eq!(invalid.status.code(), Some(1));

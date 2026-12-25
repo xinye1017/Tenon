@@ -50,7 +50,7 @@ cargo test -p tenon-ai --test claude -- --ignored --skip signed_out --test-threa
 
 运行 `cargo run --release -p tenon-desktop`，打开 `fixtures/markdown`。
 
-1. **输入法**：在 AI 输入框用常用的中文输入法输入一句话。候选框应紧跟光标；按 Enter 选字时不应发送；Esc 可取消组字。
+1. **输入法**：在 AI 输入框用常用的中文输入法输入一句话。候选框应紧跟光标；按 Enter 选字时不应发送；Esc 可取消组字。再按 Ctrl+F，用输入法输入文中的词：组词期间不应显示“无结果”，上屏后显示匹配数量。
 2. **DPI**：在系统设置中依次使用 100%、150%、200%，窗口保持打开。文字应清晰，布局不重叠。有多台显示器时，在不同缩放的显示器间拖动窗口。
 3. **滚动**：运行 `powershell -ExecutionPolicy Bypass -File scripts/bench.ps1`，记录 `frame_interval_ms` 的 `p95`，60 Hz 显示器上应接近 16.7。
 4. **GPU**：滚动文档时，任务管理器的“详细信息”中 `tenon-desktop.exe` 应占用 GPU；记录“专用 GPU 内存”。

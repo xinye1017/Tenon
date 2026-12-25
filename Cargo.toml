@@ -16,6 +16,8 @@ anyhow = "1"
 async-channel = "2"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
+# 与 gpui 使用同一版本，只用于写入 Windows 版本信息。
+embed-resource = "3"
 imagesize = "0.15"
 # 与 gpui-kit 使用同一解析器，保证语义分析与显示一致。
 markdown = "1"

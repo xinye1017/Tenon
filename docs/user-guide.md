@@ -110,7 +110,7 @@ tenon rules evaluate <规则.json> --cases <用例.json>
 
 `rules evaluate` 用离线用例评估规则，分别列出示例与独立留出的结果。它只读取这两个文件，不会启用规则。
 
-除 `skills path` 外都支持 `--json`。退出码：0 通过，1 发现问题，2 参数错误或无法读取。
+除 `skills path` 外都支持 `--json`。退出码：0 通过，1 发现问题，2 参数错误或无法读取；使用 `--json` 时，退出码 2 输出 `{"error": "…", "code": 2}`。
 
 ## 在其他 Agent 中使用 Skill
 

@@ -81,6 +81,8 @@ pub struct Tenon {
     organizing: bool,
     session: Option<Session>,
     notice: Option<SharedString>,
+    /// 提示是否展开了首行之后的详情。
+    notice_expanded: bool,
     choices: Option<Choices>,
     focus: FocusHandle,
     layout: Layout,
@@ -285,6 +287,7 @@ impl Tenon {
             organizing: false,
             session: None,
             notice,
+            notice_expanded: false,
             choices: None,
             focus,
             layout: Layout::default(),
@@ -740,6 +743,7 @@ impl Tenon {
 
     fn show_notice(&mut self, message: String, cx: &mut Context<Self>) {
         self.notice = Some(message.into());
+        self.notice_expanded = false;
         cx.notify();
     }
 
@@ -1074,7 +1078,7 @@ impl Tenon {
                         .ghost()
                         .icon(IconName::PanelLeft)
                         .tooltip("文件树（Ctrl+B）")
-                        .selected(shown.tree != Display::Hidden)
+                        .selected(self.session.is_some() && shown.tree != Display::Hidden)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_tree(&ToggleTree, window, cx);
                         })),
@@ -1183,7 +1187,7 @@ impl Tenon {
                         .ghost()
                         .icon(IconName::PanelRight)
                         .tooltip("AI 侧栏（Ctrl+J）")
-                        .selected(shown.assistant != Display::Hidden)
+                        .selected(self.session.is_some() && shown.assistant != Display::Hidden)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_assistant(&ToggleAssistant, window, cx);
                         })),
@@ -1352,6 +1356,64 @@ impl Tenon {
         }
     }
 
+    /// 多行的解析错误只显示首末两行，源码片段在详情中用等宽字体对齐。
+    fn render_notice(&self, notice: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (summary, details) = split_notice(notice);
+        let expanded = self.notice_expanded;
+        let theme = cx.theme();
+        v_flex()
+            .w_full()
+            .flex_none()
+            .bg(theme.warning.opacity(0.15))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                notice_row()
+                    .child(div().flex_1().min_w_0().child(summary))
+                    .when(details.is_some(), |this| {
+                        this.child(
+                            Button::new("notice-details")
+                                .ghost()
+                                .small()
+                                .label(if expanded { "收起" } else { "详情" })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.notice_expanded = !this.notice_expanded;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("close-notice")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Close)
+                            .tooltip("关闭提示")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notice = None;
+                                this.notice_expanded = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(details.filter(|_| expanded), |this, details| {
+                this.child(
+                    div()
+                        .id("notice-text")
+                        .px_4()
+                        .pb_2()
+                        .max_h(px(200.))
+                        .overflow_scroll()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_sm()
+                        .children(
+                            details
+                                .lines()
+                                .map(|line| div().whitespace_nowrap().child(line.to_owned())),
+                        ),
+                )
+            })
+    }
+
     fn render_choices(&self, choices: &Choices, cx: &mut Context<Self>) -> impl IntoElement {
         let root = self
             .session
@@ -1455,22 +1517,43 @@ fn message(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
         .justify_center()
         .p_6()
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(520.))
+                .text_center()
+                .child(text.into()),
+        )
 }
 
-fn banner(text: SharedString, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
+/// 多行提示的摘要与完整内容。
+fn split_notice(notice: &str) -> (String, Option<String>) {
+    let notice = notice.trim_end();
+    match (notice.split_once('\n'), notice.rsplit_once('\n')) {
+        (Some((first, _)), Some((_, reason))) => {
+            (format!("{first}：{reason}"), Some(notice.to_owned()))
+        }
+        _ => (notice.to_owned(), None),
+    }
+}
+
+fn notice_row() -> Div {
     h_flex()
         .w_full()
-        .flex_none()
         .px_4()
         .py_2()
         .gap_2()
         .text_sm()
+        .child(Icon::new(IconName::TriangleAlert).small().flex_none())
+}
+
+fn banner(text: SharedString, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    notice_row()
+        .flex_none()
         .bg(theme.warning.opacity(0.15))
         .border_b_1()
         .border_color(theme.border)
-        .child(Icon::new(IconName::TriangleAlert).small().flex_none())
         .child(div().min_w_0().child(text))
 }
 
@@ -1578,7 +1661,7 @@ impl Render for Tenon {
             }))
             .child(self.render_toolbar(shown, cx))
             .when_some(self.notice.clone(), |this, notice| {
-                this.child(banner(notice, cx))
+                this.child(self.render_notice(&notice, cx))
             })
             .when_some(self.choices.as_ref(), |this, choices| {
                 this.child(self.render_choices(choices, cx))

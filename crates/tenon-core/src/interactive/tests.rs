@@ -461,9 +461,13 @@ fn syntax_errors_say_how_to_fix_them() {
             r#""title":"题","title":"题""#,
             "字段 title 重复",
         ),
-        (r#""题""#, "1", "类型不符"),
+        (r#""题""#, "1", "类型不符，需要字符串"),
     ] {
         let found = reason(from, to);
         assert!(found.contains(expected), "{found}");
     }
+    let point = r#"{"version":1,"type":"explorer","title":"题","parameter":"x","samples":[{"at":1,"value":"一"}]}"#;
+    assert!(parse(point).unwrap_err().to_string().contains("需要数字"));
+    assert_eq!(declared(point).unwrap().label, "参数图解");
+    assert!(declared(r#"{"type":"video"}"#).is_none());
 }
