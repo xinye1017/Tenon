@@ -9,13 +9,52 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, theme::DEFAULT_THEME};
 
-const MAX_RECENT: usize = 8;
+const MAX_RECENT: usize = 6;
+const MAX_RECENT_FILES: usize = 5;
+
+/// 主页中可以隐藏与排序的部分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeModule {
+    Workspaces,
+    Files,
+}
+
+impl HomeModule {
+    pub const ALL: [Self; 2] = [Self::Workspaces, Self::Files];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Workspaces => "最近工作区",
+            Self::Files => "最近阅读",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentFile {
+    pub workspace: PathBuf,
+    /// 相对工作区的路径。
+    pub path: PathBuf,
+    /// 打开时间，Unix 秒。
+    pub opened: u64,
+}
+
+impl RecentFile {
+    pub fn absolute(&self) -> PathBuf {
+        self.workspace.join(&self.path)
+    }
+}
 
 /// 保存在应用数据目录中的设置，不写入用户工作区。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub recent_workspaces: Vec<PathBuf>,
+    /// 用户选定的收件箱；没有选定时不写入任何位置。
+    pub inbox: Option<PathBuf>,
+    /// 按显示顺序排列，不含隐藏的部分。
+    pub home_modules: Vec<HomeModule>,
     pub excluded_names: Vec<String>,
     pub theme: String,
     pub tree_visible: bool,
@@ -28,12 +67,15 @@ pub struct Settings {
     pub provider: String,
     /// 按提供方 id 手动指定的可执行文件。
     pub executables: BTreeMap<String, PathBuf>,
+    pub recent_files: Vec<RecentFile>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             recent_workspaces: Vec::new(),
+            inbox: None,
+            home_modules: HomeModule::ALL.into(),
             excluded_names: vec!["node_modules".into()],
             theme: DEFAULT_THEME.into(),
             tree_visible: true,
@@ -43,6 +85,7 @@ impl Default for Settings {
             interactive_blocks: true,
             provider: String::new(),
             executables: BTreeMap::new(),
+            recent_files: Vec::new(),
         }
     }
 }
@@ -74,6 +117,13 @@ impl Settings {
         self.recent_workspaces.retain(|recent| recent != workspace);
         self.recent_workspaces.insert(0, workspace.to_owned());
         self.recent_workspaces.truncate(MAX_RECENT);
+    }
+
+    pub fn add_recent_file(&mut self, file: RecentFile) {
+        self.recent_files
+            .retain(|recent| recent.absolute() != file.absolute());
+        self.recent_files.insert(0, file);
+        self.recent_files.truncate(MAX_RECENT_FILES);
     }
 }
 
@@ -126,6 +176,18 @@ mod tests {
         );
         let mut settings = Settings::default();
         settings.add_recent(Path::new("C:\\笔记 库"));
+        settings.inbox = Some("C:\\收件箱".into());
+        settings.home_modules.reverse();
+        for index in 0..7 {
+            settings.add_recent_file(RecentFile {
+                workspace: "C:\\笔记 库".into(),
+                path: format!("{}.md", index % 6).into(),
+                opened: index,
+            });
+        }
+        assert_eq!(settings.recent_files.len(), MAX_RECENT_FILES);
+        assert_eq!(settings.recent_files[0].opened, 6);
+        assert!(settings.recent_files.iter().all(|file| file.opened != 0));
         settings
             .executables
             .insert("codex".into(), "C:\\codex.cmd".into());

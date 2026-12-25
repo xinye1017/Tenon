@@ -1584,3 +1584,67 @@ fn parse_errors_are_summarized_with_details() {
     assert_eq!(details.unwrap(), error.trim_end());
     assert_eq!(super::split_notice("一行"), ("一行".to_owned(), None));
 }
+
+#[gpui_kit::test]
+fn home_keeps_the_reading_state(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    let reader = app.view.read_with(app.cx, |view, _| view.reader().unwrap());
+    let before = app.shown();
+    app.click("home-button");
+    app.settle();
+    assert!(app.has("home") && app.has("file-0"));
+    // 主页没有侧栏，快捷键不改变阅读时的偏好。
+    app.press("ctrl-b ctrl-j f11 ctrl-f");
+    app.press("escape");
+    assert!(!app.has("home"));
+    assert!(app.reading());
+    assert_eq!(app.shown(), before);
+    let current = app.view.read_with(app.cx, |view, _| view.reader().unwrap());
+    assert_eq!(reader, current);
+}
+
+#[gpui_kit::test]
+fn home_opens_recent_files_and_marks_missing_ones(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.navigate("双指针.md");
+    app.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    app.settle();
+    let names: Vec<_> = app
+        .saved()
+        .recent_files
+        .iter()
+        .map(|file| file.path.display().to_string())
+        .collect();
+    assert_eq!(names, ["双指针.md", "滑动窗口.md"]);
+    app.click("home-button");
+    app.settle();
+    app.click("file-1");
+    app.settle();
+    let title = |app: &mut App| app.view.read_with(app.cx, |view, _| view.breadcrumb());
+    assert!(title(&mut app).contains("滑动窗口.md"));
+
+    fs::remove_file(app.data.path().join("vault/双指针.md")).unwrap();
+    app.click("home-button");
+    app.settle();
+    app.click("file-1");
+    app.settle();
+    assert_eq!(title(&mut app), "主页");
+}
+
+#[gpui_kit::test]
+fn choosing_an_inbox_writes_nothing_into_it(cx: &mut TestAppContext) {
+    let app = App::open(1280., cx);
+    let inbox = app.data.path().canonicalize().unwrap().join("收件箱");
+    app.view.clone().update(app.cx, |view, cx| {
+        view.set_inbox(inbox.clone(), cx);
+        assert!(view.notice.is_some());
+        assert_eq!(view.settings.inbox, None);
+        fs::create_dir(&inbox).unwrap();
+        view.set_inbox(inbox.clone(), cx);
+    });
+    app.cx.run_until_parked();
+    assert_eq!(app.saved().inbox, Some(inbox.clone()));
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 0);
+}

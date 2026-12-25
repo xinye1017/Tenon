@@ -10,6 +10,8 @@ pub enum Error {
     Write { path: PathBuf, source: io::Error },
     #[error("{} 不是文件夹", .0.display())]
     NotADirectory(PathBuf),
+    #[error("{} 是符号链接或目录联接，不能作为收件箱", .0.display())]
+    LinkedInbox(PathBuf),
     #[error("{} 不在当前工作区内", .0.display())]
     OutsideWorkspace(PathBuf),
     #[error("{} 不是 UTF-8 文本，Tenon 没有转换或修改它", .0.display())]
