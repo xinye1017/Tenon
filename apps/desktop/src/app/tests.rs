@@ -778,3 +778,42 @@ fn comparisons_stay_readable_when_narrow(cx: &mut TestAppContext) {
     app.press("f11 f11");
     assert!(app.copied("ctrl-a ctrl-c").contains("是否连续	"));
 }
+
+#[gpui_kit::test]
+fn one_sample_drives_every_part_of_an_explorer(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.navigate("两条规则.md");
+    app.settle();
+    app.jump("改变 K");
+    let copied = |app: &mut App| {
+        app.view.clone().update_in(app.cx, |view, window, cx| {
+            let focus = view.reader().unwrap().focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        app.copied("ctrl-a ctrl-c")
+    };
+    assert!(copied(&mut app).contains("K = 1\n最长长度：3\n范围 [3, 6)：c c c\n"));
+
+    app.click("至多含 K 种字符的最长连续子串/bar-1");
+    assert!(copied(&mut app).contains("K = 2\n最长长度：4\n范围 [2, 6)：a c c c\n"));
+    app.click("至多含 K 种字符的最长连续子串/bar-1");
+    app.press("right right right");
+    assert!(copied(&mut app).contains("K = 3\n最长长度：6\n"));
+
+    // 滑块吸附到样本，两端不越界。
+    let slider = app.bounds("至多含 K 种字符的最长连续子串/slider");
+    let at = |ratio: f32| point(slider.left() + slider.size.width * ratio, slider.center().y);
+    app.drag(at(0.97), at(0.4));
+    assert!(copied(&mut app).contains("K = 2\n最长长度：4\n"));
+    app.drag(at(0.5), at(0.) - point(px(200.), px(0.)));
+    assert!(copied(&mut app).contains("K = 1\n最长长度：3\n"));
+
+    app.jump("附：两组合成数据");
+    app.click("学习率与验证集准确率/bar-1");
+    app.click("缓存状态与延迟/bar-0");
+    app.press("right right");
+    let text = copied(&mut app);
+    assert!(text.contains("学习率 = 0.01\n准确率：92.4%\n"), "{text}");
+    assert!(text.contains("缓存状态 = 热缓存\n延迟：1.5 ms\n"), "{text}");
+    assert!(text.contains("K = 1\n"));
+}

@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use tenon_core::interactive::Component;
 
-use super::{Block, Progress, compare, lock, stepper};
+use super::{Block, Progress, compare, explorer, lock, stepper};
 
 actions!(interactive_block, [Previous, Next]);
 
@@ -54,6 +54,18 @@ impl Handle {
         self.remeasure(cx);
     }
 
+    pub fn id(&self) -> usize {
+        self.block.id as usize
+    }
+
+    /// 选择一项而不移动焦点，用于自带焦点的控件。
+    pub fn select(&self, index: usize, cx: &mut App) {
+        let previous = std::mem::replace(&mut lock(&self.block.progress).index, index);
+        if previous != index {
+            self.remeasure(cx);
+        }
+    }
+
     /// 块高可能随内容改变；只重新测量，不重新解析。
     fn remeasure(&self, cx: &mut App) {
         let _ = self
@@ -91,6 +103,7 @@ impl Handle {
     fn step(&self, offset: isize, window: &mut Window, cx: &mut App) {
         let count = match &self.block.component {
             Some(Component::Stepper(stepper)) => stepper.steps.len(),
+            Some(Component::Explorer(explorer)) => explorer.samples.len(),
             _ => return cx.propagate(),
         };
         self.update(
@@ -128,6 +141,7 @@ pub(super) fn render(
     let content = match component {
         Component::Stepper(stepper) => stepper::render(stepper, progress, &handle, cx),
         Component::Compare(compare) => compare::render(compare, progress, &handle, cx),
+        Component::Explorer(explorer) => explorer::render(explorer, progress, &handle, window, cx),
         _ => Content {
             body: component
                 .initial_text()
