@@ -80,6 +80,7 @@
 |---|---|
 | fmt / clippy / test / release build / bench clippy | PASS |
 | 顶栏拖动、双击最大化与还原、最大化按钮命中（`HTMAXBUTTON`）、关闭 | PASS（虚拟机实窗） |
+| 顶栏按钮的真实鼠标点击 | PASS（虚拟机实窗）。最初点不动：系统的移动循环吞掉了松开，已修复 |
 | 150%、200% 缩放 | PASS（向窗口发送 `WM_DPICHANGED` 模拟） |
 | 真机贴靠布局、不同缩放的双显示器 | NOT RUN |
 | CI | 未确认 |

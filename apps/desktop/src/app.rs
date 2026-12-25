@@ -1092,6 +1092,12 @@ impl Tenon {
             .size_full()
             .min_w_0()
             .gap_1()
+            // 按钮已处理的按下不能再交给系统：标题栏的移动循环会吞掉松开，按钮就点不动。
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                if window.default_prevented() {
+                    cx.stop_propagation();
+                }
+            })
             .when(!reading && open, |this| {
                 this.child(
                     Button::new("toggle-tree")
@@ -1217,7 +1223,7 @@ impl Tenon {
                     )
                 })
             });
-        // 按钮会阻止默认行为，其余空白处用于拖动窗口与双击最大化。
+        // 其余空白处用于拖动窗口与双击最大化。
         TitleBar::new()
             .h(TOOLBAR_HEIGHT)
             .pl_2()
