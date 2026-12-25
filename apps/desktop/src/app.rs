@@ -1,5 +1,6 @@
 #[cfg(feature = "bench")]
 mod bench;
+mod captures;
 mod home;
 
 use std::{
@@ -29,12 +30,12 @@ use gpui_kit::{
 use tenon_ai::AgentProvider;
 use tenon_core::{
     anchor::TextAnchor,
-    links::{LinkTarget, resolve_link},
+    links::{LinkTarget, check_image, is_image, resolve_link},
     markdown,
     settings::Settings,
     theme::ThemeStore,
     watcher::{Changes, WorkspaceWatcher},
-    workspace::{EntryKind, Workspace, is_markdown},
+    workspace::{EntryKind, Workspace, is_markdown, is_text},
 };
 use tenon_ui::{
     assistant::{Assistant, AssistantEvent},
@@ -71,6 +72,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-j", ToggleAssistant, None),
         KeyBinding::new("f11", ToggleFocusedReading, None),
         KeyBinding::new("escape", Dismiss, None),
+        KeyBinding::new("ctrl-v", captures::CaptureClipboard, Some("Home")),
         KeyBinding::new("alt-left", GoBack, None),
         KeyBinding::new("alt-right", GoForward, None),
     ]);
@@ -85,6 +87,7 @@ pub struct Tenon {
     playground_visible: bool,
     organizing: bool,
     home: home::Home,
+    captures: captures::Captures,
     session: Option<Session>,
     notice: Option<SharedString>,
     /// 与 `notice` 分开：打开文档等操作会清除提示，但主题在修好之前仍然无效。
@@ -141,6 +144,7 @@ enum Content {
     Markdown(Entity<Reader>),
     /// 外部删除后保留已显示的内容，并提示用户。
     Missing(Option<Entity<Reader>>),
+    Image,
     Unsupported,
     Failed(SharedString),
 }
@@ -305,6 +309,7 @@ impl Tenon {
             playground_visible: false,
             organizing: false,
             home: home::Home::default(),
+            captures: captures::Captures::default(),
             session: None,
             notice,
             notice_expanded: false,
@@ -321,6 +326,7 @@ impl Tenon {
             this.open_workspace(&path, window, cx);
         }
         this.check_home(cx);
+        this.accept_drops(window, cx);
         #[cfg(feature = "bench")]
         bench::start(window, cx);
         this
@@ -453,13 +459,16 @@ impl Tenon {
         session
             .tree
             .update(cx, |tree, cx| tree.select(Some(&path), cx));
-        let readable = is_markdown(&path);
+        let readable = is_markdown(&path) || is_text(&path);
         let opened = path.clone();
         let (content, load) = if readable {
             (
                 Content::Loading,
                 load_document(session.workspace.clone(), path.clone(), cx),
             )
+        } else if is_image(&path) {
+            let workspace = session.workspace.clone();
+            (Content::Loading, load_image(workspace, path.clone(), cx))
         } else {
             (Content::Unsupported, Task::ready(()))
         };
@@ -1191,7 +1200,7 @@ impl Tenon {
                     .map(|reader| reader::outline_button(&reader, cx)),
             )
             .when(
-                self.reader().is_some() && !self.playground_visible,
+                !home && self.reader().is_some() && !self.playground_visible,
                 |this| {
                     this.child(
                         Button::new("focused-reading")
@@ -1357,6 +1366,15 @@ impl Tenon {
         };
         match &document.content {
             Content::Loading => message("正在读取…", cx).into_any_element(),
+            Content::Image => div()
+                .size_full()
+                .p_6()
+                .child(
+                    img(document.path.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::ScaleDown),
+                )
+                .into_any_element(),
             Content::Failed(error) => message(error.clone(), cx).into_any_element(),
             Content::Unsupported => {
                 let path = document.path.clone();
@@ -1543,6 +1561,32 @@ fn load_document(workspace: Workspace, path: PathBuf, cx: &mut Context<Tenon>) -
     })
 }
 
+fn load_image(workspace: Workspace, path: PathBuf, cx: &mut Context<Tenon>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        let target = path.clone();
+        let result = cx
+            .background_spawn(async move {
+                workspace
+                    .ensure_inside(&target)
+                    .map_err(|error| error.to_string())?;
+                check_image(&target).map_err(str::to_owned)
+            })
+            .await;
+        let _ = this.update(cx, |this, cx| {
+            let session = this.session.as_mut();
+            if let Some(document) = session.and_then(|session| session.document.as_mut())
+                && document.path == path
+            {
+                document.content = match result {
+                    Ok(()) => Content::Image,
+                    Err(error) => Content::Failed(error.into()),
+                };
+                cx.notify();
+            }
+        });
+    })
+}
+
 fn tree_panel(session: &Session, cx: &App) -> impl IntoElement + use<> {
     div()
         .size_full()
@@ -1601,6 +1645,7 @@ fn banner(text: SharedString, cx: &App) -> impl IntoElement {
 
 impl Render for Tenon {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.captures.viewport = window.viewport_size();
         // 切换文档会销毁持有焦点的阅读器；没有焦点时快捷键全部失效。
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
@@ -1678,6 +1723,8 @@ impl Render for Tenon {
         let root = v_flex()
             .size_full()
             .track_focus(&self.focus)
+            .when(self.on_home(), |this| this.key_context("Home"))
+            .on_action(cx.listener(Self::capture_clipboard))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(blocks::copy_selection)
@@ -1727,6 +1774,7 @@ impl Render for Tenon {
                     cx,
                 ))
             })
+            .children(self.render_captures(cx))
             .when_some(self.choices.as_ref(), |this, choices| {
                 this.child(self.render_choices(choices, cx))
             })
@@ -1737,7 +1785,8 @@ impl Render for Tenon {
                     .min_h_0()
                     .w_full()
                     .child(body)
-                    .children(shown.covering().map(|panel| self.render_cover(panel, cx))),
+                    .children(shown.covering().map(|panel| self.render_cover(panel, cx)))
+                    .children(self.render_drop_overlay(cx)),
             );
         #[cfg(feature = "bench")]
         let root = root.child(bench::paint_probe());

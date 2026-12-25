@@ -140,6 +140,21 @@ pub fn is_markdown(path: &Path) -> bool {
     })
 }
 
+/// 可以按纯文本显示的文件。
+pub fn is_text(path: &Path) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "txt", "text", "log", "json", "jsonl", "toml", "yaml", "yml", "xml", "csv", "tsv", "ini",
+        "conf", "html", "htm", "css", "js", "jsx", "ts", "tsx", "rs", "py", "java", "kt", "go",
+        "c", "h", "cpp", "hpp", "cs", "rb", "php", "swift", "lua", "sql", "sh", "ps1", "bat",
+        "tex", "bib",
+    ];
+    path.extension().is_some_and(|extension| {
+        EXTENSIONS
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
 fn entry_kind(path: &Path, metadata: &Metadata) -> EntryKind {
     if metadata.file_type().is_symlink() {
         EntryKind::Link
