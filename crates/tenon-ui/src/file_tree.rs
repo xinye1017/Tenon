@@ -1,4 +1,10 @@
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::{
     component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex},
@@ -30,6 +36,9 @@ pub struct FileTreeView {
     workspace: Workspace,
     tree: FileTree,
     selected: Option<PathBuf>,
+    /// 正在读取的目录与最近一次读取的编号；较早的读取可能更晚返回。
+    loads: HashMap<PathBuf, u64>,
+    last_load: u64,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
 }
@@ -49,10 +58,12 @@ pub fn init(cx: &mut App) {
 impl FileTreeView {
     pub fn new(workspace: Workspace, cx: &mut Context<Self>) -> Self {
         let root = workspace.root().to_owned();
-        let view = Self {
+        let mut view = Self {
             tree: FileTree::new(root.clone()),
             workspace,
             selected: None,
+            loads: HashMap::new(),
+            last_load: 0,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
         };
@@ -82,13 +93,16 @@ impl FileTreeView {
         }
         if changes.rescan {
             reload.extend(self.tree.loaded_directories());
+            reload.extend(self.loads.keys().cloned());
         }
         reload.extend(
             changes
                 .paths
                 .iter()
                 .filter_map(|path| path.parent())
-                .filter(|directory| self.tree.is_loaded(directory))
+                .filter(|directory| {
+                    self.tree.is_loaded(directory) || self.loads.contains_key(*directory)
+                })
                 .map(Path::to_owned),
         );
         reload.sort();
@@ -98,7 +112,8 @@ impl FileTreeView {
         }
     }
 
-    fn load(&self, directory: PathBuf, cx: &mut Context<Self>) {
+    fn load(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+        let load = self.begin_load(&directory);
         let workspace = self.workspace.clone();
         cx.spawn(async move |this, cx| {
             let target = directory.clone();
@@ -106,20 +121,40 @@ impl FileTreeView {
                 .background_spawn(async move { workspace.list(&target) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(entries) => this.tree.set_listing(&directory, entries),
-                    Err(error) => {
-                        this.tree.remove_directory(&directory);
-                        // 目录在读取前被删除属于正常的外部变化。
-                        if directory == this.tree.root() || directory.exists() {
-                            cx.emit(FileTreeEvent::Failed(error.to_string().into()));
-                        }
-                    }
-                }
-                cx.notify();
+                this.finish_load(&directory, load, result, cx);
             });
         })
         .detach();
+    }
+
+    fn begin_load(&mut self, directory: &Path) -> u64 {
+        self.last_load += 1;
+        self.loads.insert(directory.to_owned(), self.last_load);
+        self.last_load
+    }
+
+    fn finish_load(
+        &mut self,
+        directory: &Path,
+        load: u64,
+        result: tenon_core::Result<Vec<Entry>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loads.get(directory) != Some(&load) {
+            return;
+        }
+        self.loads.remove(directory);
+        match result {
+            Ok(entries) => self.tree.set_listing(directory, entries),
+            Err(error) => {
+                self.tree.remove_directory(directory);
+                // 目录在读取前被删除属于正常的外部变化。
+                if directory == self.tree.root() || directory.exists() {
+                    cx.emit(FileTreeEvent::Failed(error.to_string().into()));
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn activate(&mut self, index: usize, cx: &mut Context<Self>) {

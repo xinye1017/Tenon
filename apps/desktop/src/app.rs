@@ -416,11 +416,7 @@ impl Tenon {
         self.choices = None;
         self.playground_visible = false;
         self.organizing = false;
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned().into());
-        self.assistant
-            .update(cx, |assistant, cx| assistant.set_document(name, cx));
+        self.name_document(&path, cx);
         let Some(session) = &mut self.session else {
             return;
         };
@@ -446,6 +442,14 @@ impl Tenon {
             _load: load,
         });
         cx.notify();
+    }
+
+    fn name_document(&self, path: &Path, cx: &mut Context<Self>) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned().into());
+        self.assistant
+            .update(cx, |assistant, cx| assistant.set_document(name, cx));
     }
 
     fn finish_loading(
@@ -738,6 +742,8 @@ impl Tenon {
         if affected && is_markdown(&document.path) {
             document._load = load_document(session.workspace.clone(), document.path.clone(), cx);
         }
+        let path = document.path.clone();
+        self.name_document(&path, cx);
         cx.notify();
     }
 

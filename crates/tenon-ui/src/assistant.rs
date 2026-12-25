@@ -185,6 +185,10 @@ impl Assistant {
         this
     }
 
+    pub fn document(&self) -> Option<&SharedString> {
+        self.document.as_ref()
+    }
+
     pub fn set_document(&mut self, name: Option<SharedString>, cx: &mut Context<Self>) {
         if self.document != name {
             self.document = name;

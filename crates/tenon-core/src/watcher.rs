@@ -70,14 +70,9 @@ fn forward_batches(raw: &Receiver<Event>, overflowed: &AtomicBool, output: &Send
         let mut batch = Batch::default();
         batch.add(event);
         let deadline = Instant::now() + MAX_DELAY;
-        loop {
-            let wait = QUIET.min(deadline.saturating_duration_since(Instant::now()));
-            match raw.recv_timeout(wait) {
-                Ok(event) if Instant::now() < deadline => batch.add(event),
-                Ok(event) => {
-                    batch.add(event);
-                    break;
-                }
+        while !batch.is_complete(deadline) {
+            match raw.recv_timeout(QUIET) {
+                Ok(event) => batch.add(event),
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -96,19 +91,27 @@ struct Batch {
 }
 
 impl Batch {
+    /// 不在一次重命名的两个事件之间截断。
+    fn is_complete(&self, deadline: Instant) -> bool {
+        self.renamed_from.is_none() && Instant::now() >= deadline
+    }
+
     fn add(&mut self, event: Event) {
         self.changes.rescan |= event.need_rescan();
+        if event.kind.is_access() {
+            return;
+        }
+        let renamed_from = self.renamed_from.take();
         match (event.kind, event.paths.as_slice()) {
-            (EventKind::Access(_), _) => return,
             (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, to]) => {
                 self.changes.renames.push((from.clone(), to.clone()));
             }
-            // Windows 把一次重命名报告为相邻的两个事件。
+            // Windows 把一次重命名报告为相邻的两个事件；不相邻的属于不同操作。
             (EventKind::Modify(ModifyKind::Name(RenameMode::From)), [from]) => {
                 self.renamed_from = Some(from.clone());
             }
             (EventKind::Modify(ModifyKind::Name(RenameMode::To)), [to]) => {
-                if let Some(from) = self.renamed_from.take() {
+                if let Some(from) = renamed_from {
                     self.changes.renames.push((from, to.clone()));
                 }
             }
@@ -179,5 +182,30 @@ mod tests {
         fs::write(&temporary, "new").unwrap();
         fs::rename(&temporary, &target).unwrap();
         collect(&receiver, |all| all.paths.contains(&target));
+    }
+
+    fn renamed(mode: RenameMode, path: &str) -> Event {
+        Event::new(EventKind::Modify(ModifyKind::Name(mode))).add_path(path.into())
+    }
+
+    #[test]
+    fn pairs_only_adjacent_rename_events() {
+        let mut batch = Batch::default();
+        // `甲` 没有对应的新名称，`乙` 没有对应的旧名称。
+        batch.add(renamed(RenameMode::From, "甲.md"));
+        batch.add(Event::new(EventKind::Any).add_path("其他.md".into()));
+        batch.add(renamed(RenameMode::To, "乙.md"));
+        assert_eq!(batch.changes.renames, []);
+        assert_eq!(batch.changes.paths.len(), 3);
+
+        let passed = Instant::now();
+        batch.add(renamed(RenameMode::From, "丙.md"));
+        assert!(!batch.is_complete(passed));
+        batch.add(renamed(RenameMode::To, "丁.md"));
+        assert_eq!(
+            batch.changes.renames,
+            [(PathBuf::from("丙.md"), PathBuf::from("丁.md"))]
+        );
+        assert!(batch.is_complete(passed));
     }
 }
