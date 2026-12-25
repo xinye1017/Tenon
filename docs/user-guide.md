@@ -73,6 +73,13 @@ Tenon 是本地 Markdown 阅读器，可以就正在阅读的内容向本机的 
 | Codex | `npm install -g @openai/codex@0.180.0` | `codex login` |
 | Claude | `npm install -g @agentclientprotocol/claude-agent-acp@0.119.2` | `claude-agent-acp --cli auth login` |
 
+已在 Claude Code 或 Codex 中配置第三方模型时，不需要登录。Tenon 沿用本机的设置，不修改它们：
+
+- **Claude**：读取 `~/.claude/settings.json`（或 `CLAUDE_CONFIG_DIR`）中的接口地址、密钥、模型、代理与云平台设置。hooks、权限规则和 MCP 不生效。不支持 `apiKeyHelper`，请改用 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`。
+- **Codex**：使用 `config.toml` 中的模型与接口。你配置的 MCP 服务器在 Tenon 中关闭。
+
+`tenon doctor` 和侧栏会显示实际使用的模型与接口主机。45 秒没有收到消息时，侧栏会显示不含密钥的诊断信息。
+
 - 发送前，输入框上方会显示将发送给谁、哪个文件和多少内容。附带全文需要勾选。
 - AI 默认不能读取文件。侧栏的文件夹按钮可以授权读取当前工作区；其他位置的文件也可能因此被读取。
 - AI 请求执行操作时会显示审批卡片，批准只对这一次有效。

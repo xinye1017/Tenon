@@ -51,6 +51,48 @@
 | V7 | Phase 04 范围、真实分类与提炼、启用规则、重命名与计划 | `docs/manual-checklist.md` G 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
+## 真机报告与修复（2026-12-25）
+
+来源：用户的真机测试报告，由用户本机的另一个 Agent 撰写。提交 `1e31904`；ROG G513RM、RTX 3060、165 Hz、Windows 11。
+
+| 项目 | 真机结果 |
+|---|---|
+| 90 KiB 文档首屏 | PASS，P95 63–65 ms |
+| 滚动帧间隔 | PASS，P95 6.86–7.27 ms |
+| Claude 对话 | **FAIL**，`-32000`；报告试用 `settingSources: ["user"]` 后，对话在 45 秒内超时，原因未明 |
+| BUG-01 至 BUG-14 | **FAIL**，按下表修复 |
+
+| 修复 PR | 范围 | 状态 |
+|---|---|---|
+| 1 Provider 隔离 | BUG-01、BUG-14.6 | 完成；真实账号与用户的第三方模型 NOT RUN |
+| 2 大文档保护 | BUG-03 | 待做 |
+| 3 界面与命令行小修 | BUG-07、08、09、10、12、14.1、14.2、14.4 | 待做 |
+| 4 监听与文件树 | RISK-03、RISK-04 | 待做 |
+| 5 整理页性能 | BUG-05、11、14.3 | 待做 |
+| 6 组件与草稿性能 | BUG-13、14.5 | 待做 |
+| 7 首屏解析与图片查找 | BUG-06；BUG-04 只写用户指南 | 待做 |
+
+不在本轮：BUG-02（空闲时持续重绘）等待 GPUI 发布包含 [#757](https://github.com/zed-industries/gpui/pull/757) 的版本，不改用 `gpui-fast`；BUG-04 的显卡选择没有上游配置，不改依赖。P4-5b 仍未授权。
+
+### 修复 1：Provider 隔离
+
+- Claude 只取用户设置中的连接与模型，保持 `settingSources: []`；见 ADR 0004。
+- Codex 沿用 `config.toml` 的模型与接口，逐个关闭用户的 MCP；见 ADR 0003。原先用 `codex login status` 检测，会把可用的第三方接口误报为未登录，已改正。
+- 侧栏、`tenon doctor` 显示实际模型与接口主机；45 秒无消息时显示脱敏诊断，不中断会话。
+
+| 验证 | 结果 |
+|---|---|
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS |
+| 隔离配置与本地假接口，真实 Claude ACP 0.119.2：第三方模型与请求头生效、两轮会话、停止 | PASS |
+| 同上，用户设置含 hooks 与 `allow: ["Read"]`：hooks 未执行，读工作区外文件仍需审批 | PASS |
+| `apiKeyHelper` 未执行，提示暂不支持 | PASS |
+| 真实 Codex 0.180.0：第三方模型与 `env_key`（含 `.env`）生效，MCP 未启动，用户的 `danger-full-access` 未生效 | PASS |
+| 接口不通时 45 秒诊断不含密钥（Claude） | PASS |
+| Bedrock、Vertex、Foundry | NOT RUN，只测了变量选择 |
+| 真实账号、用户的第三方模型 | NOT RUN，步骤见 `docs/manual-checklist.md` A、C 节 |
+
+本地假接口只证明协议与隔离，不代替真实 Provider 验收。
+
 ## M0（2026-12-25）
 
 ### 交付

@@ -1,8 +1,10 @@
 //! Claude Agent ACP（协议版本 1），见 ADR 0004。
 
+mod user_config;
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{Receiver, sync_channel},
     thread,
     time::Duration,
@@ -10,18 +12,24 @@ use std::{
 
 use serde_json::{Value, json};
 
+use user_config::UserConfig;
+
+use super::{Patience, STALL_AFTER};
 use crate::{
     executable,
     provider::{
-        AgentProvider, Approval, Capabilities, Command, Decision, Detection, EVENT_CAPACITY, Error,
-        Event, INPUT_CAPACITY, Input, Result, Session, SessionConfig, Usage,
+        AgentProvider, Approval, Availability, Capabilities, Command, Decision, Detection,
+        EVENT_CAPACITY, Error, Event, INPUT_CAPACITY, Input, Result, Session, SessionConfig, Usage,
     },
+    redact::Redactor,
     rpc::{Connection, Dialect, Message},
 };
 
 const INSTALL_HINT: &str = "请运行 npm install -g @agentclientprotocol/claude-agent-acp，\
     或在 settings.toml 的 [executables] 中指定 claude 的路径";
 const LOGIN_HINT: &str = "请在终端运行 claude-agent-acp --cli auth login";
+const HELPER_HINT: &str = "用户设置通过 apiKeyHelper 运行命令取得密钥，Tenon 暂不支持；\
+    请改用 ANTHROPIC_AUTH_TOKEN 或 ANTHROPIC_API_KEY";
 const MINIMUM_VERSION: (u32, u32, u32) = (0, 119, 2);
 const PROTOCOL_VERSION: u64 = 1;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -61,12 +69,9 @@ impl AgentProvider for ClaudeProvider {
     fn detect(&self) -> Detection {
         super::detect(
             self.executable(),
-            &super::Requirements {
-                install_hint: INSTALL_HINT,
-                login_hint: LOGIN_HINT,
-                minimum_version: MINIMUM_VERSION,
-                status_arguments: &["--cli", "auth", "status"],
-            },
+            INSTALL_HINT,
+            MINIMUM_VERSION,
+            query_status,
         )
     }
 
@@ -79,20 +84,75 @@ impl AgentProvider for ClaudeProvider {
             program: executable.display().to_string(),
             message: error.to_string(),
         };
+        let user = UserConfig::load();
+        if user.needs_helper() {
+            return Err(Error::Launch {
+                program: "Claude".into(),
+                message: HELPER_HINT.into(),
+            });
+        }
         let (input, inputs) = sync_channel(INPUT_CAPACITY);
         let (events, receiver) = async_channel::bounded(EVENT_CAPACITY);
         let connection = Connection::spawn(
-            std::process::Command::new(&executable).current_dir(&config.working_directory),
+            std::process::Command::new(&executable)
+                .current_dir(&config.working_directory)
+                // 经环境变量传递，密钥不出现在命令行与协议消息中。
+                .envs(&user.environment),
             Dialect::JsonRpc2,
             input.clone(),
         )
         .map_err(launch)?;
         thread::Builder::new()
             .name("claude-session".into())
-            .spawn(move || Worker::new(connection, config, events).run(&inputs))
+            .spawn(move || Worker::new(connection, config, user, events).run(&inputs))
             .map_err(launch)?;
         Ok(Session::new(input, receiver))
     }
+}
+
+/// 与会话使用相同的设置来源，避免检测结果与实际提问不一致。
+fn query_status(executable: &Path) -> (Availability, Option<String>) {
+    let user = UserConfig::load();
+    if user.needs_helper() {
+        let reason = HELPER_HINT.into();
+        return (Availability::Misconfigured { reason }, Some(user.summary()));
+    }
+    let status = executable::probe(
+        executable,
+        ["--cli", "--setting-sources=", "auth", "status"],
+        user.environment.clone(),
+    );
+    let availability = match status {
+        Some(status) if status.succeeded => Availability::Ready,
+        None => Availability::Unknown,
+        Some(_) => match unusable(&user) {
+            Some(reason) => Availability::Misconfigured { reason },
+            None => Availability::Unauthenticated {
+                hint: LOGIN_HINT.into(),
+            },
+        },
+    };
+    let ready = availability == Availability::Ready;
+    let connection = (ready || user.is_third_party()).then(|| match &user.problem {
+        Some(problem) => format!("{}（{problem}）", user.summary()),
+        None => user.summary(),
+    });
+    (availability, connection)
+}
+
+/// 用户设置无法使用的原因；`None` 表示没有第三方接口，应当登录。
+fn unusable(user: &UserConfig) -> Option<String> {
+    if user.uses_helper {
+        return Some(HELPER_HINT.into());
+    }
+    user.problem.clone().or_else(|| {
+        user.is_third_party().then(|| {
+            format!(
+                "已设置接口 {}，但没有可用的密钥。请检查 Claude 用户设置中的 env",
+                user.endpoint()
+            )
+        })
+    })
 }
 
 enum Call {
@@ -114,6 +174,9 @@ struct PendingApproval {
 struct Worker {
     connection: Connection,
     config: SessionConfig,
+    user: UserConfig,
+    redactor: Redactor,
+    patience: Patience,
     events: async_channel::Sender<Event>,
     calls: HashMap<i64, Call>,
     session: Option<String>,
@@ -130,11 +193,15 @@ impl Worker {
     fn new(
         connection: Connection,
         config: SessionConfig,
+        user: UserConfig,
         events: async_channel::Sender<Event>,
     ) -> Self {
         Self {
             connection,
             config,
+            redactor: user.redactor(),
+            user,
+            patience: Patience::new(STALL_AFTER),
             events,
             calls: HashMap::new(),
             session: None,
@@ -150,7 +217,9 @@ impl Worker {
     fn run(mut self, inputs: &Receiver<Input>) {
         let Err(end) = self.serve(inputs) else { return };
         if let Some(reason) = end {
-            let _ = self.events.send_blocking(Event::Disconnected(reason));
+            let _ = self
+                .events
+                .send_blocking(Event::Disconnected(self.redactor.apply(&reason)));
         }
         self.connection.close(CLOSE_TIMEOUT);
     }
@@ -171,12 +240,25 @@ impl Worker {
             }),
         )?;
         loop {
-            match inputs.recv().map_err(|_| None)? {
-                Input::Command(command) => self.command(command)?,
-                Input::Message(message) => self.message(message)?,
-                Input::Closed => return Err(Some("Claude 进程已退出".into())),
+            let waiting = !self.ready || (self.running && self.approvals.is_empty());
+            match self.patience.next(inputs, waiting).map_err(|_| None)? {
+                None => self.stalled()?,
+                Some(Input::Command(command)) => self.command(command)?,
+                Some(Input::Message(message)) => self.message(message)?,
+                Some(Input::Closed) => return Err(Some("Claude 进程已退出".into())),
             }
         }
+    }
+
+    fn stalled(&self) -> Result<(), End> {
+        let stage = if self.ready {
+            "等待模型回复"
+        } else {
+            "启动会话"
+        };
+        let diagnostics = format!("{}；{}", self.user.summary(), self.user.diagnostics());
+        let message = self.patience.message("Claude", stage, &diagnostics);
+        self.emit(Event::Stalled(self.redactor.apply(&message)))
     }
 
     fn emit(&self, event: Event) -> Result<(), End> {
@@ -204,6 +286,7 @@ impl Worker {
 
     fn prompt(&mut self, prompt: &str) -> Result<(), End> {
         self.running = true;
+        self.patience.restart();
         let params = json!({
             "sessionId": self.session,
             "prompt": [{ "type": "text", "text": prompt }],
@@ -263,7 +346,7 @@ impl Worker {
                     self.update(&params["update"])
                 }
                 "auth/status_update" if params["state"] == "unauthenticated" => {
-                    Err(Some(signed_out()))
+                    Err(Some(self.unauthenticated("Claude 报告未登录")))
                 }
                 _ => Ok(()),
             },
@@ -273,18 +356,19 @@ impl Worker {
 
     fn response(&mut self, call: &Call, result: Result<Value, Value>) -> Result<(), End> {
         let result = result.map_err(|error| {
+            let message = error["message"].as_str().unwrap_or("未知错误");
             // ACP 的 auth_required。
             if error["code"] == -32000 {
-                return signed_out();
+                return self.unauthenticated(message);
             }
-            error["message"].as_str().unwrap_or("未知错误").to_owned()
+            self.redactor.apply(message)
         });
         match (call, result) {
             (Call::Initialize, Ok(response)) => {
                 if response["protocolVersion"] != PROTOCOL_VERSION {
                     return Err(Some("Claude Agent ACP 的协议版本不兼容".into()));
                 }
-                let params = session_params(&self.config);
+                let params = session_params(&self.config, &self.user);
                 self.call(Call::NewSession, "session/new", params)
             }
             (Call::NewSession, Ok(response)) => {
@@ -292,6 +376,7 @@ impl Worker {
                     return Err(Some("Claude 返回了无法识别的会话".into()));
                 };
                 self.session = Some(id.to_owned());
+                self.select_model(&response["configOptions"])?;
                 // 默认的 auto 模式由模型自行批准操作，必须改为逐次询问用户。
                 let params = json!({ "sessionId": id, "modeId": "default" });
                 self.call(Call::SetMode, "session/set_mode", params)
@@ -321,6 +406,20 @@ impl Worker {
                 })
             }
             (_, Err(message)) => Err(Some(message)),
+        }
+    }
+
+    fn unauthenticated(&self, message: &str) -> String {
+        if let Some(reason) = unusable(&self.user) {
+            return self.redactor.apply(&format!("{reason}（{message}）"));
+        }
+        format!("Claude 尚未登录。{LOGIN_HINT}，然后新建会话")
+    }
+
+    fn select_model(&self, options: &Value) -> Result<(), End> {
+        match model_name(options) {
+            Some(model) => self.emit(Event::ModelSelected(model)),
+            None => Ok(()),
         }
     }
 
@@ -360,12 +459,19 @@ impl Worker {
     }
 
     fn update(&mut self, update: &Value) -> Result<(), End> {
+        if matches!(
+            update["sessionUpdate"].as_str(),
+            Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update")
+        ) {
+            self.patience.progress();
+        }
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => match update["content"]["text"].as_str() {
                 Some(text) => self.emit(Event::TextDelta(text.to_owned())),
                 None => Ok(()),
             },
             Some("tool_call" | "tool_call_update") => self.tool(update),
+            Some("config_option_update") => self.select_model(&update["configOptions"]),
             Some("usage_update") => match update["used"].as_u64() {
                 Some(total_tokens) => self.emit(Event::UsageUpdated(Usage {
                     total_tokens,
@@ -403,11 +509,28 @@ fn broken(_: std::io::Error) -> End {
     Some("与 Claude 的连接已断开".into())
 }
 
-fn signed_out() -> String {
-    format!("Claude 尚未登录。{LOGIN_HINT}，然后新建会话")
+/// 当前模型的显示名称；默认项的名称不含模型，改用说明。
+fn model_name(options: &Value) -> Option<String> {
+    let model = options
+        .as_array()?
+        .iter()
+        .find(|option| option["id"] == "model")?;
+    let current = model["currentValue"].as_str()?;
+    let chosen = model["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option["value"] == current);
+    let field = if current == "default" {
+        "description"
+    } else {
+        "name"
+    };
+    let name = chosen.and_then(|option| option[field].as_str());
+    Some(name.unwrap_or(current).to_owned())
 }
 
-fn session_params(config: &SessionConfig) -> Value {
+fn session_params(config: &SessionConfig, user: &UserConfig) -> Value {
     let tools: &[&str] = if config.workspace_access {
         READ_TOOLS
     } else {
@@ -423,8 +546,10 @@ fn session_params(config: &SessionConfig) -> Value {
             "claudeCode": {
                 "options": {
                     "tools": tools,
-                    // 工作区的 .claude 设置可以声明并运行命令，不能加载。
+                    // 工作区的设置可以运行命令；用户的设置可以运行 hooks，或用 allow 规则绕过审批。
+                    // 都不加载，只取其中的连接与模型设置。
                     "settingSources": [],
+                    "settings": user.settings,
                     "strictMcpConfig": true,
                     // 会话记录由 Tenon 保存，不在 ~/.claude 中另存一份文档内容。
                     "persistSession": false,
@@ -440,14 +565,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_names_follow_the_users_mapping() {
+        let options = |current: &str| {
+            json!([{ "id": "model", "currentValue": current, "options": [
+                { "value": "default", "name": "Default (recommended)", "description": "vendor-xl" },
+                { "value": "opus", "name": "vendor-large", "description": "Custom Opus model" },
+            ] }])
+        };
+        assert_eq!(model_name(&options("default")).unwrap(), "vendor-xl");
+        assert_eq!(model_name(&options("opus")).unwrap(), "vendor-large");
+        assert_eq!(model_name(&options("other")).unwrap(), "other");
+        assert_eq!(model_name(&json!(null)), None);
+    }
+
+    #[test]
     fn tools_require_workspace_access() {
         let params = |workspace_access| {
-            session_params(&SessionConfig {
+            let config = SessionConfig {
                 working_directory: ".".into(),
                 workspace_access,
                 instructions: String::new(),
                 skill: None,
-            })
+            };
+            session_params(&config, &UserConfig::default())
         };
         let tools = |params: Value| params["_meta"]["claudeCode"]["options"]["tools"].clone();
         assert_eq!(tools(params(false)), json!([]));

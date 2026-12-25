@@ -835,6 +835,7 @@ impl Assistant {
                 Some(window) => format!("{} / {window} tokens", usage.total_tokens),
                 None => format!("{} tokens", usage.total_tokens),
             });
+        let model = self.conversation.model.clone();
         let running = self.conversation.status == Status::Running;
         let blocked = self.input.read(cx).value().trim().is_empty()
             || self.draft.is_stale()
@@ -856,6 +857,7 @@ impl Assistant {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(div().w_full().truncate().child(status))
+                            .children(model.map(|model| div().w_full().truncate().child(model)))
                             .children(usage),
                     )
                     .child(if running {
@@ -982,12 +984,22 @@ fn availability_text(detection: &Detection) -> String {
         .as_ref()
         .map(|version| format!("\n版本 {version}"))
         .unwrap_or_default();
+    let connection = detection
+        .connection
+        .as_ref()
+        .map(|connection| format!("\n{connection}"))
+        .unwrap_or_default();
     match &detection.availability {
-        Availability::Ready => format!("可以开始提问{version}"),
+        Availability::Ready => format!("可以开始提问{connection}{version}"),
         Availability::NotInstalled { hint } => format!("未安装。{hint}"),
         Availability::Unauthenticated { hint } => format!("尚未登录。{hint}{version}"),
         Availability::Incompatible { reason } => format!("版本不兼容。{reason}{version}"),
-        Availability::Unknown => format!("已安装，登录状态在首次提问时确认{version}"),
+        Availability::Misconfigured { reason } => {
+            format!("无法使用。{reason}{connection}{version}")
+        }
+        Availability::Unknown => {
+            format!("已安装，登录状态在首次提问时确认{connection}{version}")
+        }
     }
 }
 

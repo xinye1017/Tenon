@@ -314,6 +314,7 @@ struct Agent {
     detail: Option<String>,
     version: Option<String>,
     executable: Option<PathBuf>,
+    connection: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -330,6 +331,9 @@ impl fmt::Display for AgentsReport {
             write!(formatter, "{}：{}", agent.name, agent.status)?;
             if let Some(version) = &agent.version {
                 write!(formatter, "，版本 {version}")?;
+            }
+            if let Some(connection) = &agent.connection {
+                write!(formatter, "，{connection}")?;
             }
             if let Some(detail) = &agent.detail {
                 write!(formatter, "（{detail}）")?;
@@ -491,6 +495,7 @@ fn agents(settings: &Settings) -> AgentsReport {
                 Availability::NotInstalled { hint } => ("not-installed", Some(hint)),
                 Availability::Unauthenticated { hint } => ("unauthenticated", Some(hint)),
                 Availability::Incompatible { reason } => ("incompatible", Some(reason)),
+                Availability::Misconfigured { reason } => ("misconfigured", Some(reason)),
                 Availability::Unknown => ("unknown", None),
             };
             Agent {
@@ -500,6 +505,7 @@ fn agents(settings: &Settings) -> AgentsReport {
                 detail,
                 version: detection.version,
                 executable: detection.executable,
+                connection: detection.connection,
             }
         })
         .collect();

@@ -45,6 +45,8 @@ pub async fn run(
             Event::Cancelled => return Err("已取消".into()),
             Event::Error(message) | Event::Disconnected(message) => return Err(message),
             Event::SessionReady
+            | Event::ModelSelected(_)
+            | Event::Stalled(_)
             | Event::ToolStarted { .. }
             | Event::ToolCompleted { .. }
             | Event::UsageUpdated(_) => {}

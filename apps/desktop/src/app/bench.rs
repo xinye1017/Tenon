@@ -286,6 +286,7 @@ impl AgentProvider for BenchProvider {
             availability: Availability::Ready,
             version: None,
             executable: None,
+            connection: None,
         }
     }
 

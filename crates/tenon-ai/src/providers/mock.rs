@@ -37,6 +37,7 @@ impl AgentProvider for MockProvider {
             availability: Availability::Ready,
             version: None,
             executable: None,
+            connection: None,
         }
     }
 
