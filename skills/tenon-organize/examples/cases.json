@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "targets": ["algo", "net"],
+  "examples": [
+    {"id": "T1", "headings": ["最长无重复子串"], "target": "algo"},
+    {"id": "T2", "headings": ["TCP 滑动窗口"], "target": "net"}
+  ],
+  "holdout": [
+    {"id": "H1", "headings": ["子串边界"], "target": "algo"},
+    {"id": "H2", "headings": ["拥塞控制"], "tags": ["计算机网络"], "target": "net"},
+    {"id": "H3", "headings": ["滑动窗口"], "target": null},
+    {"id": "H4", "headings": ["TCP 滑动窗口题解"], "target": null}
+  ]
+}

@@ -11,7 +11,11 @@ use tenon_core::{
     check::{Issue, Severity, check_document},
     document::read_document,
     interactive,
-    resources::skill_directory,
+    organize::{
+        RuleSet,
+        evaluate::{Cases, Evaluation},
+    },
+    resources::{SKILLS, skill, skill_directory},
     settings::{Settings, data_directory},
     theme::Theme,
     workspace::Workspace,
@@ -41,6 +45,9 @@ enum Command {
     /// `tenon-ui` 交互组件
     #[command(subcommand)]
     Ui(Ui),
+    /// 整理规则
+    #[command(subcommand)]
+    Rules(Rules),
     /// 随程序分发的 Skill
     #[command(subcommand)]
     Skills(Skills),
@@ -84,7 +91,29 @@ enum Ui {
 #[derive(Subcommand)]
 enum Skills {
     /// 输出 Skill 目录
-    Path,
+    Path {
+        #[arg(default_value = SKILLS[0], value_parser = clap::builder::PossibleValuesParser::new(SKILLS))]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum Rules {
+    /// 检查规则的格式
+    Validate {
+        file: PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// 用离线用例评估规则；不读取工作区，不启用规则
+    Evaluate {
+        file: PathBuf,
+        /// 用例文件，须包含示例与独立留出的用例
+        #[arg(long)]
+        cases: PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
 }
 
 #[derive(Args)]
@@ -225,6 +254,59 @@ impl fmt::Display for ThemeReport {
 }
 
 #[derive(Serialize)]
+struct RulesReport {
+    file: PathBuf,
+    valid: bool,
+    rules: usize,
+    error: Option<String>,
+}
+
+impl fmt::Display for RulesReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let file = self.file.display();
+        match &self.error {
+            Some(error) => write!(formatter, "{file}：未通过\n{error}"),
+            None => write!(formatter, "{file}：通过，{} 条规则", self.rules),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct EvaluationReport {
+    passed: bool,
+    #[serde(flatten)]
+    evaluation: Evaluation,
+}
+
+impl fmt::Display for EvaluationReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (name, score) in [
+            ("留出", &self.evaluation.holdout),
+            ("示例", &self.evaluation.examples),
+        ] {
+            let precision = score
+                .precision
+                .map_or("无数据".into(), |value| format!("{:.0}%", value * 100.0));
+            writeln!(
+                formatter,
+                "{name}：建议 {}/{}，正确 {}，误分 {}，待判断 {}（遗漏 {}，冲突 {}），建议正确率 {precision}",
+                score.suggested,
+                score.total,
+                score.correct,
+                score.wrong,
+                score.pending,
+                score.missed,
+                score.conflicts
+            )?;
+            for case in score.cases.iter().filter(|case| case.result == "wrong") {
+                writeln!(formatter, "  误分：{}", case.id)?;
+            }
+        }
+        write!(formatter, "{}", if self.passed { "通过" } else { "未通过" })
+    }
+}
+
+#[derive(Serialize)]
 struct Agent {
     id: &'static str,
     name: &'static str,
@@ -336,8 +418,42 @@ fn run(command: Command) -> Result<bool, String> {
             output.print(&report)?;
             Ok(report.valid)
         }
-        Command::Skills(Skills::Path) => {
-            let path = skill_directory().ok_or("找不到随程序分发的 Skill，请重新安装")?;
+        Command::Rules(Rules::Validate { file, output }) => {
+            let source = read_document(&file).map_err(|error| error.to_string())?;
+            let (rules, error) = match RuleSet::parse(&source) {
+                Ok(rules) => (rules.rules.len(), None),
+                Err(error) => (0, Some(error)),
+            };
+            let report = RulesReport {
+                valid: error.is_none(),
+                file,
+                rules,
+                error,
+            };
+            output.print(&report)?;
+            Ok(report.valid)
+        }
+        Command::Rules(Rules::Evaluate {
+            file,
+            cases,
+            output,
+        }) => {
+            let read = |path: &Path| read_document(path).map_err(|error| error.to_string());
+            let within = |path: &Path, message: String| format!("{}：{message}", path.display());
+            let rules = RuleSet::parse(&read(&file)?).map_err(|message| within(&file, message))?;
+            let evaluation = Cases::parse(&read(&cases)?)
+                .map_err(|message| within(&cases, message))?
+                .evaluate(&rules)
+                .map_err(|message| within(&file, message))?;
+            let report = EvaluationReport {
+                passed: evaluation.is_passed(),
+                evaluation,
+            };
+            output.print(&report)?;
+            Ok(report.passed)
+        }
+        Command::Skills(Skills::Path { name }) => {
+            let path = skill(&name).ok_or("找不到随程序分发的 Skill，请重新安装")?;
             println!("{}", path.display());
             Ok(true)
         }

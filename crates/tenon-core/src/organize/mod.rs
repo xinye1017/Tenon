@@ -2,6 +2,7 @@
 
 pub mod classify;
 pub mod collection;
+pub mod evaluate;
 pub mod identity;
 pub mod index;
 pub mod plan;

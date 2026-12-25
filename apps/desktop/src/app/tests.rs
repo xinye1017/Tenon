@@ -1285,6 +1285,15 @@ fn drafts_are_enabled_once_and_can_be_rolled_back(cx: &mut TestAppContext) {
     app.click("organizer/rules");
     app.click("organizer/draft");
     assert!(app.has("organizer/change/收件箱\\U2.md"));
+    // 预览之后把 U2 确认为保留原处，草稿就与已确认的归类冲突，不能启用。
+    app.click("organizer/notes");
+    app.click("organizer/keep/收件箱\\U2.md");
+    app.click("organizer/rules");
+    app.click("organizer/enable");
+    assert_eq!(store.policy().unwrap().rules.revision(), 0);
+    app.click("organizer/notes");
+    app.click("organizer/withdraw/收件箱\\U2.md");
+    app.click("organizer/rules");
     app.click("organizer/enable");
     assert!(!app.has("organizer/proposal"));
     assert_eq!(store.policy().unwrap().rules.revision(), 1);
