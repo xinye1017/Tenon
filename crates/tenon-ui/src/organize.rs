@@ -1,8 +1,10 @@
 mod collections;
+mod model;
 mod notes;
 mod setup;
 
 use std::{
+    collections::BTreeMap,
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -11,6 +13,7 @@ use std::{
     },
 };
 
+use crate::assistant::Assistant;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Selectable as _, Sizable as _,
@@ -23,7 +26,10 @@ use gpui_kit::{
     *,
 };
 use tenon_core::{
-    organize::{Index, Outcome, Progress, Records, Scope, Store},
+    organize::{
+        Index, Judgments, Outcome, Progress, Records, RuleSet, Scope, Store,
+        classify::{Candidate, Request},
+    },
     watcher::Changes,
     workspace::Workspace,
 };
@@ -48,6 +54,17 @@ pub struct Organizer {
     scope: Scope,
     index: Index,
     records: Records,
+    rules: RuleSet,
+    judgments: Judgments,
+    /// 展开依据的笔记。
+    explained: Option<PathBuf>,
+    assistant: Entity<Assistant>,
+    data_directory: PathBuf,
+    /// 等待用户核对后发送的内容。
+    request: Option<Request>,
+    asking: Option<Task<()>>,
+    request_error: Option<SharedString>,
+    candidates: BTreeMap<PathBuf, Candidate>,
     page: Page,
     /// 整理数据损坏时只显示原因，不写入。
     broken: Option<SharedString>,
@@ -77,6 +94,7 @@ impl Organizer {
     pub fn new(
         workspace: Workspace,
         data_directory: &Path,
+        assistant: Entity<Assistant>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -85,6 +103,7 @@ impl Organizer {
         let mut loaded = |error: tenon_core::Error| broken = Some(error.to_string().into());
         let scope = store.scope().map_err(&mut loaded).unwrap_or_default();
         let records = store.records().map_err(&mut loaded).unwrap_or_default();
+        let rules = store.rules().map_err(&mut loaded).unwrap_or_default();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("集合名称"));
         let heading = cx.new(|cx| InputState::new(window, cx).placeholder("标题包含（可留空）"));
         let subscriptions = [&name, &heading]
@@ -107,6 +126,15 @@ impl Organizer {
             store,
             scope,
             records,
+            rules,
+            judgments: Judgments::default(),
+            explained: None,
+            assistant,
+            data_directory: data_directory.to_owned(),
+            request: None,
+            asking: None,
+            request_error: None,
+            candidates: BTreeMap::new(),
             broken,
             choices: Vec::new(),
             progress: None,
@@ -174,6 +202,7 @@ impl Organizer {
         let (workspace, scope) = (self.workspace.clone(), self.scope.clone());
         let (previous, cancelled) = (self.index.clone(), self.cancelled.clone());
         let store = self.store.clone();
+        let (rules, mut judgments) = (self.rules.clone(), self.judgments.clone());
         let (sender, receiver) = async_channel::bounded(1);
         let scan = cx.background_spawn(async move {
             let index = Index::scan(&workspace, &scope, &previous, &cancelled, |progress| {
@@ -182,7 +211,8 @@ impl Organizer {
             })?;
             // 索引只是缓存，保存失败时下次重新扫描。
             let _ = store.save_index(&index);
-            Some(index)
+            judgments.refresh(&index, &rules, &scope);
+            Some((index, judgments))
         });
         self.scanning = cx.spawn(async move |this, cx| {
             while let Ok(progress) = receiver.recv().await {
@@ -191,11 +221,15 @@ impl Organizer {
                     cx.notify();
                 });
             }
-            let index = scan.await;
+            let scanned = scan.await;
             let _ = this.update(cx, |this, cx| {
                 this.progress = None;
-                if let Some(index) = index {
+                if let Some((index, judgments)) = scanned {
                     this.index = index;
+                    this.judgments = judgments;
+                    this.candidates.retain(|path, candidate| {
+                        candidate.is_current(&this.index, &this.scope, path)
+                    });
                 }
                 cx.notify();
             });
@@ -256,6 +290,12 @@ impl Organizer {
         self.scope = Scope::default();
         self.records = Records::default();
         self.index = Index::default();
+        self.rules = RuleSet::default();
+        self.judgments = Judgments::default();
+        self.candidates.clear();
+        self.request = None;
+        self.asking = None;
+        self.request_error = None;
         self.collection = None;
         self.page = Page::Setup;
         let store = self.store.clone();

@@ -638,7 +638,9 @@ impl Tenon {
         self.playground_visible = false;
         if self.organizing && session.organizer.is_none() {
             let workspace = session.workspace.clone();
-            let organizer = cx.new(|cx| Organizer::new(workspace, &data_directory, window, cx));
+            let assistant = self.assistant.clone();
+            let organizer =
+                cx.new(|cx| Organizer::new(workspace, &data_directory, assistant, window, cx));
             cx.subscribe(&organizer, |this, _, event, cx| match event {
                 OrganizerEvent::Open(path, range) => this.open_note(path, range.clone(), cx),
                 OrganizerEvent::Failed(message) => this.show_notice(message.to_string(), cx),

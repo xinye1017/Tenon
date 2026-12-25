@@ -748,3 +748,34 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 
 - 规则只读 `Index` 中的文件名、标题与标签；用户的决定优先于建议。
 - `Scope::revision` 与 `Note::revision` 用来判断建议是否过期。
+
+## P4-2（2026-12-25）
+
+### 交付
+
+- `crates/tenon-core/src/organize/rules.rs`：规则解析与校验、判断、证据，以及只重算改变笔记的 `Judgments`
+- `crates/tenon-core/src/organize/classify.rs`：模型分类的请求内容、上限与逐项检查
+- `crates/tenon-ai/src/task.rs`：在独立会话中完成一次请求；不授权工作区，拒绝全部审批
+- `crates/tenon-ui/src/organize/{notes,model}.rs`：有建议、待判断、已确认三组，“为什么”，以及发送前预览
+
+### 结果
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 工作区样本在 R2 下的建议、冲突与拒判 | PASS | 与 P4-0 的独立断言一致 |
+| 组合词、排除词、同值匹配、无效规则、已移除的目标 | PASS | |
+| 只改一篇时只重算一篇 | PASS | |
+| 模型回答的越权目标、伪造证据、重复与缺失项 | PASS | 使用固定文本，不代表真实模型 |
+| 发布版窗口：三组笔记与发送预览 | PASS | 截图在 `docs/images/p4-2` |
+| fmt、clippy（含 `bench`）、test、`build --release --locked` | PASS | 153 项通过，8 项按设计忽略 |
+| 真实 Codex 完成一次分类 | **NOT RUN** | 需要登录。步骤：登录 Codex，打开整理页，选“请 Codex 判断”，核对内容后发送 |
+
+### 已知限制
+
+- 规则由 `rules.json` 读取；在界面中生成与启用规则属于 P4-3、P4-4。
+- 每次最多向模型发送 20 篇、32 KiB；不能单独去掉某个字段。
+
+### P4-3 接手入口
+
+- 提问候选取自 `Judgment::Unknown` 与 `Judgment::Conflict`；反馈写入 `Records`。
+- 规则提炼沿用 `tenon_ai::task::run` 与同样的发送预览。

@@ -9,5 +9,6 @@ pub mod process;
 pub mod provider;
 pub mod providers;
 pub mod rpc;
+pub mod task;
 
 pub use provider::{AgentProvider, Event, Session};

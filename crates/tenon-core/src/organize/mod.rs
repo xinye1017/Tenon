@@ -1,15 +1,18 @@
 //! 知识整理。只读取用户授权的范围；结果只写入应用数据目录，从不修改工作区。
 
+pub mod classify;
 pub mod collection;
 pub mod identity;
 pub mod index;
 pub mod records;
+pub mod rules;
 pub mod scope;
 pub mod store;
 
 pub use collection::{Collection, Filter};
 pub use index::{Index, Note, Progress, Skipped};
 pub use records::{Decision, Outcome, Records, SuspectedRename};
+pub use rules::{Evidence, Field, Judgment, Judgments, Rule, RuleSet};
 pub use scope::{Scope, Source, Target};
 pub use store::Store;
 

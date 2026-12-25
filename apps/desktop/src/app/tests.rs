@@ -1157,3 +1157,61 @@ fn organizing_stays_within_the_chosen_scope_and_off_the_disk(cx: &mut TestAppCon
     assert!(!app.has("organizer/remove/收件箱\\U3.md"));
     assert_eq!(snapshot(&vault), before);
 }
+
+#[gpui_kit::test]
+fn suggestions_show_their_source_and_wait_for_confirmation(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    let vault = app.data.path().join("vault");
+    let before = snapshot(&vault);
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/target/计算机网络");
+    app.cx.run_until_parked();
+    // 本阶段还不能在界面中启用规则，直接放入应用数据。
+    let store = tenon_core::organize::Store::new(
+        app.data.path(),
+        &app.view.read_with(app.cx, |view, _| {
+            view.session.as_ref().unwrap().workspace.clone()
+        }),
+    );
+    let scope = store.scope().unwrap();
+    let net = scope
+        .targets
+        .iter()
+        .find(|target| target.name == "计算机网络")
+        .unwrap();
+    let rules = format!(
+        r#"{{"version": 1, "data": {{"version": 1, "rules": [{{"id": "r3", "field": "heading", "all": ["接收窗口"], "target": "{}"}}]}}}}"#,
+        net.id
+    );
+    fs::write(store.directory().join("rules.json"), rules).unwrap();
+    app.navigate("双指针.md");
+    app.view.clone().update(app.cx, |view, _| {
+        view.session.as_mut().unwrap().organizer = None;
+    });
+    app.click("toggle-organizer");
+    app.settle();
+
+    // 有建议的笔记仍未确认；没有依据的笔记只能人工选择。
+    assert!(app.has("organizer/accept/收件箱\\U1.md"));
+    assert!(!app.has("organizer/accept/收件箱\\U3.md"));
+    assert!(store.records().unwrap().decisions.is_empty());
+    app.click("organizer/why/收件箱\\U1.md");
+    app.click("organizer/evidence/收件箱\\U1.md/0");
+    assert!(app.view.read_with(app.cx, |view, _| {
+        view.is_showing(&vault.join("收件箱/U1.md"))
+    }));
+    app.click("toggle-organizer");
+    app.click("organizer/accept/收件箱\\U1.md");
+    assert!(app.has("organizer/withdraw/收件箱\\U1.md"));
+    assert_eq!(store.records().unwrap().decisions.len(), 1);
+
+    // 打开预览不会发送；取消后不留下任何结果。
+    app.click("organizer/ask-model");
+    assert!(app.has("organizer/request"));
+    app.click("organizer/cancel-request");
+    assert!(!app.has("organizer/request"));
+    assert_eq!(snapshot(&vault), before);
+}

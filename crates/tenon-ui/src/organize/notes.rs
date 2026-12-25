@@ -8,7 +8,7 @@ use gpui_kit::{
     },
     *,
 };
-use tenon_core::organize::{Outcome, SuspectedRename};
+use tenon_core::organize::{Evidence, Judgment, Outcome, SuspectedRename, classify::Answer};
 
 use super::{Organizer, action, section};
 
@@ -17,11 +17,14 @@ const MAX_ROWS: usize = 200;
 
 impl Organizer {
     pub(super) fn render_notes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (confirmed, waiting): (Vec<_>, Vec<_>) = self
+        let (confirmed, open): (Vec<_>, Vec<_>) = self
             .index
             .notes
             .keys()
             .partition(|path| self.records.outcome(path).is_some());
+        let (suggested, waiting): (Vec<_>, Vec<_>) = open
+            .into_iter()
+            .partition(|path| self.judgments.get(path).target().is_some());
         let suspected = self.records.suspected_renames(&self.workspace, &self.index);
         let lost: Vec<_> = self
             .records
@@ -43,10 +46,27 @@ impl Organizer {
                     .children(lost.into_iter().map(|path| self.render_lost(path, cx)));
             }
         }
-        for (title, paths) in [("待判断", waiting), ("已确认", confirmed)] {
+        let mut model = [
+            self.render_model_entry(&waiting, cx),
+            self.render_request(cx),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        for (title, paths) in [
+            ("有建议", suggested),
+            ("待判断", waiting),
+            ("已确认", confirmed),
+        ] {
+            let extra = if title == "待判断" {
+                std::mem::take(&mut model)
+            } else {
+                Vec::new()
+            };
             let hidden = paths.len().saturating_sub(MAX_ROWS);
             content = content
                 .child(section(format!("{title} {}", paths.len())))
+                .children(extra)
                 .children(
                     paths
                         .into_iter()
@@ -92,16 +112,34 @@ impl Organizer {
                 ]
             }
             None => {
-                let targets = self.scope.targets.iter().map(|target| {
+                let suggested = self.judgments.get(path).target();
+                let accept = suggested
+                    .and_then(|id| self.scope.target(id))
+                    .map(|target| {
+                        decide(
+                            "accept",
+                            format!("确认归入 {}", target.name),
+                            Outcome::Target(target.id.clone()),
+                            cx,
+                        )
+                        .outline()
+                        .into_any_element()
+                    });
+                let targets = self
+                    .scope
+                    .targets
+                    .iter()
+                    .filter(|target| suggested != Some(target.id.as_str()));
+                let targets = targets.map(|target| {
                     let outcome = Outcome::Target(target.id.clone());
                     (target.name.as_str(), target.name.clone(), outcome)
                 });
-                targets
+                let others = targets
                     .chain([("keep", "保留原处".to_owned(), Outcome::Keep)])
                     .map(|(name, label, outcome)| {
                         decide(name, label, outcome, cx).into_any_element()
-                    })
-                    .collect()
+                    });
+                accept.into_iter().chain(others).collect()
             }
         };
         let heading = self
@@ -112,12 +150,9 @@ impl Organizer {
             .cloned();
         let target = path.to_owned();
         let range = heading.as_ref().map(|heading| heading.range.clone());
-        h_flex()
+        let row = h_flex()
             .w_full()
             .gap_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(
                 v_flex()
                     .flex_1()
@@ -144,7 +179,120 @@ impl Organizer {
                             .child(format!("当前位置 {text}")),
                     ),
             )
-            .child(h_flex().flex_none().gap_1().children(actions))
+            .child(h_flex().flex_none().gap_1().children(actions));
+        v_flex()
+            .w_full()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(row)
+            .children(
+                self.records
+                    .outcome(path)
+                    .is_none()
+                    .then(|| self.render_reasons(path, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// 建议或冲突的依据；默认一行，展开后可以跳到原文。
+    fn render_reasons(&self, path: &Path, cx: &mut Context<Self>) -> AnyElement {
+        let evidence = self.judgments.get(path).evidence();
+        let target_name = |id: &str| {
+            self.scope
+                .target(id)
+                .map_or("未知目标", |target| target.name.as_str())
+        };
+        let expanded = self.explained.as_deref() == Some(path);
+        let mut content = v_flex()
+            .w_full()
+            .px_2()
+            .gap_1()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground);
+        if let Some(first) = evidence.first() {
+            let summary = match self.judgments.get(path) {
+                Judgment::Conflict(_) => "规则指向不同目标，请选择".to_owned(),
+                _ => format!("{}“{}”", first.field.name(), first.text),
+            };
+            let toggled = path.to_owned();
+            let selector = format!("organizer/why/{}", path.display());
+            content = content.child(
+                h_flex()
+                    .gap_1()
+                    .child(div().min_w_0().truncate().child(summary))
+                    .child(
+                        Button::new(SharedString::from(selector.clone()))
+                            .ghost()
+                            .xsmall()
+                            .debug_selector(move || selector.clone())
+                            .label(if expanded { "收起" } else { "为什么" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.explained = (!expanded).then(|| toggled.clone());
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if expanded {
+            for (index, item) in evidence.iter().enumerate() {
+                let rule = self.rules.rules.iter().find(|rule| rule.id == item.rule);
+                let text =
+                    rule.map_or_else(String::new, |rule| rule.describe(target_name(&rule.target)));
+                content = content
+                    .child(text)
+                    .child(self.render_evidence(path, item, index, cx));
+            }
+        }
+        if let Some(candidate) = self.candidates.get(path) {
+            let name = "模型";
+            content = match &candidate.answer {
+                Answer::Suggest { target, evidence } => content
+                    .child(format!(
+                        "{name}建议 {}：{}",
+                        target_name(target),
+                        candidate.reason
+                    ))
+                    .children(
+                        evidence
+                            .iter()
+                            .enumerate()
+                            .map(|(index, item)| self.render_evidence(path, item, index + 100, cx)),
+                    ),
+                Answer::Abstain => content.child(format!("{name}无法判断：{}", candidate.reason)),
+                Answer::Refused => {
+                    content.child(format!("{name}的回答未采用：{}", candidate.reason))
+                }
+            };
+        }
+        content.into_any_element()
+    }
+
+    fn render_evidence(
+        &self,
+        path: &Path,
+        item: &Evidence,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = format!("{}“{}”", item.field.name(), item.text);
+        let Some(range) = item.range.clone() else {
+            return div().child(label).into_any_element();
+        };
+        let target = path.to_owned();
+        let selector = format!("organizer/evidence/{}/{index}", path.display());
+        h_flex()
+            .child(
+                Button::new(SharedString::from(selector.clone()))
+                    .link()
+                    .xsmall()
+                    .debug_selector(move || selector.clone())
+                    .label(label)
+                    .tooltip("在原文中查看")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open(&target, Some(range.clone()), cx);
+                    })),
+            )
             .into_any_element()
     }
 

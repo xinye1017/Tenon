@@ -6,7 +6,7 @@ use std::{
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
 
-use super::{Index, Records, Scope};
+use super::{Index, Records, RuleSet, Scope};
 use crate::{Error, Result, settings::write_atomically, workspace::Workspace};
 
 const VERSION: u64 = 1;
@@ -50,6 +50,15 @@ impl Store {
 
     pub fn save_records(&self, records: &Records) -> Result<()> {
         self.save("records.json", records)
+    }
+
+    pub fn rules(&self) -> Result<RuleSet> {
+        let rules: RuleSet = self.load("rules.json")?;
+        rules.check().map_err(|message| Error::InvalidRecords {
+            path: self.directory.join("rules.json"),
+            message,
+        })?;
+        Ok(rules)
     }
 
     /// 索引可以重建，损坏时当作不存在。

@@ -1,0 +1,187 @@
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, Disableable as _, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use tenon_ai::task;
+use tenon_core::organize::classify::{INSTRUCTIONS, Request};
+
+use super::{Organizer, action, section};
+
+impl Organizer {
+    fn provider_name(&self, cx: &App) -> &'static str {
+        self.assistant
+            .read(cx)
+            .provider()
+            .map_or("模型", |provider| provider.name())
+    }
+
+    /// 只生成预览，用户核对后才发送。
+    fn prepare_request(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        self.request_error = None;
+        self.request = Some(Request::new(
+            &self.index,
+            &self.scope,
+            paths.iter().map(PathBuf::as_path),
+        ));
+        cx.notify();
+    }
+
+    fn send_request(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.request.clone() else {
+            return;
+        };
+        let Some(provider) = self.assistant.read(cx).provider().cloned() else {
+            return;
+        };
+        self.request_error = None;
+        let data_directory = self.data_directory.clone();
+        let reply = cx.background_spawn({
+            let prompt = request.prompt();
+            async move { task::run(&*provider, &data_directory, INSTRUCTIONS, prompt).await }
+        });
+        self.asking = Some(cx.spawn(async move |this, cx| {
+            let answers = reply.await.and_then(|reply| request.parse(&reply));
+            let _ = this.update(cx, |this, cx| {
+                this.asking = None;
+                match answers {
+                    Ok(answers) => {
+                        this.request = None;
+                        for (path, candidate) in answers {
+                            // 等待期间笔记或范围已改变，回答不再适用。
+                            if candidate.is_current(&this.index, &this.scope, &path) {
+                                this.candidates.insert(path, candidate);
+                            }
+                        }
+                    }
+                    Err(message) => this.request_error = Some(message.into()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// 待判断一组下的入口；发送前显示全部内容。
+    pub(super) fn render_model_entry(
+        &self,
+        waiting: &[&PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.request.is_some() {
+            return None;
+        }
+        let paths: Vec<_> = waiting
+            .iter()
+            .filter(|path| !self.candidates.contains_key(**path))
+            .take(tenon_core::organize::classify::MAX_ITEMS)
+            .map(|path| (*path).clone())
+            .collect();
+        (!paths.is_empty()).then(|| {
+            let label = format!("请 {} 判断 {} 篇…", self.provider_name(cx), paths.len());
+            h_flex()
+                .child(
+                    action("ask-model", label)
+                        .tooltip("先核对要发送的内容")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.prepare_request(&paths, cx)),
+                        ),
+                )
+                .into_any_element()
+        })
+    }
+
+    pub(super) fn render_request(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let request = self.request.as_ref()?;
+        let name = self.provider_name(cx);
+        let asking = self.asking.is_some();
+        let problem = request.check().err();
+        let rows: Vec<_> = request
+            .paths()
+            .map(|path| self.render_item(path, asking, cx))
+            .collect();
+        let muted = cx.theme().muted_foreground;
+        Some(
+            v_flex()
+                .debug_selector(|| "organizer/request".into())
+                .w_full()
+                .gap_2()
+                .p_3()
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(cx.theme().radius)
+                .child(section(format!("发送给 {name} 的内容")))
+                .child(div().text_sm().text_color(muted).child(
+                    "只包含下面显示的文件名、标题与标签，不含路径和正文。模型没有文件与命令工具，结果仅供参考。",
+                ))
+                .children(rows)
+                .child(
+                    div()
+                        .id("request-text")
+                        .w_full()
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .bg(cx.theme().muted)
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(format!("{INSTRUCTIONS}\n\n{}", request.prompt())),
+                )
+                .children(problem.clone().map(|text| div().text_sm().child(text)))
+                .children(
+                    self.request_error
+                        .clone()
+                        .map(|text| div().text_sm().text_color(cx.theme().danger).child(text)),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            action("send-request", if asking { "正在等待回答" } else { "发送" })
+                                .primary()
+                                .disabled(asking || problem.is_some())
+                                .on_click(cx.listener(|this, _, _, cx| this.send_request(cx))),
+                        )
+                        .child(action("cancel-request", "取消").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.asking = None;
+                                this.request = None;
+                                this.request_error = None;
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_item(&self, path: &Path, asking: bool, cx: &mut Context<Self>) -> AnyElement {
+        let text = path.display().to_string();
+        let path = path.to_owned();
+        h_flex()
+            .w_full()
+            .text_sm()
+            .child(div().flex_1().min_w_0().truncate().child(text.clone()))
+            .when(!asking, |this| {
+                this.child(
+                    Button::new(SharedString::from(format!("omit-{text}")))
+                        .ghost()
+                        .xsmall()
+                        .label("不发送")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(request) = &mut this.request {
+                                request.remove(&path);
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+}
