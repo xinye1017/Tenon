@@ -6,6 +6,7 @@ pub mod check;
 pub mod document;
 pub mod error;
 pub mod file_tree;
+pub mod html;
 pub mod inbox;
 pub mod interactive;
 pub mod jobs;
@@ -17,6 +18,7 @@ pub mod search;
 pub mod settings;
 pub mod theme;
 pub mod watcher;
+pub mod web;
 pub mod workspace;
 
 pub use error::{Error, Result};

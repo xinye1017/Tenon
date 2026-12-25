@@ -382,13 +382,7 @@ impl Tenon {
                         this.captures.jobs.extend(jobs);
                         if !errors.is_empty() {
                             let errors: Vec<_> = errors.iter().map(ToString::to_string).collect();
-                            this.show_notice(
-                                errors.join(
-                                    "
-",
-                                ),
-                                cx,
-                            );
+                            this.show_notice(errors.join("\n"), cx);
                         }
                     }
                     Err(error) => this.show_notice(error.to_string(), cx),
@@ -434,12 +428,13 @@ impl Tenon {
 
     fn finish_job(&mut self, job: Job, result: tenon_core::Result<()>, cx: &mut Context<Self>) {
         self.captures.running.remove(&job.id);
+        let recorded = result.is_ok();
         if let Err(error) = result {
             self.show_notice(format!("{error}；重启后会重新核对这项收藏"), cx);
         }
         if let Some(known) = self.job_mut(&job.id) {
             *known = job;
-            if !known.is_finished() {
+            if !recorded {
                 known.state = State::Failed;
                 known.error = Some("无法记录任务状态".into());
             }
@@ -760,8 +755,13 @@ impl Tenon {
         let jobs = self.captures.jobs.iter();
         let jobs: Vec<_> = jobs.filter(|job| report.jobs.contains(&job.id)).collect();
         let finished = report.accepted && jobs.iter().all(|job| job.is_finished());
-        let saved: Vec<_> = jobs.iter().filter_map(|job| job.saved.as_ref()).collect();
+        let saved: Vec<_> = jobs
+            .iter()
+            .filter_map(|job| job.article.as_ref().or(job.saved.as_ref()))
+            .collect();
+        let extracting = jobs.iter().any(|job| job.state == State::Extracting);
         let summary: SharedString = match saved.as_slice() {
+            [_] if extracting && jobs.len() == 1 => "已保存链接，正在获取正文…".into(),
             _ if !finished && jobs.len() > 1 => {
                 format!("正在保存… {} / {}", saved.len(), jobs.len()).into()
             }
@@ -878,11 +878,15 @@ impl Tenon {
         let running = self.captures.running.contains_key(&job.id);
         let (status, color): (SharedString, _) = match job.state {
             State::Failed => (job.error.clone().unwrap_or_default().into(), theme.danger),
+            State::Cancelled if job.saved.is_some() => {
+                ("已保存链接，已取消获取正文".into(), theme.muted_foreground)
+            }
             State::Cancelled => ("已取消".into(), theme.muted_foreground),
             State::Done => (
                 format!("已保存 · {}", elapsed(now().saturating_sub(job.created))).into(),
                 theme.muted_foreground,
             ),
+            State::Extracting => ("已保存链接，正在获取正文…".into(), theme.muted_foreground),
             _ if running => ("正在保存…".into(), theme.muted_foreground),
             _ => ("等待保存".into(), theme.muted_foreground),
         };
@@ -895,7 +899,7 @@ impl Tenon {
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.change_job(&id, change, cx)))
         };
-        let saved = job.saved.clone().filter(|_| job.is_finished());
+        let saved = job.article.clone().or_else(|| job.saved.clone());
         let title = saved.as_deref().map_or(job.name.clone(), name);
         h_flex()
             .px_2()
