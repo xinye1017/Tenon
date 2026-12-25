@@ -412,22 +412,52 @@ impl Organizer {
                     }),
             )
             .children(self.policy.guidance.previous().cloned().map(|previous| {
-                h_flex().child(action("rollback-guidance", "回退到上一版说明").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.policy.guidance.enable(previous.clone());
-                        this.save_policy(cx);
-                    }),
-                ))
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(format!("第 {} 版", self.policy.guidance.revision()))
+                    .child(
+                        action("rollback-guidance", "回退到上一版说明…")
+                            .tooltip("先查看回退后的变化")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.guidance = Some(GuidanceDraft {
+                                    text: previous.text.clone(),
+                                    verified: Some(previous.clone()),
+                                });
+                                cx.notify();
+                            })),
+                    )
             }))
             .children(self.guidance.as_ref().map(|draft| {
                 let verified = draft.verified.clone();
                 let text = draft.text.clone();
+                let (removed, added) = self.policy.guidance.current().changes(&draft.text);
+                let checked = match self.records.holdout(&self.index).count() {
+                    0 => "没有留出的笔记，只能用学习示例核对，结果不能说明对新笔记的效果。确认归类时取消“同时作为学习示例”，即可留出。".to_owned(),
+                    count => format!("用 {} 篇从未用于学习的笔记核对。启用后不会改变已确认的归类。", count.min(classify::MAX_ITEMS)),
+                };
                 v_flex()
                     .debug_selector(|| "organizer/guidance".into())
                     .w_full()
                     .gap_1()
                     .text_sm()
-                    .child(format!("草稿：{text}"))
+                    .child(if text.is_empty() {
+                        "草稿：不使用说明".to_owned()
+                    } else {
+                        format!("草稿：{text}")
+                    })
+                    .children(removed.into_iter().map(|text| {
+                        div()
+                            .text_color(cx.theme().danger)
+                            .child(format!("移除：{text}"))
+                    }))
+                    .children(added.into_iter().map(|text| {
+                        div()
+                            .text_color(cx.theme().success)
+                            .child(format!("新增：{text}"))
+                    }))
+                    .child(div().text_color(muted).child(checked))
                     .child(
                         h_flex()
                             .gap_2()
@@ -437,6 +467,8 @@ impl Organizer {
                                         cx.listener(move |this, _, _, cx| {
                                             this.policy.guidance.enable(guidance.clone());
                                             this.guidance = None;
+                                            // 按旧说明得到的回答不再适用。
+                                            this.candidates.clear();
                                             this.save_policy(cx);
                                         }),
                                     ),
@@ -449,12 +481,14 @@ impl Organizer {
                                     .tooltip("用已确认的笔记核对，通过后才能启用")
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            let paths = this
-                                                .records
-                                                .decisions
-                                                .keys()
-                                                .take(classify::MAX_ITEMS)
-                                                .map(PathBuf::as_path);
+                                            let mut paths: Vec<_> =
+                                                this.records.holdout(&this.index).collect();
+                                            if paths.is_empty() {
+                                                paths.extend(
+                                                    this.records.decisions.keys().map(PathBuf::as_path),
+                                                );
+                                            }
+                                            paths.truncate(classify::MAX_ITEMS);
                                             let request = classify::Request::new(
                                                 &this.index,
                                                 &this.scope,

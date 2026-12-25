@@ -25,6 +25,24 @@ pub struct Guidance {
     pub checked: String,
 }
 
+impl Guidance {
+    /// 按句比较：移除的句子，以及新增的句子。
+    pub fn changes<'a>(&'a self, text: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
+        let sentences = |text: &'a str| -> Vec<&'a str> {
+            text.split_inclusive(['\n', '。', '；', '！', '？'])
+                .map(str::trim)
+                .filter(|sentence| !sentence.is_empty())
+                .collect()
+        };
+        let (before, after) = (sentences(&self.text), sentences(text));
+        let only = |own: &[&'a str], other: &[&'a str]| {
+            let missing = own.iter().filter(|sentence| !other.contains(sentence));
+            missing.copied().collect()
+        };
+        (only(&before, &after), only(&after, &before))
+    }
+}
+
 /// 依次启用的版本。空列表表示仍在使用默认值。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -92,4 +110,23 @@ fn examples(records: &Records) -> Vec<String> {
         .iter()
         .map(|example| digest(&format!("{:?}{:?}", example.snippets, example.outcome), 8))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guidance_changes_are_listed_by_sentence() {
+        let guidance = Guidance {
+            text: "算法看题解。网络看协议。".into(),
+            ..Guidance::default()
+        };
+        assert_eq!(
+            guidance.changes("算法看题解。\n网络看报文；数据库看事务。"),
+            (vec!["网络看协议。"], vec!["网络看报文；", "数据库看事务。"])
+        );
+        assert_eq!(guidance.changes(&guidance.text), (Vec::new(), Vec::new()));
+        assert_eq!(guidance.changes("").0.len(), 2);
+    }
 }
