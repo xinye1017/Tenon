@@ -114,15 +114,7 @@ impl Request {
         if self.items.is_empty() {
             return Err("没有选择笔记".into());
         }
-        let bytes = self.prompt().len();
-        if bytes > MAX_BYTES {
-            return Err(format!(
-                "内容有 {} KiB，超过 {} KiB，请减少笔记",
-                bytes.div_ceil(1024),
-                MAX_BYTES / 1024
-            ));
-        }
-        Ok(())
+        check_size(&self.prompt())
     }
 
     /// 发送的完整内容，与预览一致。不含路径。
@@ -245,6 +237,18 @@ impl Request {
             })
             .collect())
     }
+}
+
+pub(super) fn check_size(prompt: &str) -> Result<(), String> {
+    let bytes = prompt.len();
+    if bytes > MAX_BYTES {
+        return Err(format!(
+            "内容有 {} KiB，超过 {} KiB，请减少笔记",
+            bytes.div_ceil(1024),
+            MAX_BYTES / 1024
+        ));
+    }
+    Ok(())
 }
 
 /// 去掉模型可能加上的代码围栏。

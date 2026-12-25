@@ -1,4 +1,5 @@
 mod collections;
+mod learning;
 mod model;
 mod notes;
 mod setup;
@@ -27,8 +28,8 @@ use gpui_kit::{
 };
 use tenon_core::{
     organize::{
-        Index, Judgments, Outcome, Progress, Records, RuleSet, Scope, Store,
-        classify::{Candidate, Request},
+        Index, Judgments, Outcome, Progress, Proposal, Records, Round, RuleSet, Scope, Store,
+        classify::Candidate,
     },
     watcher::Changes,
     workspace::Workspace,
@@ -45,6 +46,7 @@ enum Page {
     Setup,
     Notes,
     Collections,
+    Rules,
 }
 
 /// 整理页。只读取用户选择的范围；决定写入应用数据目录，不移动文件。
@@ -61,10 +63,15 @@ pub struct Organizer {
     assistant: Entity<Assistant>,
     data_directory: PathBuf,
     /// 等待用户核对后发送的内容。
-    request: Option<Request>,
+    request: Option<model::Outgoing>,
     asking: Option<Task<()>>,
     request_error: Option<SharedString>,
     candidates: BTreeMap<PathBuf, Candidate>,
+    round: Round,
+    prompt: learning::Prompt,
+    reason: Entity<InputState>,
+    proposal: Option<Proposal>,
+    drafting: Task<()>,
     page: Page,
     /// 整理数据损坏时只显示原因，不写入。
     broken: Option<SharedString>,
@@ -106,6 +113,7 @@ impl Organizer {
         let rules = store.rules().map_err(&mut loaded).unwrap_or_default();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("集合名称"));
         let heading = cx.new(|cx| InputState::new(window, cx).placeholder("标题包含（可留空）"));
+        let reason = cx.new(|cx| InputState::new(window, cx).placeholder("理由（可留空）"));
         let subscriptions = [&name, &heading]
             .map(|input| {
                 cx.subscribe(input, |_, _, event, cx| {
@@ -135,6 +143,11 @@ impl Organizer {
             asking: None,
             request_error: None,
             candidates: BTreeMap::new(),
+            round: Round::default(),
+            prompt: learning::Prompt::default(),
+            reason,
+            proposal: None,
+            drafting: Task::ready(()),
             broken,
             choices: Vec::new(),
             progress: None,
@@ -230,6 +243,7 @@ impl Organizer {
                     this.candidates.retain(|path, candidate| {
                         candidate.is_current(&this.index, &this.scope, path)
                     });
+                    this.refresh_question();
                 }
                 cx.notify();
             });
@@ -275,6 +289,7 @@ impl Organizer {
 
     fn confirm(&mut self, path: &Path, outcome: Outcome, cx: &mut Context<Self>) {
         if self.records.confirm(&self.index, path, outcome) {
+            self.answer_question(path);
             self.save_records(cx);
         }
     }
@@ -293,6 +308,10 @@ impl Organizer {
         self.rules = RuleSet::default();
         self.judgments = Judgments::default();
         self.candidates.clear();
+        self.round = Round::default();
+        self.prompt = learning::Prompt::default();
+        self.proposal = None;
+        self.drafting = Task::ready(());
         self.request = None;
         self.asking = None;
         self.request_error = None;
@@ -355,6 +374,7 @@ impl Organizer {
             .when(ready, |this| {
                 this.child(tab("notes", "笔记", Page::Notes))
                     .child(tab("collections", "集合", Page::Collections))
+                    .child(tab("rules", "规则", Page::Rules))
                     .child(tab("scope", "范围", Page::Setup))
             })
     }
@@ -405,6 +425,7 @@ impl Render for Organizer {
             (Some(error), _) => div().child(error.clone()).into_any_element(),
             (None, Page::Setup) => self.render_setup(cx).into_any_element(),
             (None, Page::Notes) => self.render_notes(cx).into_any_element(),
+            (None, Page::Rules) => self.render_rules(cx).into_any_element(),
             (None, Page::Collections) => self.render_collections(cx).into_any_element(),
         };
         v_flex().size_full().child(self.render_header(cx)).child(

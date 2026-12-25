@@ -1208,10 +1208,57 @@ fn suggestions_show_their_source_and_wait_for_confirmation(cx: &mut TestAppConte
     assert!(app.has("organizer/withdraw/收件箱\\U1.md"));
     assert_eq!(store.records().unwrap().decisions.len(), 1);
 
+    app.click("organizer/close-question");
     // 打开预览不会发送；取消后不留下任何结果。
     app.click("organizer/ask-model");
     assert!(app.has("organizer/request"));
     app.click("organizer/cancel-request");
     assert!(!app.has("organizer/request"));
     assert_eq!(snapshot(&vault), before);
+}
+
+#[gpui_kit::test]
+fn one_question_at_a_time_leads_to_a_draft_that_changes_nothing(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_organizer();
+    app.click("organizer/source/收件箱");
+    app.click("organizer/target/算法");
+    app.click("organizer/target/计算机网络");
+    app.click("organizer/start");
+    let workspace = app.view.read_with(app.cx, |view, _| {
+        view.session.as_ref().unwrap().workspace.clone()
+    });
+    let store = tenon_core::organize::Store::new(app.data.path(), &workspace);
+
+    // 回答只确认被问的一篇，学习需要另外允许。
+    assert!(app.has("organizer/question"));
+    app.click("organizer/answer/计算机网络");
+    let records = store.records().unwrap();
+    assert_eq!((records.decisions.len(), records.examples.len()), (1, 0));
+    app.type_into("organizer/reason", "说的是协议");
+    app.click("organizer/learn");
+    let records = store.records().unwrap();
+    assert_eq!(records.examples[0].reason, "说的是协议");
+
+    // 跳过后，重新打开整理页不再问同一篇。
+    app.click("organizer/next-question");
+    app.click("organizer/skip-question");
+    assert_eq!(store.records().unwrap().skipped.len(), 1);
+    app.click("organizer/close-question");
+    assert!(!app.has("organizer/question"));
+
+    app.click("organizer/rules");
+    app.click("organizer/draft");
+    assert!(app.has("organizer/proposal"));
+    assert!(store.rules().unwrap().rules.is_empty());
+    // 移除示例后，由它得出的草稿与待发送内容一并消失。
+    app.click("organizer/refine");
+    assert!(app.has("organizer/request"));
+    let example = records.examples[0].path.display().to_string();
+    app.click(Box::leak(
+        format!("organizer/forget/{example}").into_boxed_str(),
+    ));
+    assert!(!app.has("organizer/proposal") && !app.has("organizer/request"));
+    assert_eq!(store.records().unwrap().decisions.len(), 1);
 }

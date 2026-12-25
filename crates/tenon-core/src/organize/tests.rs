@@ -383,3 +383,180 @@ fn model_answers_are_checked_item_by_item() {
     vault.scan();
     assert!(!answers[&paths[0]].is_current(&vault.index, &vault.scope, &paths[0]));
 }
+
+#[test]
+fn the_most_representative_note_is_asked_once() {
+    let mut vault = Vault::new();
+    let net = target("计算机网络");
+    vault
+        .records
+        .confirm(&vault.index, &note("T1"), target("算法"));
+    vault
+        .records
+        .confirm(&vault.index, &note("T2"), net.clone());
+    let mut judgments = Judgments::default();
+    judgments.refresh(&vault.index, &sample_rules("rules-r1.json"), &vault.scope);
+    let mut round = Round::default();
+    let question = round
+        .next(&vault.index, &vault.records, &judgments)
+        .unwrap();
+    assert_eq!(question.path, note("U1"));
+    assert_eq!(question.related, [note("U2")]);
+    assert_eq!(question.shared.as_deref(), Some("接收窗口"));
+
+    // 只确认 U1，不替 U2 确认，本轮也不再问 U2。
+    vault.records.confirm(&vault.index, &note("U1"), net);
+    round.finish(&question);
+    assert!(vault.records.outcome(&note("U2")).is_none());
+    let next = round
+        .next(&vault.index, &vault.records, &judgments)
+        .unwrap();
+    assert_eq!(next.path, note("U4"));
+
+    // 跳过计入次数；依据没有改变时，重新打开也不再询问。
+    let note_u4 = &vault.index.notes[&note("U4")];
+    vault
+        .records
+        .skip(&note("U4"), note_u4, judgments.get(&note("U4")));
+    round.finish(&next);
+    let last = round
+        .next(&vault.index, &vault.records, &judgments)
+        .unwrap();
+    round.finish(&last);
+    assert!(round.is_finished());
+    assert_eq!(round.next(&vault.index, &vault.records, &judgments), None);
+    let reopened = Round::default()
+        .next(&vault.index, &vault.records, &judgments)
+        .unwrap();
+    assert_ne!(reopened.path, note("U4"));
+    judgments.refresh(&vault.index, &RuleSet::default(), &vault.scope);
+    assert!(
+        !vault
+            .records
+            .is_skipped(&note("U4"), note_u4, judgments.get(&note("U4")))
+    );
+}
+
+#[test]
+fn notes_without_headings_are_grouped_by_name_and_tag() {
+    let mut vault = Vault::new();
+    for name in ["T1", "T2", "U1", "U2", "U3", "U4"] {
+        fs::remove_file(vault.path(&format!("收件箱/{name}.md"))).unwrap();
+    }
+    for (name, text) in [
+        ("编译 cache 一", "正文 #构建"),
+        ("cache 二", "正文"),
+        ("杂记", "正文"),
+    ] {
+        fs::write(vault.path(&format!("收件箱/{name}.md")), text).unwrap();
+    }
+    vault.scan();
+    let question = Round::default()
+        .next(&vault.index, &vault.records, &Judgments::default())
+        .unwrap();
+    assert_eq!(question.path, note("cache 二"));
+    assert_eq!(question.shared.as_deref(), Some("cache"));
+}
+
+#[test]
+fn only_permitted_confirmations_become_examples() {
+    let mut vault = Vault::new();
+    assert!(!vault.records.learn(&vault.index, &note("T1"), ""));
+    vault
+        .records
+        .confirm(&vault.index, &note("T1"), target("算法"));
+    assert!(vault.records.examples.is_empty());
+    assert!(vault.records.learn(&vault.index, &note("T1"), ""));
+    assert!(vault.records.is_example(&note("T1")));
+    vault.records.withdraw(&note("T1"));
+    assert!(vault.records.examples.is_empty());
+}
+
+#[test]
+fn drafts_follow_examples_and_expire_with_them() {
+    let mut vault = Vault::new();
+    for (name, folder) in [("T1", "算法"), ("T2", "计算机网络"), ("U1", "计算机网络")] {
+        vault
+            .records
+            .confirm(&vault.index, &note(name), target(folder));
+        vault.records.learn(&vault.index, &note(name), "");
+    }
+    let none = RuleSet::default();
+    let draft = Proposal::draft(&vault.index, &vault.records, &none, &vault.scope);
+    let words: Vec<_> = draft
+        .rules
+        .rules
+        .iter()
+        .map(|rule| rule.all.concat())
+        .collect();
+    assert_eq!(words, ["子串", "ACK", "接收窗口"]);
+    assert!(draft.unresolved.is_empty());
+    let mut judgments = Judgments::default();
+    judgments.refresh(&vault.index, &draft.rules, &vault.scope);
+    assert_eq!(
+        judgments.get(&note("U2")).target(),
+        judgments.get(&note("U1")).target()
+    );
+    assert_eq!(judgments.get(&note("U3")), &Judgment::Unknown);
+
+    // 已能解释示例时没有变化。
+    let again = Proposal::draft(&vault.index, &vault.records, &draft.rules, &vault.scope);
+    assert!(again.is_unchanged(&draft.rules));
+
+    assert!(draft.is_current(&vault.records, &none, &vault.scope));
+    vault.records.withdraw(&note("U1"));
+    assert!(!draft.is_current(&vault.records, &none, &vault.scope));
+}
+
+#[test]
+fn drafts_never_contradict_confirmed_notes() {
+    let mut vault = Vault::new();
+    vault
+        .records
+        .confirm(&vault.index, &note("U4"), Outcome::Keep);
+    vault
+        .records
+        .confirm(&vault.index, &note("T1"), target("算法"));
+    vault.records.learn(&vault.index, &note("T1"), "");
+    let none = RuleSet::default();
+    let draft = Proposal::draft(&vault.index, &vault.records, &none, &vault.scope);
+    let mut judgments = Judgments::default();
+    judgments.refresh(&vault.index, &draft.rules, &vault.scope);
+    assert_eq!(judgments.get(&note("U4")), &Judgment::Unknown);
+    assert!(judgments.get(&note("T1")).target().is_some());
+}
+
+#[test]
+fn refinements_only_change_rules_and_guidance() {
+    let mut vault = Vault::new();
+    vault
+        .records
+        .confirm(&vault.index, &note("U1"), target("计算机网络"));
+    let rules = sample_rules("rules-r1.json");
+    assert!(
+        refine::Request::new(&vault.records, &rules, "", &vault.scope)
+            .check()
+            .is_err()
+    );
+    vault.records.learn(&vault.index, &note("U1"), "说的是协议");
+    let request = refine::Request::new(&vault.records, &rules, "旧说明", &vault.scope);
+    let prompt = request.prompt();
+    assert!(prompt.contains("接收窗口与缓冲区") && prompt.contains("说的是协议"));
+    assert!(prompt.contains("旧说明"));
+    assert!(!prompt.contains("收件箱") && !prompt.contains("调整接收窗口"));
+
+    let net = Scope::default().add_target(Path::new("计算机网络"));
+    let reply = |target: &str, extra: &str| {
+        format!(
+            r#"{{"add": [{{"field": "heading", "all": ["接收窗口"], "target": "{target}"}}], "remove": ["r1"], "guidance": "协议归网络", "question": "滑动窗口归哪类？"{extra}}}"#
+        )
+    };
+    let proposal = request.parse(&reply(&net, "")).unwrap();
+    assert_eq!(proposal.rules.rules.len(), 2);
+    assert_eq!(proposal.guidance.as_deref(), Some("协议归网络"));
+    assert_eq!(proposal.question, "滑动窗口归哪类？");
+    assert!(proposal.is_current(&vault.records, &rules, &vault.scope));
+    assert!(request.parse(&reply("../私人", "")).is_err());
+    assert!(request.parse(&reply(&net, r#", "scope": "全部""#)).is_err());
+    assert!(request.parse(r#"{"add": [], "remove": ["r9"]}"#).is_err());
+}
