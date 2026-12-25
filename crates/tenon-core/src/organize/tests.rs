@@ -438,6 +438,37 @@ fn many_targets_are_narrowed_before_asking_the_model() {
 }
 
 #[test]
+fn notes_used_for_learning_never_return_to_the_holdout() {
+    let mut vault = Vault::new();
+    for name in ["U1", "U2", "U3"] {
+        vault
+            .records
+            .confirm(&vault.index, &note(name), target("计算机网络"));
+    }
+    let holdout = |vault: &Vault| -> Vec<_> {
+        let paths = vault.records.holdout(&vault.index);
+        paths.map(Path::to_owned).collect()
+    };
+    assert_eq!(holdout(&vault), [note("U1"), note("U2"), note("U3")]);
+    vault.records.learn(&vault.index, &note("U1"), "");
+    assert_eq!(holdout(&vault), [note("U2"), note("U3")]);
+    // 请求只含示例，不含留出的笔记。
+    let request = refine::Request::new(&vault.records, &RuleSet::default(), "", &vault.scope);
+    assert_eq!(request.paths().collect::<Vec<_>>(), [note("U1")]);
+    let prompt = request.prompt();
+    for path in holdout(&vault) {
+        for heading in &vault.index.notes[&path].headings {
+            assert!(!prompt.contains(&heading.text), "{}", heading.text);
+        }
+    }
+    // 模型已经见过，撤回示例后也不能用来核对。
+    vault.records.forget_example(&note("U1"));
+    assert_eq!(holdout(&vault), [note("U2"), note("U3")]);
+    vault.records.rename(&note("U1"), &note("U2"));
+    assert_eq!(holdout(&vault), [note("U3")]);
+}
+
+#[test]
 fn the_most_representative_note_is_asked_once() {
     let mut vault = Vault::new();
     let net = target("计算机网络");

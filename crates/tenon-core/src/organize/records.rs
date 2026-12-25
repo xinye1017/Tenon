@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -18,6 +18,8 @@ pub struct Records {
     pub separate: Vec<SuspectedRename>,
     /// 用户允许用于学习的示例，与归类决定分开。
     pub examples: Vec<Example>,
+    /// 曾经作为示例的笔记。撤回示例后也不能再当作留出的笔记。
+    taught: BTreeSet<PathBuf>,
     /// 跳过的问题；依据没有改变时不再询问。
     pub skipped: BTreeMap<PathBuf, String>,
 }
@@ -106,6 +108,7 @@ impl Records {
             )
             .chain(note.tags.iter().map(|item| (Field::Tag, item.text.clone())))
             .collect();
+        self.taught.insert(path.to_owned());
         self.examples.push(Example {
             path: path.to_owned(),
             revision: note.revision,
@@ -118,6 +121,20 @@ impl Records {
 
     pub fn forget_example(&mut self, path: &Path) {
         self.examples.retain(|example| example.path != path);
+    }
+
+    /// 已确认、从未用于学习的笔记，用来核对规则与说明。与示例内容相同的副本不算。
+    pub fn holdout<'a>(&'a self, index: &'a Index) -> impl Iterator<Item = &'a Path> {
+        let known: HashSet<_> = self.examples.iter().map(|item| item.revision).collect();
+        self.decisions
+            .keys()
+            .filter(move |path| {
+                let note = index.notes.get(*path);
+                note.is_some_and(|note| !known.contains(&note.revision))
+                    && !self.taught.contains(*path)
+                    && !self.is_example(path)
+            })
+            .map(PathBuf::as_path)
     }
 
     pub fn is_example(&self, path: &Path) -> bool {
@@ -166,6 +183,9 @@ impl Records {
         }
         if let Some(skipped) = self.skipped.remove(from) {
             self.skipped.insert(to.to_owned(), skipped);
+        }
+        if self.taught.remove(from) {
+            self.taught.insert(to.to_owned());
         }
         for example in &mut self.examples {
             if example.path == from {
