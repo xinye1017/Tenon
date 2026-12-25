@@ -1,6 +1,6 @@
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, radio::Radio,
+        ActiveTheme as _, Disableable as _, button::ButtonVariants as _, h_flex, radio::Radio,
         v_flex,
     },
     *,
@@ -11,24 +11,43 @@ use super::{
     Progress,
     frame::{Content, Handle},
 };
+use crate::surface::{self, Tone};
 
 pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App) -> Content {
     let theme = cx.theme();
     let submitted = progress.submitted();
-    let mark = |icon: IconName, label: &'static str| {
-        h_flex()
-            .flex_none()
-            .gap_1()
-            .text_sm()
-            .child(Icon::new(icon).small())
-            .child(label)
-    };
     let options = quiz.options.iter().enumerate().map(|(index, option)| {
         let (choose, title) = (handle.clone(), quiz.title.clone());
+        let chosen = progress.chosen == Some(index);
+        let (bg, border, badge) = match submitted {
+            Some(_) if index == quiz.answer => (
+                theme.success.opacity(0.08),
+                theme.success.opacity(0.5),
+                Some(surface::badge("正确答案", Tone::Success, cx)),
+            ),
+            Some(picked) if index == picked => (
+                theme.danger.opacity(0.08),
+                theme.danger.opacity(0.45),
+                Some(surface::badge("你的选择", Tone::Danger, cx)),
+            ),
+            Some(_) => (theme.background, theme.border, None),
+            None if chosen => (
+                theme.primary.opacity(0.08),
+                theme.primary.opacity(0.4),
+                None,
+            ),
+            None => (theme.background, theme.border, None),
+        };
         h_flex()
             .w_full()
-            .items_start()
+            .px_3()
+            .py_2()
+            .items_center()
             .gap_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
             .child(
                 div()
                     .flex_1()
@@ -39,28 +58,21 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
                             .label(option.text.clone())
                             // 整组由外框获得焦点，用方向键选择。
                             .tab_stop(false)
-                            .checked(progress.chosen == Some(index))
+                            .checked(chosen)
                             .disabled(submitted.is_some())
                             .on_change(move |_, window, cx| {
                                 choose.update(|progress| progress.choose(index), window, cx);
                             }),
                     ),
             )
-            .children(submitted.and_then(|chosen| {
-                if index == quiz.answer {
-                    Some(mark(IconName::CircleCheck, "正确答案"))
-                } else if index == chosen {
-                    Some(mark(IconName::CircleX, "你的选择"))
-                } else {
-                    None
-                }
-            }))
+            .children(badge)
     });
 
     let mut body = vec![
         div()
             .w_full()
             .min_w_0()
+            .font_weight(FontWeight::MEDIUM)
             .child(quiz.question.clone())
             .into_any_element(),
         v_flex()
@@ -70,17 +82,27 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
             .into_any_element(),
     ];
     if let Some(chosen) = submitted {
+        let correct = chosen == quiz.answer;
+        let accent = if correct {
+            theme.success
+        } else {
+            theme.warning
+        };
         body.push(
             v_flex()
                 .w_full()
                 .gap_1()
-                .pl_3()
-                .border_l_2()
-                .border_color(theme.primary)
+                .p_3()
+                .rounded(px(8.))
+                .border_l_4()
+                .border_color(accent)
+                .bg(accent.opacity(0.08))
                 .child(
                     div()
+                        .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(if chosen == quiz.answer {
+                        .text_color(accent)
+                        .child(if correct {
                             "回答正确"
                         } else {
                             "回答不正确"
@@ -90,6 +112,7 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
                     div()
                         .w_full()
                         .min_w_0()
+                        .text_sm()
                         .child(quiz.options[chosen].feedback.clone()),
                 )
                 .into_any_element(),
@@ -99,6 +122,7 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
     let button = if submitted.is_some() {
         handle
             .button("retry")
+            .outline()
             .label("重试")
             .on_click(move |_, window, cx| {
                 target.update(|progress| *progress = Progress::default(), window, cx);
@@ -106,6 +130,7 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
     } else {
         handle
             .button("submit")
+            .primary()
             .label("提交")
             .disabled(progress.chosen.is_none())
             .on_click(move |_, window, cx| {

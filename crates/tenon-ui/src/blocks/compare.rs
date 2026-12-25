@@ -52,17 +52,25 @@ pub(super) fn render(compare: &Compare, progress: Progress, handle: &Handle, cx:
 
 fn render_table(compare: &Compare, rows: &[&Row], cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let cell = || div().flex_1().flex_basis(px(0.)).min_w_0().px_2().py_1();
+    let cell = || div().flex_1().flex_basis(px(0.)).min_w_0().px_3().py_2();
     let line = || h_flex().w_full().items_start();
     v_flex()
         .w_full()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .overflow_hidden()
+        .text_sm()
         .debug_selector({
             let title = compare.title.clone();
             move || format!("{title}/table")
         })
         .child(
             line()
+                .bg(theme.title_bar)
                 .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
                 .child(cell())
                 .children(
                     compare
@@ -71,12 +79,15 @@ fn render_table(compare: &Compare, rows: &[&Row], cx: &App) -> impl IntoElement 
                         .map(|name| cell().child(name.clone())),
                 ),
         )
-        .children(rows.iter().map(|row| {
+        .children(rows.iter().enumerate().map(|(index, row)| {
             line()
                 .border_t_1()
                 .border_color(theme.border)
+                .when(index % 2 == 1, |this| this.bg(theme.title_bar.opacity(0.3)))
+                .hover(|style| style.bg(theme.list_hover))
                 .child(
                     cell()
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
                         .child(row.label.clone()),
                 )
@@ -89,6 +100,12 @@ fn render_stacked(compare: &Compare, rows: &[&Row], cx: &App) -> impl IntoElemen
     let theme = cx.theme();
     v_flex()
         .w_full()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .overflow_hidden()
+        .text_sm()
         .debug_selector({
             let title = compare.title.clone();
             move || format!("{title}/stacked")
@@ -96,8 +113,8 @@ fn render_stacked(compare: &Compare, rows: &[&Row], cx: &App) -> impl IntoElemen
         .children(rows.iter().enumerate().map(|(index, row)| {
             v_flex()
                 .w_full()
-                .gap_1()
-                .py_2()
+                .gap_1p5()
+                .p_3()
                 .when(index > 0, |this| {
                     this.border_t_1().border_color(theme.border)
                 })
@@ -105,16 +122,20 @@ fn render_stacked(compare: &Compare, rows: &[&Row], cx: &App) -> impl IntoElemen
                     div()
                         .w_full()
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
                         .child(row.label.clone()),
                 )
                 .children(compare.columns.iter().zip(&row.cells).map(|(name, text)| {
                     v_flex()
                         .w_full()
+                        .gap_0p5()
                         .pl_2()
+                        .border_l_2()
+                        .border_color(theme.border)
                         .child(
                             div()
                                 .w_full()
-                                .text_sm()
+                                .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(name.clone()),
                         )

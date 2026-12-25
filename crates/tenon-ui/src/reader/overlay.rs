@@ -11,14 +11,14 @@ use gpui_kit::{
 };
 
 use super::Reader;
-use crate::theme::ReadingStyle;
+use crate::{surface, theme::ReadingStyle};
 
 const BAR_HEIGHT: Pixels = px(36.);
 const BAR_GAP: Pixels = px(8.);
 /// 正文右侧至少留有这么宽的空白时才显示目录横线。
 const RAIL_WIDTH: Pixels = px(32.);
 const RAIL_LINES: usize = 40;
-const CARD_WIDTH: Pixels = px(220.);
+const CARD_WIDTH: Pixels = px(232.);
 const HINT_WIDTH: Pixels = px(24.);
 /// 代码块与表格的内边距，提示应盖住整块的高度。
 const BLOCK_PADDING: Pixels = px(12.);
@@ -78,7 +78,10 @@ impl Reader {
                 cx.notify();
             })
         };
-        let theme = cx.theme();
+        let (border, popover) = {
+            let theme = cx.theme();
+            (theme.border, theme.popover)
+        };
         Some(deferred(
             anchored()
                 .anchor(anchor)
@@ -90,12 +93,13 @@ impl Reader {
                         .relative()
                         .occlude()
                         .h(BAR_HEIGHT)
-                        .px_1()
+                        .px_1p5()
                         .gap_1()
-                        .rounded(px(8.))
+                        .items_center()
+                        .rounded(px(9.))
                         .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
+                        .border_color(border)
+                        .bg(popover)
                         .shadow_md()
                         // 按下按钮不清除选区，否则工具条会在松开之前消失。
                         .keep_text_selection("selection-bar")
@@ -108,6 +112,8 @@ impl Reader {
                                 .tooltip("就选区询问 AI（Ctrl+L）")
                                 .on_click(action(Self::ask_ai)),
                         )
+                        .child(surface::kbd("Ctrl+L", cx))
+                        .child(surface::hairline_v(cx))
                         .child(
                             Button::new("copy-selection")
                                 .ghost()
@@ -130,7 +136,15 @@ impl Reader {
         if headings.len() < 2 || self.outline_visible || margin < RAIL_WIDTH {
             return None;
         }
-        let theme = cx.theme();
+        let (border, popover, muted, primary) = {
+            let theme = cx.theme();
+            (
+                theme.border,
+                theme.popover,
+                theme.muted_foreground,
+                theme.primary,
+            )
+        };
         // 标题很多时只画较高的层级。
         let depth = (1..=6)
             .rev()
@@ -156,15 +170,34 @@ impl Reader {
             v_flex()
                 .debug_selector(|| "outline-card".into())
                 .w(CARD_WIDTH)
-                .h(px(26.) * headings.len() as f32 + px(18.))
+                .h(px(28.) * headings.len() as f32 + px(46.))
                 .max_h(relative(0.8))
-                .py_2()
-                .rounded(px(8.))
+                .rounded(px(10.))
                 .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover.opacity(0.96))
-                .shadow_md()
-                .child(self.render_headings(cx))
+                .border_color(border)
+                .bg(popover.opacity(0.97))
+                .shadow_lg()
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_none()
+                        .px_3()
+                        .py_1p5()
+                        .border_b_1()
+                        .border_color(border)
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted)
+                        .child("目录"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .py_1()
+                        .child(self.render_headings(cx)),
+                )
         } else {
             v_flex()
                 .debug_selector(|| "outline-rail".into())
@@ -183,9 +216,9 @@ impl Reader {
                         .h(px(2.))
                         .rounded_full()
                         .bg(if current == Some(index) {
-                            theme.primary
+                            primary
                         } else {
-                            theme.muted_foreground.opacity(0.4)
+                            muted.opacity(0.4)
                         })
                 }))
         };

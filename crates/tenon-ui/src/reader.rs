@@ -9,6 +9,7 @@ use std::{collections::HashMap, ops::Range, path::PathBuf, sync::Arc};
 use crate::{
     blocks::{self, BlockRenderers},
     quote::Quote,
+    surface::{self, Tone},
     theme::ReadingStyle,
 };
 use gpui_kit::{
@@ -546,9 +547,17 @@ impl Reader {
     }
 
     fn render_find(&self, find: &FindBar, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let (title_bar, border, muted) = {
+            let theme = cx.theme();
+            (theme.title_bar, theme.border, theme.muted_foreground)
+        };
         let none = find.matches.is_empty();
         let status = find.status(cx);
+        let status_tone = if status == "无结果" {
+            Tone::Danger
+        } else {
+            Tone::Neutral
+        };
         h_flex()
             .key_context(FIND_CONTEXT)
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
@@ -558,16 +567,19 @@ impl Reader {
             .px_4()
             .py_2()
             .gap_2()
+            .items_center()
+            .bg(title_bar.opacity(0.75))
             .border_b_1()
-            .border_color(theme.border)
-            .child(Input::new(&find.input).small().max_w(px(320.)))
+            .border_color(border)
             .child(
-                div()
-                    .min_w(px(72.))
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(status),
+                Icon::new(IconName::Search)
+                    .small()
+                    .flex_none()
+                    .text_color(muted),
             )
+            .child(Input::new(&find.input).small().max_w(px(320.)))
+            .children((!status.is_empty()).then(|| surface::badge(status, status_tone, cx)))
+            .child(surface::hairline_v(cx))
             .child(
                 Button::new("find-previous")
                     .ghost()
@@ -597,38 +609,80 @@ impl Reader {
     }
 
     fn render_outline(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let (border, background, muted, title_bar) = {
+            let theme = cx.theme();
+            (
+                theme.border,
+                theme.background,
+                theme.muted_foreground,
+                theme.title_bar,
+            )
+        };
         let headings = &self.document.headings;
+        let heading_count = headings.len();
+        let label = if self.document.plain {
+            "纯文本没有目录"
+        } else if headings.is_empty() {
+            "没有标题"
+        } else {
+            "目录"
+        };
         v_flex()
             .w(OUTLINE_WIDTH)
             .h_full()
             .flex_none()
+            .bg(title_bar.opacity(0.35))
             .border_l_1()
-            .border_color(theme.border)
+            .border_color(border)
             .when(self.outline_floats(), |this| {
                 this.absolute()
                     .top_0()
                     .right_0()
                     .occlude()
-                    .bg(theme.background)
+                    .bg(background)
                     .shadow_lg()
             })
             .child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .pb_1()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(if self.document.plain {
-                        "纯文本没有目录"
-                    } else if headings.is_empty() {
-                        "没有标题"
-                    } else {
-                        "目录"
-                    }),
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted)
+                                    .child(label),
+                            )
+                            .when(!self.document.plain && heading_count > 0, |this| {
+                                this.child(surface::count_pill(heading_count, Tone::Neutral, cx))
+                            }),
+                    )
+                    .child(
+                        Button::new("close-outline")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip("收起目录")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx))),
+                    ),
             )
-            .child(self.render_headings(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .py_1()
+                    .child(self.render_headings(cx)),
+            )
     }
 
     fn render_headings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -637,23 +691,51 @@ impl Reader {
             "outline",
             headings.len(),
             cx.processor(|this, range: Range<usize>, _, cx| {
+                let theme = cx.theme();
                 range
                     .map(|index| {
                         let heading = &this.document.headings[index];
-                        div()
+                        let active = this.current_heading == Some(index);
+                        h_flex()
                             .id(index)
-                            .h(px(26.))
+                            .relative()
+                            .h(px(28.))
                             .w_full()
-                            .pl(px(12.) * f32::from(heading.level - 1) + px(8.))
+                            .pl(px(12.) * f32::from(heading.level - 1) + px(10.))
                             .pr_2()
+                            .items_center()
                             .text_sm()
-                            .truncate()
-                            .rounded(cx.theme().radius)
-                            .hover(|style| style.bg(cx.theme().foreground.opacity(0.06)))
-                            .when(this.current_heading == Some(index), |this| {
-                                this.text_color(cx.theme().primary)
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .map(|this| {
+                                if active {
+                                    this.bg(theme.primary.opacity(0.08))
+                                        .text_color(theme.primary)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .top(px(5.))
+                                                .bottom(px(5.))
+                                                .w(px(2.))
+                                                .rounded_full()
+                                                .bg(theme.primary),
+                                        )
+                                } else {
+                                    this.text_color(theme.muted_foreground).hover(|style| {
+                                        style
+                                            .bg(theme.foreground.opacity(0.05))
+                                            .text_color(theme.foreground)
+                                    })
+                                }
                             })
-                            .child(SharedString::from(heading.title.clone()))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(heading.title.clone())),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let slug = this.document.headings[index].slug.clone();
                                 this.jump_to_heading(&slug, cx);
@@ -665,8 +747,7 @@ impl Reader {
                     .collect::<Vec<_>>()
             }),
         )
-        .flex_1()
-        .min_h_0()
+        .size_full()
         .px_2()
     }
 
@@ -930,13 +1011,13 @@ fn render_front_matter(
     v_flex()
         .w_full()
         .pb_3()
-        .gap_1()
+        .gap_1p5()
         .text_sm()
         .text_color(theme.muted_foreground)
         .child(
             h_flex().child(
                 Button::new("front-matter")
-                    .ghost()
+                    .outline()
                     .xsmall()
                     .icon(if expanded {
                         IconName::ChevronDown
@@ -959,8 +1040,11 @@ fn render_front_matter(
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(theme.radius)
-                    .bg(theme.muted)
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.title_bar.opacity(0.6))
+                    .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .child(value),
             )

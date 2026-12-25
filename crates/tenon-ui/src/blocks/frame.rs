@@ -17,6 +17,7 @@ use gpui_kit::{
 use tenon_core::interactive::Component;
 
 use super::{Block, Progress, compare, explorer, lock, quiz, stepper};
+use crate::surface::{self, Tone};
 
 actions!(interactive_block, [Previous, Next, Submit]);
 
@@ -185,6 +186,14 @@ pub(super) fn render(
     let has_answer = matches!(component, Component::Quiz(_));
     let source_visible = block.source_visible.load(Ordering::Relaxed);
     let theme = cx.theme();
+    let focused = focus.contains_focused(window, cx);
+    let border_color = theme.border;
+    let ring_color = theme.primary.opacity(0.6);
+    let card_bg = theme.title_bar.opacity(0.45);
+    let status_badge = content
+        .status
+        .map(|status| surface::badge(status, Tone::Neutral, cx));
+    let theme = cx.theme();
     v_flex()
         .id(("block", id))
         .debug_selector(|| component.title().to_owned())
@@ -217,21 +226,22 @@ pub(super) fn render(
         .w_full()
         .min_w_0()
         .my_2()
-        .p_3()
+        .p_4()
         .gap_3()
-        .rounded(theme.radius)
+        .rounded(px(10.))
         .border_1()
-        .border_color(if focus.contains_focused(window, cx) {
-            theme.ring
-        } else {
-            theme.border
-        })
+        .bg(card_bg)
+        .shadow_xs()
+        .border_color(if focused { ring_color } else { border_color })
         .child(
             h_flex()
                 .w_full()
+                .pb_2()
                 .gap_3()
-                .items_start()
+                .items_center()
                 .justify_between()
+                .border_b_1()
+                .border_color(border_color.opacity(0.6))
                 .child(
                     div()
                         .flex_1()
@@ -239,13 +249,7 @@ pub(super) fn render(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(component.title().to_owned()),
                 )
-                .children(content.status.map(|status| {
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(status)
-                }))
+                .children(status_badge)
                 .child(source_menu(block, &handle, has_answer, outdated)),
         )
         .children(content.body)
@@ -257,8 +261,12 @@ pub(super) fn render(
             this.child(
                 h_flex()
                     .w_full()
+                    .pt_2()
                     .flex_wrap()
-                    .gap_1()
+                    .items_center()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(border_color.opacity(0.6))
                     .children(content.controls),
             )
         })

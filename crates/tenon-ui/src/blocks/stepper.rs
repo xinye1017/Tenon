@@ -34,35 +34,56 @@ pub(super) fn render(stepper: &Stepper, progress: Progress, handle: &Handle, cx:
             h_flex()
                 .w_full()
                 .flex_wrap()
-                .gap_x_4()
-                .gap_y_1()
+                .items_center()
+                .gap_2()
                 .text_sm()
                 .child(render_range(&step.range, cx))
                 .children(step.values.iter().map(|(name, value)| {
                     h_flex()
                         .min_w_0()
+                        .px_2()
+                        .py_0p5()
                         .gap_1()
+                        .rounded(px(4.))
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
                         .font_family(theme.mono_font_family.clone())
+                        .text_xs()
                         .child(
                             div()
                                 .flex_none()
                                 .text_color(theme.muted_foreground)
                                 .child(format!("{name} =")),
                         )
-                        .child(div().min_w_0().child(value.to_string()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(value.to_string()),
+                        )
                 }))
                 .into_any_element(),
             div()
                 .w_full()
                 .min_w_0()
+                .px_3()
+                .py_2()
+                .rounded(px(6.))
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border.opacity(0.7))
+                .text_sm()
                 .child(step.note.clone())
                 .into_any_element(),
         ],
         controls: vec![
             button("previous", "上一步", current.saturating_sub(1))
+                .outline()
                 .icon(IconName::ChevronLeft)
                 .into_any_element(),
             button("next", "下一步", (current + 1).min(last))
+                .outline()
                 .icon(IconName::ChevronRight)
                 .into_any_element(),
             button("reset", "重置", 0).into_any_element(),
@@ -78,6 +99,7 @@ pub(super) fn render_range(range: &Range<usize>, cx: &App) -> impl IntoElement +
         ""
     };
     div()
+        .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(format!("范围 [{}, {}){empty}", range.start, range.end))
 }
@@ -99,7 +121,7 @@ pub(super) fn render_items(
         .child(
             h_flex()
                 .w(relative(1.))
-                .gap_1()
+                .gap_1p5()
                 .pb_2()
                 .children(items.iter().enumerate().map(|(index, item)| {
                     let active = range.contains(&index);
@@ -109,12 +131,13 @@ pub(super) fn render_items(
                         .gap_1()
                         .child(
                             div()
-                                .min_w(px(36.))
-                                .px_2()
-                                .py_1()
-                                .rounded(theme.radius)
+                                .min_w(px(38.))
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded(px(6.))
                                 .border_1()
                                 .border_color(theme.border)
+                                .bg(theme.background)
                                 .text_center()
                                 .whitespace_nowrap()
                                 .font_family(theme.mono_font_family.clone())
@@ -123,13 +146,18 @@ pub(super) fn render_items(
                                         .bg(theme.primary)
                                         .text_color(theme.primary_foreground)
                                         .font_weight(FontWeight::BOLD)
+                                        .shadow_xs()
                                 })
                                 .child(item.clone()),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .text_color(if active {
+                                    theme.primary
+                                } else {
+                                    theme.muted_foreground
+                                })
                                 .child(index.to_string()),
                         )
                 })),

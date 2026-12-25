@@ -492,20 +492,22 @@ impl Assistant {
         v_flex()
             .w_full()
             .flex_none()
-            .p_2()
-            .gap_1()
-            .rounded(theme.radius)
+            .p_2p5()
+            .gap_1p5()
+            .rounded(px(8.))
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
             .child(
                 h_flex()
                     .gap_1()
+                    .items_center()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .font_weight(FontWeight::MEDIUM)
                             .child(attachment.source_label()),
                     )
                     .child(
@@ -522,9 +524,9 @@ impl Assistant {
             .children(attachment.quote.as_ref().map(|quote| {
                 div()
                     .w_full()
-                    .pl_2()
+                    .pl_2p5()
                     .border_l_2()
-                    .border_color(theme.border)
+                    .border_color(theme.primary.opacity(0.45))
                     .text_color(theme.muted_foreground)
                     .child(quote.text()[..attachment.shown].to_owned())
             }))
