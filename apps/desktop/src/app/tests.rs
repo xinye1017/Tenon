@@ -454,6 +454,28 @@ impl App<'_> {
     }
 }
 
+#[gpui_kit::test]
+fn an_external_rename_updates_the_open_document(cx: &mut TestAppContext) {
+    let app = App::open(1280., cx);
+    app.view.update(app.cx, |view, cx| {
+        let root = view.session.as_ref().unwrap().workspace.root().to_owned();
+        let (from, to) = (root.join("滑动窗口.md"), root.join("新名称.md"));
+        fs::rename(&from, &to).unwrap();
+        let changes = Changes {
+            paths: [from.clone(), to.clone()].into(),
+            renames: vec![(from, to)],
+            rescan: false,
+        };
+        view.apply_changes(&changes, cx);
+    });
+    app.cx.run_until_parked();
+    app.view.read_with(app.cx, |view, cx| {
+        assert!(view.breadcrumb().contains("新名称.md"));
+        let assistant = view.assistant.read(cx);
+        assert_eq!(assistant.document().unwrap(), "新名称.md");
+    });
+}
+
 const DEMO: &str = r#"正文甲。
 
 ```tenon-ui
