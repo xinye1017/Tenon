@@ -551,6 +551,14 @@ impl App<'_> {
         self.settle();
     }
 
+    /// 打开菜单并用键盘选择第 `item` 项。
+    fn menu(&mut self, selector: &'static str, item: usize) {
+        self.click(selector);
+        self.press(&"down ".repeat(item));
+        self.press("enter");
+        self.settle();
+    }
+
     fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let none = Modifiers::default();
         self.cx.simulate_mouse_down(from, MouseButton::Left, none);
@@ -645,7 +653,7 @@ fn a_component_changing_height_keeps_the_selection_around_it(cx: &mut TestAppCon
     app.drag(start, end);
     let selected = app.source().unwrap();
     let height = app.bounds("One").size.height;
-    app.click("One/source");
+    app.menu("One/more", 1);
     assert!(app.bounds("One").size.height > height);
     assert_eq!(app.source().unwrap(), selected);
 
@@ -654,9 +662,9 @@ fn a_component_changing_height_keeps_the_selection_around_it(cx: &mut TestAppCon
     app.navigate("演示.md");
     app.settle();
     let below = app.bounds("Two").top();
-    app.click("One/source");
+    app.menu("One/more", 1);
     assert!(app.bounds("Two").top() > below);
-    app.click("One/source");
+    app.menu("One/more", 1);
     assert_eq!(app.bounds("Two").top(), below);
 }
 
@@ -1022,7 +1030,7 @@ fn a_draft_is_checked_after_typing_and_keeps_the_last_good_preview(cx: &mut Test
     // 仍可复制当前的原文，而不是旧预览。
     app.click("playground/copy-all");
     assert_eq!(app.copied(""), broken);
-    app.click("差别/copy-source");
+    app.menu("差别/more", 2);
     assert_eq!(app.copied(""), broken);
 
     // 连续修改时，只显示最后一次的内容。
@@ -1880,4 +1888,28 @@ fn tabs_appear_with_the_second_document_and_keep_their_places(cx: &mut TestAppCo
     assert!(app.view.read_with(app.cx, |view, _| {
         view.session.as_ref().unwrap().document.is_none()
     }));
+}
+
+#[gpui_kit::test]
+fn the_selection_bar_follows_a_drag_and_leaves_on_scroll(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.open_demo();
+    let start = app.bounds("One").origin + point(px(1.), px(-24.));
+    app.drag(start, start + point(px(40.), px(0.)));
+    assert!(app.source().is_some());
+    assert!(app.has("selection-bar"));
+    app.scroll(40.);
+    assert!(!app.has("selection-bar"));
+}
+
+#[gpui_kit::test]
+fn matches_stop_in_the_upper_third(cx: &mut TestAppContext) {
+    let mut app = App::open(1280., cx);
+    app.settle();
+    app.press("ctrl-f");
+    app.cx.simulate_input("与枚举方法相比");
+    app.settle();
+    let top = app.top_of("与枚举方法相比").unwrap();
+    assert!((150. ..300.).contains(&top), "{top}");
 }

@@ -1246,10 +1246,6 @@ impl Tenon {
             )
             .children(
                 self.active_reader(cx)
-                    .and_then(|reader| reader::selection_bar(&reader, cx)),
-            )
-            .children(
-                self.active_reader(cx)
                     .map(|reader| reader::outline_button(&reader, cx)),
             )
             .when(

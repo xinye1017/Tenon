@@ -972,7 +972,7 @@ fn render_markdown(view: &MessageText, cx: &App) -> impl IntoElement + use<> {
         .selectable(true)
         .markdown_extensions(view.extensions.clone())
         .image_source(|_| PathBuf::new().into())
-        .code_block_actions(move |block, _, cx| code_block_actions(block, explain, cx))
+        .code_block_actions(move |block, window, cx| code_block_actions(block, explain, window, cx))
         .on_link_click(|url, _, _, cx| {
             if url.starts_with("https://") || url.starts_with("http://") {
                 cx.open_url(url);

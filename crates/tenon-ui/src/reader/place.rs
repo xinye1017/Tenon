@@ -17,6 +17,8 @@ pub(super) const RESTORE_FRAMES: usize = 30;
 const MARK_DURATION: Duration = Duration::from_secs(2);
 /// 回跳后，引用显示在视口的这个高度，上方留出少量前文。
 const REFERENCE_TOP: f32 = 0.2;
+/// 查找结果显示在视口的上三分之一处。
+pub(super) const MATCH_TOP: f32 = 0.3;
 
 /// 文档中的阅读位置。文档修改后仍可恢复。
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +125,32 @@ pub(super) fn source_offset(rendered: &RenderedText, position: usize) -> Option<
 }
 
 impl Reader {
+    /// 让 `offset` 处停在视口的 `ratio` 高度。
+    pub(super) fn place_at(&mut self, offset: usize, ratio: f32, cx: &mut Context<Self>) {
+        self.restoring = Some(Restore {
+            target: Viewpoint {
+                offset,
+                top: self.viewport_height(cx) * ratio,
+            },
+            frames: 0,
+            settled: false,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn heading_at_top(&self, cx: &App) -> Option<usize> {
+        if self.plain.is_some() || self.document.headings.len() < 2 {
+            return None;
+        }
+        let text = self.text.read(cx);
+        let origin = text.list_state().viewport_bounds().origin + point(px(1.), px(32.));
+        let offset = text.source_offset_for_point(origin)?.offset();
+        self.document
+            .headings
+            .partition_point(|heading| heading.range.start <= offset)
+            .checked_sub(1)
+    }
+
     fn viewpoint(&self, cx: &App) -> Option<Viewpoint> {
         if !self.is_ready(cx) {
             return None;
@@ -389,9 +417,19 @@ impl Reader {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && bounds.contains(&event.position) {
-                        let _ = reader.update(cx, |reader, _| reader.cancel_scroll());
+                        let _ = reader.update(cx, |reader, cx| {
+                            reader.cancel_scroll();
+                            reader.scrolled_selection = reader.selected_source_range(cx);
+                            cx.on_next_frame(window, |reader, _, cx| {
+                                if reader.current_heading != reader.heading_at_top(cx)
+                                    || reader.scrolled_selection.is_some()
+                                {
+                                    cx.notify();
+                                }
+                            });
+                        });
                     }
                 });
             },

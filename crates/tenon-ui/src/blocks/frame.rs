@@ -5,9 +5,11 @@ use std::sync::{Arc, atomic::Ordering};
 use gpui_kit::{
     base::{ElementExt as _, TextSelection, text::TextViewState},
     component::{
-        ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
+        ActiveTheme as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        menu::{DropdownMenu as _, PopupMenuItem},
+        v_flex,
     },
     prelude::FluentBuilder as _,
     *,
@@ -232,6 +234,7 @@ pub(super) fn render(
                 .justify_between()
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(component.title().to_owned()),
@@ -242,59 +245,23 @@ pub(super) fn render(
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(status)
-                })),
+                }))
+                .child(source_menu(block, &handle, has_answer, outdated)),
         )
         .children(content.body)
         .on_prepaint({
             let handle = handle.clone();
             move |bounds, window, cx| handle.set_width(bounds.size.width, window, cx)
         })
-        .child(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap_1()
-                .children(content.controls)
-                .child(
-                    handle
-                        .button("source")
-                        .label(if has_answer {
-                            "查看源码（含答案）"
-                        } else {
-                            "查看源码"
-                        })
-                        .selected(source_visible)
-                        .on_click({
-                            let handle = handle.clone();
-                            move |_, window, cx| {
-                                handle
-                                    .block
-                                    .source_visible
-                                    .fetch_xor(true, Ordering::Relaxed);
-                                handle.remeasure(window, cx);
-                            }
-                        }),
-                )
-                .child(
-                    handle
-                        .button("copy-source")
-                        .disabled(outdated)
-                        .icon(IconName::Copy)
-                        .label(if has_answer {
-                            "复制源码（含答案）"
-                        } else {
-                            "复制源码"
-                        })
-                        .on_click({
-                            let markdown = block.markdown.clone();
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    markdown.to_string(),
-                                ));
-                            }
-                        }),
-                ),
-        )
+        .when(!content.controls.is_empty(), |this| {
+            this.child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(content.controls),
+            )
+        })
         .when(source_visible, |this| {
             this.child(
                 div()
@@ -311,4 +278,39 @@ pub(super) fn render(
             )
         })
         .into_any_element()
+}
+
+/// 标题右侧的“更多”菜单，收纳与阅读无关的源码操作。
+fn source_menu(
+    block: &Arc<Block>,
+    handle: &Handle,
+    has_answer: bool,
+    outdated: bool,
+) -> impl IntoElement + use<> {
+    let (block, handle) = (block.clone(), handle.clone());
+    let suffix = if has_answer { "（含答案）" } else { "" };
+    handle
+        .button("more")
+        .icon(IconName::Ellipsis)
+        .tooltip("更多")
+        .dropdown_menu(move |menu, _, _| {
+            let handle = handle.clone();
+            let markdown = block.markdown.clone();
+            menu.item(
+                PopupMenuItem::new(format!("查看源码{suffix}"))
+                    .checked(block.source_visible.load(Ordering::Relaxed))
+                    .on_click(move |_, window, cx| {
+                        let visible = &handle.block.source_visible;
+                        visible.fetch_xor(true, Ordering::Relaxed);
+                        handle.remeasure(window, cx);
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(format!("复制源码{suffix}"))
+                    .disabled(outdated)
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(markdown.to_string()));
+                    }),
+            )
+        })
 }
