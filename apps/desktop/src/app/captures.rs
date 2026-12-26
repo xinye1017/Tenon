@@ -1,5 +1,7 @@
 //! 收藏拖入与粘贴的内容。保存边界见 `docs/adr/0006-inbox-writes.md`。
 
+mod suggestions;
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -42,6 +44,7 @@ const MAX_SHOWN: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Captures {
+    suggestions: suggestions::Suggestions,
     drag: Option<Drag>,
     /// 上次绘制时的窗口大小。
     pub viewport: Size<Pixels>,
@@ -412,6 +415,7 @@ impl Tenon {
     }
 
     fn run_jobs(&mut self, cx: &mut Context<Self>) {
+        self.refresh_inbox_suggestions(cx);
         cx.notify();
         let Some(store) = self.captures.store.clone() else {
             return;
@@ -872,10 +876,9 @@ impl Tenon {
             return None;
         }
         let jobs = &self.captures.jobs;
-        let settled = |job: &&Job| matches!(job.state, State::Done | State::Cancelled);
-        let pending = jobs.iter().filter(|job| !settled(job));
-        let shown = pending.chain(jobs.iter().filter(settled)).take(MAX_SHOWN);
-        let rows: Vec<_> = shown
+        let rows: Vec<_> = self
+            .captures
+            .shown()
             .enumerate()
             .map(|(index, job)| self.render_job(index, job, cx).into_any_element())
             .collect();
@@ -932,6 +935,7 @@ impl Tenon {
                     .text_color(color)
                     .child(status),
             )
+            .children(self.inbox_button(index, job, cx))
             .when_some(saved, |this, path| {
                 let shown = path.clone();
                 this.child(

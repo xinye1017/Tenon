@@ -823,6 +823,13 @@ impl Tenon {
         {
             organizer.update(cx, |organizer, cx| organizer.apply_changes(changes, cx));
         }
+        if self.on_home()
+            && self.settings.inbox.as_ref().is_some_and(|inbox| {
+                changes.rescan || changes.paths.iter().any(|path| path.starts_with(inbox))
+            })
+        {
+            self.refresh_inbox_suggestions(cx);
+        }
         self.refresh_attached(changes, cx);
         let Some(session) = &mut self.session else {
             return;

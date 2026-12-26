@@ -68,6 +68,7 @@ impl Tenon {
 
     /// 在后台检查记录中的路径；网络磁盘可能很慢。
     pub(super) fn check_home(&mut self, cx: &mut Context<Self>) {
+        self.refresh_inbox_suggestions(cx);
         let inbox = self.settings.inbox.clone();
         let paths: Vec<_> = self
             .settings

@@ -1889,3 +1889,49 @@ fn incremental_updates_do_not_follow_junctions() {
     assert!(follow(&mut vault, &["收件箱/联接"], &[]));
     assert_eq!(vault.index.skipped, []);
 }
+
+#[test]
+fn inbox_preview_is_read_only_scoped_and_requires_unambiguous_evidence() {
+    let mut vault = Vault::new();
+    let folder = vault.path("收件箱");
+    let file = folder.join("T1.md");
+    let rule = |n: usize| Rule {
+        id: format!("r{n}"),
+        field: Field::Heading,
+        all: vec!["子串".into()],
+        exclude: vec![],
+        target: vault.scope.targets[n].id.clone(),
+    };
+    let mut policy = Policy::default();
+    let suggest = |scope: &Scope, policy: &Policy, file: &Path| {
+        InboxRules::new(scope, policy).suggest(&vault.workspace, &folder, file)
+    };
+    let before = vault.snapshot();
+    assert!(suggest(&vault.scope, &policy, &file).is_none());
+    policy.rules.enable([rule(0)].into_iter().collect());
+    let item = suggest(&vault.scope, &policy, &file).unwrap();
+    assert_eq!(item.target.name, "算法");
+    assert!(item.reason.contains("子串"));
+    assert!(suggest(&vault.scope, &policy, &folder.join("T2.md")).is_none());
+    assert!(suggest(&vault.scope, &policy, &folder.join("../私人/T1.md")).is_none());
+    assert!(
+        InboxRules::new(&vault.scope, &policy)
+            .suggest(&vault.workspace, &vault.path("私人"), &file)
+            .is_none()
+    );
+    let mut single = Scope::default();
+    single.set_source(&note("T1"), false);
+    single.add_target(Path::new("算法"));
+    assert!(suggest(&single, &policy, &file).is_none());
+    policy
+        .rules
+        .enable([rule(0), rule(1)].into_iter().collect());
+    assert!(suggest(&vault.scope, &policy, &file).is_none());
+    assert!(!item.current(&vault.scope, &policy, &vault.records));
+    policy.rules.enable([rule(0)].into_iter().collect());
+    vault.scope.set_excluded(Path::new("收件箱"), true);
+    assert!(suggest(&vault.scope, &policy, &file).is_none());
+    assert!(!item.current(&vault.scope, &policy, &vault.records));
+    assert!(!vault.store().directory().exists());
+    assert_eq!(before, vault.snapshot());
+}

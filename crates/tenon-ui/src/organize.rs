@@ -33,8 +33,8 @@ use gpui_kit::{
 };
 use tenon_core::{
     organize::{
-        Index, Judgments, Outcome, Policy, Progress, Proposal, Records, Review, Round, Scope,
-        Store, SuspectedRename, classify::Candidate,
+        InboxRules, InboxSuggestion, Index, Judgments, Outcome, Policy, Progress, Proposal,
+        Records, Review, Round, Scope, Store, SuspectedRename, classify::Candidate,
     },
     workspace::Workspace,
 };
@@ -222,6 +222,30 @@ impl Organizer {
             _ => this.scan(cx),
         }
         this
+    }
+
+    /// 主页使用尚未落盘的最新范围与规则。损坏的工作区不提供建议。
+    pub fn inbox_rules(&self) -> Option<InboxRules> {
+        self.broken
+            .is_none()
+            .then(|| InboxRules::new(&self.scope, &self.policy))
+    }
+
+    pub fn accepts_inbox(&self, item: &InboxSuggestion) -> bool {
+        self.broken.is_none() && item.current(&self.scope, &self.policy, &self.records)
+    }
+
+    pub fn confirm_inbox(&mut self, item: &InboxSuggestion, cx: &mut Context<Self>) -> bool {
+        if !self.accepts_inbox(item) {
+            return false;
+        }
+        // 收藏完成可能早于文件监听事件。
+        self.index
+            .notes
+            .insert(item.path.clone(), item.note.clone());
+        self.judgments.update(&self.index, &self.scope, &item.path);
+        self.confirm(&item.path, Outcome::Target(item.target.id.clone()), cx);
+        true
     }
 
     fn save_records(&mut self, cx: &mut Context<Self>) {
