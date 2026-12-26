@@ -303,7 +303,9 @@ impl fmt::Display for EvaluationReport {
             }
         }
         let recall = &self.evaluation.metrics.recall;
-        if recall.categories > recall.limit {
+        if recall.total == 0 {
+            writeln!(formatter, "候选召回：无带正确类别的样本")?;
+        } else if recall.categories > recall.limit {
             writeln!(
                 formatter,
                 "候选召回（留出）：{}/{}，{} 个类别中平均给出 {:.1} 个候选",
@@ -336,7 +338,7 @@ impl fmt::Display for EvaluationReport {
         )?;
         writeln!(
             formatter,
-            "服务 {}，规则 {}，环境 {}。没有可靠概率，因此没有高置信正确率。",
+            "服务 {}，规则 {}，环境 {}。仅本地处理文件名、标题和标签，不外发。没有可靠概率，因此没有高置信正确率。",
             metrics.provider, metrics.rules, metrics.environment
         )?;
         write!(formatter, "{}", if self.passed { "通过" } else { "未通过" })

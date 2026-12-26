@@ -90,10 +90,11 @@ fn lines(metrics: &Metrics) -> Vec<String> {
             metrics.total, metrics.suggested, metrics.correct, metrics.wrong, metrics.asked
         ),
         format!(
-            "准确率 {}，建议正确率 {}，覆盖率 {}，误归率 {}",
+            "准确率 {}，建议正确率 {}，覆盖率 {}，弃权率 {}，误归率 {}",
             rate(metrics.accuracy),
             rate(metrics.precision),
             rate(metrics.coverage),
+            rate(metrics.abstention),
             rate(metrics.misfiled)
         ),
         if recall.categories > recall.limit {
@@ -106,6 +107,15 @@ fn lines(metrics: &Metrics) -> Vec<String> {
         } else {
             format!("只有 {} 个目标，没有筛选候选", recall.categories)
         },
-        "判断服务：本地规则。没有概率，因此不显示置信度；没有费用。".into(),
+        format!(
+            "{} · {} · 规则 {}",
+            metrics.provider, metrics.environment, metrics.rules
+        ),
+        format!(
+            "文件名、标题、标签只在本机处理。平均判断耗时 {}，费用 0。无可靠概率。",
+            metrics
+                .latency_us
+                .map_or("无".into(), |v| format!("{v:.1} µs"))
+        ),
     ]
 }

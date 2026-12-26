@@ -36,7 +36,8 @@
 | P6-2 候选类别召回 | 完成 | 只有合成样本 |
 | P6-3 分类说明的演进 | 完成 | 真实模型 NOT RUN |
 | P6-4 回测与阈值校准 | 完成 | 真实服务的校准 NOT RUN |
-| P6-5 收件箱建议 | 完成 | 本地定向测试通过 |
+| P6-5 收件箱建议 | 完成 | 本地自动与确认实测通过 |
+| P6-6 验收 | 自动项完成 | G11 真实账号与 H06 为 NOT RUN |
 | P4-6 只读版验收 | 自动项完成 | **未完整通过**：真实模型与人工体验为 NOT RUN（V7） |
 | P5-7 托盘、快捷键与收藏小窗 | 完成 | 本地通过；真机资源占用与重新登录后启动 NOT RUN |
 | P5-8 阅读、导航与整理 | 完成 | 本地通过；真机与真实模型 NOT RUN |
@@ -1331,3 +1332,10 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 - 复用整理页现行状态和本地存储，确认前重新读取并复核。只保存决定，不加入学习示例，不移动文件，不调用模型。启动时没有打开工作区则使用包含收件箱的最近工作区。
 - PASS：`cargo test --locked -p tenon-core -p tenon-desktop inbox_`（5 项），`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`。工作区测试和 Release 构建按用户要求中止，统一在 P6-6 编码后执行。
 - 下一入口为 P6-6。真实 Provider 暂不发送，分类说明核对须单独确认预览，只提供留出笔记的文件名、标题和标签，隐藏答案。
+
+## P6-6 验收
+
+- 见 [G11 与 H01–H06](phase-06-acceptance.md)、[V9 真机清单](manual-checklist.md#v9phase-06-归类建议) 和 [ADR 0009](adr/0009-decision-provider.md)。按用户确认，说明核对单独预览，答案不出本机，提炼不含留出集。修复跨笔记候选越权、已撤回示例参与核对、过期请求与过期回测展示。
+- PASS：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo clippy -p tenon-desktop --features bench --locked -- -D warnings`、`cargo build --release --locked`。隔离本机 Claude 配置环境变量后，`cargo test --workspace --locked --no-fail-fast` 为 291 通过、0 失败、11 忽略。保留真实热键注册与释放检查并验证默认键被占用的系统错误。
+- PASS：四组 Release CLI 回测，含预期拒绝的误分反例。Windows Release 隔离工作区两篇笔记，确认一项只新增一个决定，路径、哈希与修改时间不变。
+- NOT RUN：用户推迟真实 Provider 测试，专用服务未选定，完整 V9 待实测。G11 未完整通过。下一入口是补验 V9 和 H06，不推进 Phase 07。

@@ -1935,3 +1935,147 @@ fn inbox_preview_is_read_only_scoped_and_requires_unambiguous_evidence() {
     assert!(!vault.store().directory().exists());
     assert_eq!(before, vault.snapshot());
 }
+
+#[test]
+fn verification_hides_answers_and_never_reuses_withdrawn_examples() {
+    let mut vault = Vault::new();
+    let path = note("T1");
+    fs::write(
+        vault.workspace.root().join(&path),
+        "# 最长无重复子串\n\nBODY_SENTINEL #算法题",
+    )
+    .unwrap();
+    vault.scan();
+    let rules = RuleSet::default();
+    let verify = |vault: &Vault| {
+        classify::Request::verification(
+            &vault.index,
+            &vault.scope,
+            &Recall::new(&vault.scope, &rules, &vault.records),
+            "按主题归类",
+            &vault.records,
+        )
+    };
+    vault.records.confirm(&vault.index, &path, target("算法"));
+    let request = verify(&vault);
+    let prompt = request.prompt();
+    assert!(prompt.contains("最长无重复子串") && prompt.contains("算法题"));
+    assert!(!prompt.contains("BODY_SENTINEL") && !prompt.contains("收件箱"));
+    let data: serde_json::Value =
+        serde_json::from_str(prompt.split_once("资料：\n").unwrap().1).unwrap();
+    let item = &data["items"][0];
+    assert_eq!(item.as_object().unwrap().len(), 3);
+    assert_eq!(item["item"], "u1");
+    assert_eq!(item["snippets"].as_array().unwrap().len(), 3);
+    assert_eq!(item["candidates"].as_array().unwrap().len(), 2);
+    vault
+        .records
+        .confirm(&vault.index, &path, target("计算机网络"));
+    assert_eq!(verify(&vault).prompt(), prompt);
+    assert!(
+        refine::Request::new(&vault.records, &rules, "", &vault.scope)
+            .check()
+            .is_err()
+    );
+    vault.records.learn(&vault.index, &path, "示例");
+    let refine = refine::Request::new(&vault.records, &rules, "", &vault.scope);
+    assert!(verify(&vault).check().is_ok());
+    vault.records.forget_example(&path);
+    assert!(verify(&vault).check().is_err());
+    assert!(!refine.is_current(&vault.records, &rules, &vault.scope));
+    vault.scope.set_excluded(Path::new("收件箱"), true);
+    assert!(!request.is_current(&vault.index, &vault.scope));
+}
+
+#[test]
+fn a_category_offered_for_another_note_is_not_a_valid_answer() {
+    let mut vault = Vault::new();
+    for i in 0..25 {
+        vault.scope.add_target(Path::new(&format!("无关{i}")));
+    }
+    let only_second = vault.scope.add_target(Path::new("接收窗口"));
+    let rules = sample_rules("rules-r2.json");
+    let recall = Recall::new(&vault.scope, &rules, &vault.records);
+    let paths = [note("T1"), note("U1")];
+    let request = classify::Request::new(
+        &vault.index,
+        &vault.scope,
+        &recall,
+        "",
+        paths.iter().map(PathBuf::as_path),
+    );
+    assert!(request.prompt().contains(&only_second));
+    let answers = request
+        .parse(
+            &serde_json::json!([
+                {"item":"u1","decision":"suggest","target":only_second,"evidence":["h1"]},
+                {"item":"u2","decision":"suggest","target":only_second,"evidence":["h2"]}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(answers[&paths[0]].answer, classify::Answer::Refused);
+    assert!(matches!(
+        answers[&paths[1]].answer,
+        classify::Answer::Suggest { .. }
+    ));
+}
+
+#[test]
+fn guidance_and_rule_rollbacks_are_independent_and_preserve_decisions() {
+    let vault = confirmed_vault();
+    let store = vault.store();
+    let before = vault.snapshot();
+    store.save_records(&vault.records).unwrap();
+    let mut policy = Policy::default();
+    policy.enable_rules(sample_rules("rules-r1.json"), &vault.records);
+    let first = Guidance {
+        text: "按主题。".into(),
+        ..Default::default()
+    };
+    policy.guidance.enable(first.clone());
+    policy.enable_rules(sample_rules("rules-r2.json"), &vault.records);
+    policy.guidance.enable(Guidance {
+        text: "按用途。".into(),
+        ..Default::default()
+    });
+    store.save_policy(&policy).unwrap();
+    let mut restored = store.policy().unwrap();
+    assert_eq!(
+        restored.guidance.current().changes(&first.text),
+        (vec!["按用途。"], vec!["按主题。"])
+    );
+    restored
+        .guidance
+        .enable(restored.guidance.previous().unwrap().clone());
+    assert_eq!(restored.guidance.current(), &first);
+    assert_eq!(restored.rules.revision(), 2);
+    restored.enable_rules(restored.rules.previous().unwrap().clone(), &vault.records);
+    assert_eq!(restored.rules.revision(), 1);
+    assert_eq!(restored.guidance.current(), &first);
+    assert_eq!(store.records().unwrap(), vault.records);
+    assert_eq!(vault.snapshot(), before);
+}
+
+#[test]
+fn inbox_decisions_enter_the_plan_only_after_confirmation() {
+    let mut vault = Vault::new();
+    let store = vault.store();
+    let mut policy = Policy::default();
+    policy.enable_rules(sample_rules("rules-r2.json"), &vault.records);
+    store.save_scope(&vault.scope).unwrap();
+    store.save_policy(&policy).unwrap();
+    let before = vault.snapshot();
+    let rules = InboxRules::load(&store).unwrap();
+    let folder = vault.path("收件箱");
+    let file = folder.join("T1.md");
+    let preview = rules.suggest(&vault.workspace, &folder, &file).unwrap();
+    assert!(plan(&vault, |_| true).items.is_empty());
+    assert!(preview.record(&store).unwrap());
+    assert!(!preview.record(&store).unwrap());
+    vault.records = store.records().unwrap();
+    let pending = plan(&vault, |_| true);
+    assert_eq!(pending.items.len(), 1);
+    assert_eq!(planned(&pending, "T1").to, Path::new("算法/T1.md"));
+    assert_eq!(before, vault.snapshot());
+}

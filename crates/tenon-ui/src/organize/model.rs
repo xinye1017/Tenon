@@ -45,7 +45,7 @@ impl Outgoing {
             Self::Classify(_) => format!("{} 篇待整理笔记的文件名、标题与标签", self.paths().len()),
             Self::Refine(_) => format!("{} 条学习示例与使用中的规则", self.paths().len()),
             Self::Verify(..) => format!(
-                "{} 篇已确认笔记的文件名、标题与标签，以及新的分类说明",
+                "{} 篇核对笔记的文件名、标题、标签及新说明，不含正确归类",
                 self.paths().len()
             ),
         };
@@ -109,6 +109,32 @@ impl Organizer {
         let Some(request) = self.request.clone() else {
             return;
         };
+        let current = match &request {
+            Outgoing::Classify(req) => {
+                req.is_current(&self.index, &self.scope)
+                    && req.paths().all(|path| self.records.outcome(path).is_none())
+            }
+            Outgoing::Verify(req, text) => {
+                let fresh = classify::Request::verification(
+                    &self.index,
+                    &self.scope,
+                    &self.recall(),
+                    text,
+                    &self.records,
+                );
+                req.is_current(&self.index, &self.scope)
+                    && req
+                        .paths()
+                        .all(|path| fresh.paths().any(|current| current == path))
+            }
+            Outgoing::Refine(req) => {
+                req.is_current(&self.records, self.policy.rules.current(), &self.scope)
+            }
+        };
+        if !current || request.check().is_err() {
+            self.request_error = Some("范围、示例或笔记已变化，请取消并重新预览。".into());
+            return cx.notify();
+        }
         let Some(provider) = self.assistant.read(cx).provider().cloned() else {
             return;
         };

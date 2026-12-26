@@ -6,7 +6,7 @@ use std::{
 use serde::Deserialize;
 
 use super::{
-    Evidence, Index, Recall, Scope,
+    Evidence, Index, Recall, Records, Scope,
     decide::{Value, values},
     recall::MAX_CANDIDATES,
 };
@@ -80,6 +80,9 @@ impl Request {
         let items = paths
             .into_iter()
             .filter_map(|path| {
+                if !scope.allows(path) {
+                    return None;
+                }
                 let note = index.notes.get(path)?;
                 let snippets = values(path, note);
                 Some(Item {
@@ -101,6 +104,48 @@ impl Request {
             scope_revision: scope.revision,
             guidance: guidance.to_owned(),
         }
+    }
+
+    /// 仅用于单独预览的盲核对。没有留出时只用仍获准学习的示例。
+    pub fn verification(
+        index: &Index,
+        scope: &Scope,
+        recall: &Recall,
+        guidance: &str,
+        records: &Records,
+    ) -> Self {
+        let mut held = records
+            .holdout(index)
+            .filter(|path| scope.allows(path))
+            .peekable();
+        if held.peek().is_some() {
+            return Self::new(index, scope, recall, guidance, held);
+        }
+        let examples = records.examples.iter().filter(|example| {
+            records.outcome(&example.path) == Some(&example.outcome)
+                && index
+                    .notes
+                    .get(&example.path)
+                    .is_some_and(|note| note.revision == example.revision)
+        });
+        Self::new(
+            index,
+            scope,
+            recall,
+            guidance,
+            examples.map(|example| example.path.as_path()),
+        )
+    }
+
+    pub fn is_current(&self, index: &Index, scope: &Scope) -> bool {
+        self.scope_revision == scope.revision
+            && self.items.iter().all(|item| {
+                scope.allows(&item.path)
+                    && index
+                        .notes
+                        .get(&item.path)
+                        .is_some_and(|note| note.revision == item.revision)
+            })
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
@@ -146,7 +191,7 @@ impl Request {
                         serde_json::json!({"id": format!("h{}", index + 1), "field": field, "text": text})
                     })
                     .collect();
-                serde_json::json!({"item": format!("u{}", index + 1), "snippets": snippets})
+                serde_json::json!({"item": format!("u{}", index + 1), "snippets": snippets, "candidates":item.candidates})
             })
             .collect();
         let targets: Vec<_> = self
@@ -156,7 +201,7 @@ impl Request {
         let data =
             serde_json::json!({"targets": targets, "guidance": self.guidance, "items": items});
         format!(
-            "为每篇笔记选择一个类别，或弃权。\n\n\
+            "从每篇笔记自己的 candidates 中选择一个类别，或弃权。\n\n\
              返回 JSON 数组，每篇一项：\n\
              {{\"item\": \"u1\", \"decision\": \"suggest\", \"target\": \"类别 id\", \"evidence\": [\"h1\"], \"reason\": \"一句话\"}}\n\
              弃权时 decision 为 \"abstain\"，target 为 null，evidence 为 []。\
@@ -204,10 +249,11 @@ impl Request {
         }
         let judge = |item: &Item, reply: &Reply| -> Option<Answer> {
             if reply.decision == Decision::Abstain {
-                return reply.target.is_none().then_some(Answer::Abstain);
+                return (reply.target.is_none() && reply.evidence.is_empty())
+                    .then_some(Answer::Abstain);
             }
             let target = reply.target.clone()?;
-            if !self.offered().any(|(id, _)| *id == target) || reply.evidence.is_empty() {
+            if !item.candidates.contains(&target) || reply.evidence.is_empty() {
                 return None;
             }
             let evidence = reply
