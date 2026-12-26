@@ -38,6 +38,12 @@
 | P6-4 回测与阈值校准 | 完成 | 真实服务的校准 NOT RUN |
 | P6-5 收件箱建议 | 完成 | 本地自动与确认实测通过 |
 | P6-6 验收 | 自动项完成 | G11 真实账号与 H06 为 NOT RUN |
+| P7-0 智能文档任务书与边界 | 完成 | PR #59 Windows CI 通过（已被 2026-12-26 重规划取代范围） |
+| P7-1 视觉规范、设计令牌与壳层文件树 | 完成 | Windows CI 通过（PR #60）；真机目视 NOT RUN（V10） |
+| P7-2 主页（Home Hub）与收藏建议卡片 | 完成 | Windows CI 通过（PR #61）；真机目视 NOT RUN（V10） |
+| P7-3 阅读器、四类组件、试验区与 AI 侧栏 | 完成 | Windows CI 通过（PR #62）；真机目视 NOT RUN（V10） |
+| P7-4 知识整理页全面视觉重塑 | 完成 | Windows CI 通过（PR #63）；真机目视 NOT RUN（V10） |
+| P7-5 空态提示收口、测试补齐与验收文档 | 完成 | Windows CI 通过（PR #64）；真机目视 NOT RUN（V10） |
 | P4-6 只读版验收 | 自动项完成 | **未完整通过**：真实模型与人工体验为 NOT RUN（V7） |
 | P5-7 托盘、快捷键与收藏小窗 | 完成 | 本地通过；真机资源占用与重新登录后启动 NOT RUN |
 | P5-8 阅读、导航与整理 | 完成 | 本地通过；真机与真实模型 NOT RUN |
@@ -56,6 +62,7 @@
 - 2026-12-25 授权 M0 之后连续推进到 M6，每阶段一个 PR；需要登录的验证留给用户。不合并 PR、不打标签、不发布。
 - 2026-12-25 授权在自动门禁通过后继续 Phase 02、03、04，每个工作包一个 PR；P4-5b（真实文件写入）当时未获授权。
 - 2026-12-25 授权 Phase 05（P5-0 至 P5-9）。写入只限“我主动收藏的内容，写入我选定的收件箱”；已有文件仍不修改、不移动、不覆盖、不删除。每个工作包一个 PR，全部写完后统一处理 CI。
+- 2026-12-26 决定跳过功能开发，直接基于 `feat/p7-0-documents`（PR #59）把 Phase 07（P7-1 至 P7-5）全部重规划为纯原生 GPUI UI 精雕（不合入 `feat/p7-1-documents` 的文档编辑与写盘代码）；每包一个堆叠 PR，全部写完后统一跑全量测试与 Windows CI，真实 Provider 与真机目视留待用户。
 - Phase 01 只做桌面端，Windows x64 首发；Linux 与 macOS 是长期目标。
 
 ## 待用户验证
@@ -70,7 +77,29 @@
 | V7 | Phase 04 范围、真实分类与提炼、启用规则、重命名与计划 | `docs/manual-checklist.md` G 节 |
 | V8 | Phase 05 窗口、收件箱、拖入、网页、托盘、跳转 | `docs/manual-checklist.md` H 节 |
 | V9 | 在笔记库副本中单篇与整批移动、撤销 | `docs/manual-checklist.md` I 节 |
+| V10 | Phase 07 三套主题（Light / Dark / Paper）与 100%/150%/200% DPI 视觉核对 | `docs/manual-checklist.md` J 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
+
+## Phase 07（2026-12-26 · 纯原生 UI 精雕）
+
+任务书：`docs/phase-07-intelligent-documents.md`（v2.0）。严格维持默认只读、零 WebView、不修改 `Cargo.toml`/`Cargo.lock` 与零硬编码色值（全部颜色源自 `cx.theme()` / `ReadingStyle`）。
+
+- **P7-1**（`ui/p7-1-design-system-shell`，PR #60）：新增共用 `crates/tenon-ui/src/surface.rs`；补全 `kit_config` 语义色映射；嵌入 `assets/brand/svg/tenon-mark-mono-light.svg` 单色品牌标志；顶栏品牌标志 + `Ctrl+P` 入口 + 可点击同目录面包屑下拉；34 px 标签栏激活底条；文件树工作区头、折叠箭头、竖向缩进参考线与 2 px 左侧激活指示条。修复了 CI 检出的 `#[cfg(test)] fn breadcrumb` 兼容与 `sort_by_key` clippy 提示。
+- **P7-2**（`ui/p7-2-home-hub-redesign`，PR #61）：主页品牌英雄区、`home-command-bar`、收件箱状态卡片、统一拖放画布与格式标签、卡片化最近工作区/最近阅读列表、拖放浮层区卡与收藏建议卡片精雕。
+- **P7-3**（`ui/p7-3-reader-blocks-ai`，PR #62）：精雕四类交互组件（Explorer / Compare / Stepper / Quiz）、阅读器查找栏/目录/悬停目录卡/划词浮条、快速跳转面板、试验区分栏预览与 AI 侧栏质感。
+- **P7-4**（`ui/p7-4-organize-overhaul`，PR #63）：整理页分段胶囊导航栏、聚焦提问卡、卡片化笔记行（primary + 勾号 / outline / ghost 层级）、证据淡色内盒、警告/危险提示卡、模型发送前核对卡、范围双栏卡片、集合筛选卡片（保留虚拟 `list`）、规则/说明草稿差异块、回测 6 格统计瓦片与计划/移动/撤销安全确认卡。
+- **P7-5**（`ui/p7-5-polish-verification-docs`，PR #64）：空态/加载/错误/不支持预览统一接入 `surface::empty_state`；柔和化通知横幅与等宽详情框；精雕同名文件选择条；新增 5 项定向单测；补充 `docs/manual-checklist.md` J 节与本交接记录。
+- **本地验证记录（Linux x86_64，Rust 1.100.0）**：
+  - `cargo fmt --all -- --check`：PASS
+  - `cargo clippy -p tenon-ui --no-deps --all-targets --locked -- -D warnings`：PASS（0 警告）
+  - `cargo clippy --workspace --all-targets --locked`：Phase 07 改动文件 0 警告；仅保留 Linux 下既有的平台警告（`crates/tenon-core/src/organize/moves.rs:411` `drop_non_drop` 与 `apps/desktop/src/app/captures.rs` 4 项 `dead_code`）
+  - `cargo test --workspace --locked`：`tenon-ai` 29 passed / 0 failed / 8 ignored；`tenon-ui` 15 passed / 0 failed；`tenon-desktop` 61 passed / 8 failed（8 项均为 `organizer/*` 硬编码 Windows `\\` 分隔符测试，待 Windows CI 验证）；`tenon-core` 140 passed / 16 failed / 3 ignored（13 项 Windows-only 移动/重命名 + 3 项 Linux `..` 路径拒绝）；`tenon-cli` 5 passed / 2 failed（2 项 Linux `..` 路径拒绝）。
+  - 在本地与 Windows CI 测试中发现并归位修复了 3 处真实布局回归：`app/home.rs`（收紧垂直留白使 `file-1` 落在 1280×800 首屏内，归入 P7-2）、`blocks/frame.rs`（恢复 `.my_2()` 以免拖选起点落入空白外边距，归入 P7-3）与 `organize/{,learning,notes,model}.rs`（收紧笔记卡片垂直间距使 800px 视口下「已确认 / 撤回」可点击，归入 P7-4）。
+  - 硬编码色值审计（`rg 'rgb\(|rgba\(|#[0-9a-fA-F]{6}' crates/tenon-ui/src apps/desktop/src`）：0 处新增（仅 `crates/tenon-ui/src/theme.rs:179` 的 `rgba(color.rgba).into()`）。
+  - `cargo build --release --locked`：PASS（Linux x86_64；仅保留上述 `captures.rs` 4 条既有平台警告）。
+  - **Windows CI（`windows-2022`）**：PR #60（P7-1）、PR #61（P7-2）、PR #62（P7-3）、PR #63（P7-4）、PR #64（P7-5）**全部 PASS**（含 `fmt`、`clippy -D warnings`、全量 `cargo test --workspace --locked`、`build --release` 与 `--features bench`）。
+- **已知限制 / 待验项**：真机三套主题与高 DPI 视觉目视（V10）及真实 Provider 验收（V1/V3/V4/V7/V9）为 `NOT RUN`。
+- **下一阶段接手入口**：待用户目视确认 V10 并按需合并 PR #56 → #57 → #59 → #60 → #61 → #62 → #63 → #64 后，再单独决定是否开启功能演进（文档编辑保存、声明式 v2 组件、ChatGPT 导入等）。
 
 ## Phase 06（2026-12-25）
 

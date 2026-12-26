@@ -22,8 +22,8 @@
 
 | 编号 | 场景 | 预期 | 状态 |
 |---|---|---|---|
-| UI-1 | 主题一致性 | Light / Dark / Paper 与自定义 TOML 下所有新增容器、徽标、边框、悬停态均源自 `cx.theme()` / `ReadingStyle` | 待 P7-5 验收 |
-| UI-2 | 壳层与导航 | 顶栏展示 Tenon 品牌标志与 `Ctrl+P` 入口；面包屑文件夹可点击切换同目录文件；文件树含工作区头、折叠箭头与左指示条；标签页激活态清晰 | 待 P7-5 验收 |
-| UI-3 | 主页与收藏 | Home Hub 含命令入口栏、收件箱状态徽标、统一拖放画布与格式标签；最近工作区、最近阅读与收藏建议卡片化 | 待 P7-5 验收 |
-| UI-4 | 阅读、组件与 AI | 四类组件卡片精致且保留全部交互与快捷键；查找/目录/浮条/跳转面板/试验区/AI 侧栏层级清晰 | 待 P7-5 验收 |
-| UI-5 | 整理页与零回归 | 整理页分段导航、提问卡、笔记操作按钮、规则/回测/计划/移动确认清晰易扫读；既有功能与测试不回退 | 待 P7-5 验收 |
+| UI-1 | 主题一致性 | Light / Dark / Paper 与自定义 TOML 下所有新增容器、徽标、边框、悬停态均源自 `cx.theme()` / `ReadingStyle` | 自动项 PASS（硬编码色值审计 0 处；`surface` 与 `builtin_themes` 测试通过）；真机目视 NOT RUN（V10） |
+| UI-2 | 壳层与导航 | 顶栏展示 Tenon 品牌标志与 `Ctrl+P` 入口；面包屑文件夹可点击切换同目录文件；文件树含工作区头、折叠箭头与左指示条；标签页激活态清晰 | 自动项 PASS（`brand_mark_asset_is_bundled`、`sibling_files_filters_sorts_and_caps` 等通过）；真机目视 NOT RUN（V10） |
+| UI-3 | 主页与收藏 | Home Hub 含命令入口栏、收件箱状态徽标、统一拖放画布与格式标签；最近工作区、最近阅读与收藏建议卡片化 | 自动项 PASS（`home_command_bar_opens_quick_open`、`home_opens_recent_files_and_marks_missing_ones` 等通过）；真机目视 NOT RUN（V10） |
+| UI-4 | 阅读、组件与 AI | 四类组件卡片精致且保留全部交互与快捷键；查找/目录/浮条/跳转面板/试验区/AI 侧栏层级清晰 | 自动项 PASS（`tenon-ui` 15/15、`dragging_across_demonstrations` / `quotes` / `selection_bar` 通过）；真机目视 NOT RUN（V10） |
+| UI-5 | 整理页与零回归 | 整理页分段导航、提问卡、笔记操作按钮、规则/回测/计划/移动确认清晰易扫读；既有功能与测试不回退 | 自动项 PASS（Windows CI `PR #60–#64` 全部绿灯）；真机目视 NOT RUN（V10） |
