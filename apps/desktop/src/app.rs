@@ -691,7 +691,8 @@ impl Tenon {
     ) {
         let interactive = self.settings.interactive_blocks;
         let playground = self.playground.get_or_insert_with(|| {
-            let playground = cx.new(|cx| Playground::new(interactive, window, cx));
+            let playground =
+                cx.new(|cx| Playground::new(interactive, self.data_directory.clone(), window, cx));
             cx.subscribe_in(&playground, window, |this, _, event, window, cx| {
                 match event {
                     PlaygroundEvent::Closed => {
@@ -714,7 +715,9 @@ impl Tenon {
             cx.observe(&playground, |_, _, cx| cx.notify()).detach();
             playground
         });
+        let provider = self.assistant.read(cx).provider().cloned();
         playground.update(cx, |playground, cx| {
+            playground.writer_provider(provider);
             if let Some(source) = source {
                 playground.open(source, window, cx);
             }

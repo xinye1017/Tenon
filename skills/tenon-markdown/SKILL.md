@@ -79,3 +79,9 @@ tenon ui capabilities --json
 `ui capabilities` 列出已安装版本支持的组件与上限。问题中的 `block.path` 是出错的字段。
 
 退出码 0 表示通过，1 表示有问题，2 表示参数错误或无法读取文件。不能运行命令时，如实告诉用户尚未校验。
+
+## 编辑与导入
+
+- `tenon markdown preview FILE` 输出初始文本，`tenon ui interact FILE --block 1 --state 0` 核对组件。步骤和选项从 0 开始。面板用位掩码表示勾选项，3 表示前两项。
+- `tenon markdown import FILE` 离线转换文本，只有用户明确要求新建时才指定 `--output NEW.md`。无法恢复的数据保留为静态内容。
+- Tenon 的 Agent 编辑只返回完整 Markdown，由宿主校验目标和版本。不要输出路径、工具调用或自行写文件。重建必须注明模型参与。

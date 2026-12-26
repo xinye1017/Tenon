@@ -149,3 +149,28 @@ fn the_organize_skill_ships_working_examples() {
     ]);
     assert_eq!(output.status.code(), Some(0));
 }
+
+#[test]
+fn import_preview_and_interaction_share_the_panel_example() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sample.md");
+    let dest = file.to_str().unwrap();
+    let args = [
+        "markdown",
+        "import",
+        "skills/tenon-markdown/examples/panel.md",
+        "--output",
+        dest,
+    ];
+    assert!(tenon(&args).status.success());
+    assert!(!tenon(&args).status.success());
+    let preview = tenon(&["markdown", "preview", dest]);
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("已选合计 0"));
+    let demo = tenon(&["ui", "interact", dest, "--state", "3"]);
+    assert!(String::from_utf8_lossy(&demo.stdout).contains("已选合计 70"));
+    assert!(
+        !tenon(&["ui", "interact", dest, "--state", "16"])
+            .status
+            .success()
+    );
+}
