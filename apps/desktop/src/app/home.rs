@@ -289,7 +289,7 @@ impl Tenon {
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("普通文件，保存在本机。已有的文件不会被修改。"),
+                                    .child("本地 Markdown · 阅读默认只读，编辑后主动保存。"),
                             ),
                     ),
             )

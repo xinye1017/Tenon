@@ -1374,3 +1374,13 @@ F 节四项全部 NOT RUN：需要 Windows 真机、中文输入法、讲述人�
 P6-5 #56、P6-6 #57 的 Windows CI 均已通过。按 Drive 第 9 节确定 G13，复用原生编辑器、预览和 Skill，不启动 Phase 08。
 
 按用户要求连续编码，不为该包单独跑全量测试。手工验收及真实 Agent 均为 NOT RUN。下一入口：P7-1。
+
+## P7B-1 Markdown 编辑、组件标题与安全保存
+
+编辑和试验区共用一个文本源。加入普通文件检查、身份与摘要冲突检查、历史副本、另存和恢复。保存为乐观并发检查，详细边界见 ADR 0010。
+
+按用户要求连续编码，不为该包单独跑全量测试。手工验收及真实 Agent 均为 NOT RUN。下一入口：P7B-2。
+
+### Phase 07B-1 · 整合原生编辑器与 Phase 07 UI
+
+已合并 #56–#64（#58 是堆叠），main 58b8105。用同一文件树的 Windows 包核对主页、阅读、AI 侧栏与整理，四张截图位于 target/ui07/screens。Codex 0.175.0 低于 0.180.0，真实会话 NOT RUN。合入 b028598，保留新版徽标与分栏样式，补充 Windows 重解析点检查。cargo clippy --workspace --all-targets --locked -- -D warnings PASS。全量验证在分包编码完成后统一执行。下一入口 P7B-2。
