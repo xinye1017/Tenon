@@ -107,10 +107,18 @@ pub(super) fn render(
                 .into_any_element(),
         );
     }
+    let theme = cx.theme();
     body.push(
         div()
             .w_full()
             .min_w_0()
+            .px_3()
+            .py_2()
+            .rounded(px(6.))
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border.opacity(0.7))
+            .text_sm()
             .child(sample.note.clone())
             .into_any_element(),
     );
@@ -122,18 +130,27 @@ pub(super) fn render(
 }
 
 fn pair(name: &str, value: String, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
     h_flex()
         .min_w_0()
+        .px_2p5()
+        .py_1()
         .gap_2()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .text_sm()
         .child(
             div()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(theme.muted_foreground)
                 .child(name.to_owned()),
         )
         .child(
             div()
                 .min_w_0()
                 .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
                 .child(value),
         )
 }
@@ -154,7 +171,7 @@ fn render_chart(
         .id("bars")
         .w_full()
         .items_end()
-        .gap_1()
+        .gap_2()
         .pb_2()
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
@@ -173,7 +190,9 @@ fn render_chart(
                 .debug_selector(move || format!("{title}/bar-{index}"))
                 .flex_1()
                 .min_w(BAR_WIDTH)
-                .gap_1()
+                .gap_1p5()
+                .items_center()
+                .cursor_pointer()
                 .on_click(move |_, window, cx| {
                     handle.update(|progress| progress.index = index, window, cx);
                 })
@@ -187,9 +206,11 @@ fn render_chart(
                         .child(
                             div()
                                 .w_full()
+                                .pb_0p5()
                                 .text_center()
                                 .text_xs()
                                 .truncate()
+                                .when(active, |this| this.font_weight(FontWeight::MEDIUM))
                                 .text_color(if active {
                                     theme.foreground
                                 } else {
@@ -201,20 +222,29 @@ fn render_chart(
                             div()
                                 .w_full()
                                 .h(CHART_HEIGHT * ratio)
-                                .bg(theme.primary.opacity(if active { 1. } else { 0.3 })),
+                                .rounded_t(px(4.))
+                                .bg(theme.primary.opacity(if active { 1. } else { 0.22 }))
+                                .when(!active, |this| {
+                                    this.hover(|style| style.bg(theme.primary.opacity(0.38)))
+                                }),
                         ),
                 )
                 .child(
                     div()
-                        .w_full()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
                         .text_center()
                         .text_xs()
                         .truncate()
-                        .text_color(theme.muted_foreground)
-                        .when(active, |this| {
-                            this.text_color(theme.foreground)
-                                .font_weight(FontWeight::BOLD)
-                                .underline()
+                        .map(|this| {
+                            if active {
+                                this.bg(theme.primary.opacity(0.12))
+                                    .text_color(theme.primary)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            } else {
+                                this.text_color(theme.muted_foreground)
+                            }
                         })
                         .child(sample.at.to_string()),
                 )

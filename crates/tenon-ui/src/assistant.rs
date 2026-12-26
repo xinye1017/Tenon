@@ -39,6 +39,7 @@ use draft::{Attachment, Draft};
 use crate::{
     blocks::{BlockRenderers, copy_selection},
     reader::code_block_actions,
+    surface::{self, Tone},
     theme::ReadingStyle,
 };
 
@@ -588,14 +589,31 @@ impl Assistant {
         let current = self.current;
         let history = self.history.clone();
         let history_view = view.clone();
+        let theme = cx.theme();
+        let status_dot = match self
+            .provider()
+            .and_then(|item| self.detections.get(item.id()))
+        {
+            Some(detection) => match detection.availability {
+                Availability::Ready => theme.success,
+                Availability::Unauthenticated { .. }
+                | Availability::Incompatible { .. }
+                | Availability::Misconfigured { .. } => theme.warning,
+                Availability::NotInstalled { .. } | Availability::Unknown => theme.muted_foreground,
+            },
+            None => theme.muted_foreground.opacity(0.5),
+        };
+        let border = theme.border;
         h_flex()
             .w_full()
+            .h(px(34.))
             .flex_none()
-            .px_2()
-            .py_1()
+            .px_2p5()
             .gap_1()
+            .items_center()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(border)
+            .child(div().size_2().flex_none().rounded_full().bg(status_dot))
             .child(
                 Button::new("provider")
                     .ghost()
@@ -658,6 +676,7 @@ impl Assistant {
                         })
                     }),
             )
+            .child(surface::hairline_v(cx))
             .child(
                 Button::new("new-conversation")
                     .ghost()
@@ -673,26 +692,62 @@ impl Assistant {
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let detection = self.provider().map(|item| self.detections.get(item.id()));
+        let (title, tone): (&'static str, Tone) = match detection {
+            None => ("未配置提供方", Tone::Neutral),
+            Some(None) => ("正在检测…", Tone::Neutral),
+            Some(Some(d)) => match d.availability {
+                Availability::Ready => ("就绪", Tone::Success),
+                Availability::NotInstalled { .. } => ("未安装", Tone::Warning),
+                Availability::Unauthenticated { .. } => ("未登录", Tone::Warning),
+                Availability::Incompatible { .. } => ("版本不兼容", Tone::Warning),
+                Availability::Misconfigured { .. } => ("配置有误", Tone::Danger),
+                Availability::Unknown => ("已安装", Tone::Neutral),
+            },
+        };
         let text: SharedString = match detection {
             None => "没有可用的 AI 提供方".into(),
-            Some(None) => "正在检测…".into(),
+            Some(None) => "正在检测本地环境…".into(),
             Some(Some(detection)) => availability_text(detection).into(),
+        };
+        let (bg, border, muted, muted_bg) = {
+            let theme = cx.theme();
+            (
+                theme.background,
+                theme.border,
+                theme.muted_foreground,
+                theme.muted,
+            )
         };
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .p_6()
-            .text_sm()
-            .text_center()
-            .text_color(cx.theme().muted_foreground)
+            .p_5()
             .child(
                 v_flex()
                     .w_full()
+                    .p_4()
                     .gap_3()
                     .items_center()
-                    .child(div().w_full().child(text))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg.opacity(0.6))
+                    .text_center()
+                    .child(
+                        div()
+                            .size_10()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(muted_bg)
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Bot)),
+                    )
+                    .child(surface::badge(title, tone, cx))
+                    .child(div().w_full().text_sm().text_color(muted).child(text))
                     .children(self.render_install(cx)),
             )
     }
@@ -775,8 +830,10 @@ impl Assistant {
     }
 
     fn render_item(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let (muted, border, background) = {
+            let theme = cx.theme();
+            (theme.muted_foreground, theme.border, theme.background)
+        };
         let Some(item) = self.conversation.items.get(index) else {
             return Empty.into_any_element();
         };
@@ -784,11 +841,14 @@ impl Assistant {
             Item::User { text, context } => v_flex()
                 .w_full()
                 .px_3()
-                .py_2()
-                .rounded(theme.radius)
+                .py_2p5()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .shadow_xs()
                 .text_sm()
-                .bg(theme.background)
-                .gap_1()
+                .bg(background)
+                .gap_1p5()
                 .child(text.clone())
                 .map(|this| match self.sent.contains_key(&index) {
                     true => this.children(self.render_sent(index, cx)),
@@ -830,14 +890,26 @@ impl Assistant {
                     );
                 let text = text.clone();
                 let draft = text.clone();
+                let role_name = self.provider().map_or("AI 回复", |p| p.name());
                 v_flex()
                     .w_full()
+                    .gap_1()
                     .capture_action(copy_selection)
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Bot).xsmall())
+                            .child(role_name),
+                    )
                     .child(render_markdown(view, cx))
                     .when(!streaming, |this| {
                         this.child(
                             h_flex()
-                                .gap_1()
+                                .pt_1()
+                                .gap_1p5()
                                 .child(
                                     Button::new(("copy-reply", index))
                                         .ghost()
@@ -857,7 +929,7 @@ impl Assistant {
                                 .when(!is_preamble, |this| {
                                     this.child(
                                         Button::new(("open-playground", index))
-                                            .ghost()
+                                            .outline()
                                             .xsmall()
                                             .debug_selector(move || {
                                                 format!("open-playground-{index}")
@@ -881,15 +953,27 @@ impl Assistant {
                     ToolState::Succeeded => IconName::CircleCheck,
                     ToolState::Failed => IconName::CircleX,
                 };
-                status_line(icon, title.clone(), muted)
+                status_pill(icon, title.clone(), muted, border, background)
             }
             Item::Approval { title, decision } => match decision {
-                Decision::Approve => {
-                    status_line(IconName::CircleCheck, format!("已批准：{title}"), muted)
-                }
-                Decision::Deny => status_line(IconName::Ban, format!("已拒绝：{title}"), muted),
+                Decision::Approve => status_pill(
+                    IconName::CircleCheck,
+                    format!("已批准：{title}"),
+                    muted,
+                    border,
+                    background,
+                ),
+                Decision::Deny => status_pill(
+                    IconName::Ban,
+                    format!("已拒绝：{title}"),
+                    muted,
+                    border,
+                    background,
+                ),
             },
-            Item::Notice { text } => status_line(IconName::Info, text.clone(), muted),
+            Item::Notice { text } => {
+                status_pill(IconName::Info, text.clone(), muted, border, background)
+            }
         };
         div()
             .w_full()
@@ -912,19 +996,36 @@ impl Assistant {
             .p_3()
             .gap_2()
             .text_sm()
-            .rounded(theme.radius)
+            .rounded(px(10.))
             .border_1()
-            .border_color(theme.warning)
+            .border_color(theme.warning.opacity(0.5))
+            .bg(theme.warning.opacity(0.08))
+            .shadow_xs()
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("请求批准：{}", approval.title)),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(surface::badge("需要批准", Tone::Warning, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(approval.title.clone()),
+                    ),
             )
             .child(
                 div()
                     .id("approval-detail")
                     .max_h(px(160.))
                     .overflow_y_scroll()
+                    .p_2()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .child(approval.detail.clone()),
             )
@@ -933,6 +1034,7 @@ impl Assistant {
                     .gap_2()
                     .child(
                         Button::new("deny")
+                            .outline()
                             .small()
                             .label("拒绝")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -941,6 +1043,7 @@ impl Assistant {
                     )
                     .child(
                         Button::new("approve")
+                            .primary()
                             .small()
                             .label("仅批准这一次")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -952,7 +1055,10 @@ impl Assistant {
 
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let draft = self.render_draft(cx).map(IntoElement::into_any_element);
-        let theme = cx.theme();
+        let (border, muted) = {
+            let theme = cx.theme();
+            (theme.border, theme.muted_foreground)
+        };
         let status = match self.conversation.status {
             Status::Connecting if self.session.is_some() => "正在连接…",
             Status::Running if self.conversation.pending_approval().is_some() => "等待批准",
@@ -970,24 +1076,24 @@ impl Assistant {
                     Some(_) => format!("{name}\n全文会随下一个问题发送"),
                     None => format!("{name}\n没有附上全文，不会自动发送"),
                 });
-                let badge = attached.map_or("未附全文".to_owned(), |length| {
-                    format!("已附全文 · {:.1} KiB", length as f64 / 1024.)
-                });
+                let (badge_text, badge_tone) = match attached {
+                    Some(length) => (
+                        format!("已附全文 · {:.1} KiB", length as f64 / 1024.),
+                        Tone::Primary,
+                    ),
+                    None => ("未附全文".to_owned(), Tone::Neutral),
+                };
                 h_flex()
                     .id("current-document")
                     .w_full()
-                    .gap_1()
+                    .gap_1p5()
+                    .items_center()
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .child(Icon::new(IconName::File).xsmall().flex_none())
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .child(
-                        div()
-                            .debug_selector(|| "assistant/attached".into())
-                            .flex_none()
-                            .px_1()
-                            .rounded(theme.radius)
-                            .bg(theme.muted)
-                            .child(badge),
+                        surface::badge(badge_text, badge_tone, cx)
+                            .debug_selector(|| "assistant/attached".into()),
                     )
                     .into_any_element()
             }
@@ -1010,23 +1116,28 @@ impl Assistant {
             .flex_none()
             .p_3()
             .gap_2()
+            .border_t_1()
+            .border_color(border)
             .children(draft)
             .child(Textarea::new(&self.input).disabled(!self.can_send() && !running))
             .child(
                 h_flex()
                     .gap_2()
+                    .items_end()
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .gap_0p5()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(muted)
                             .child(status)
                             .children(model.map(|model| div().w_full().truncate().child(model)))
                             .children(usage),
                     )
                     .child(if running {
                         Button::new("stop")
+                            .outline()
                             .small()
                             .icon(IconName::Square)
                             .label("停止")
@@ -1131,14 +1242,26 @@ fn render_markdown(view: &MessageText, cx: &App) -> impl IntoElement + use<> {
         })
 }
 
-fn status_line(icon: IconName, text: impl Into<SharedString>, color: Hsla) -> AnyElement {
+fn status_pill(
+    icon: IconName,
+    text: impl Into<SharedString>,
+    color: Hsla,
+    border: Hsla,
+    background: Hsla,
+) -> AnyElement {
     h_flex()
         .w_full()
+        .px_2p5()
+        .py_1p5()
         .gap_2()
         .items_start()
-        .text_sm()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border.opacity(0.7))
+        .bg(background.opacity(0.7))
+        .text_xs()
         .text_color(color)
-        .child(div().pt_0p5().child(Icon::new(icon).small()))
+        .child(div().pt_0p5().child(Icon::new(icon).xsmall()))
         .child(div().flex_1().min_w_0().child(text.into()))
         .into_any_element()
 }

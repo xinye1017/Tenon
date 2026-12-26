@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, h_flex,
+        ActiveTheme as _, Icon, IconName, Sizable as _, h_flex,
         input::{Input, InputEvent, InputState},
         v_flex,
     },
@@ -13,9 +13,11 @@ use gpui_kit::{
 };
 use tenon_core::finder::{self, File};
 
+use crate::surface::{self, Tone};
+
 const CONTEXT: &str = "QuickOpen";
 const WIDTH: Pixels = px(560.);
-const ROW_HEIGHT: Pixels = px(32.);
+const ROW_HEIGHT: Pixels = px(34.);
 const MAX_ROWS: usize = 50;
 const VISIBLE_ROWS: usize = 10;
 
@@ -168,19 +170,50 @@ impl QuickOpen {
     }
 
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let (radius, selection, foreground, muted, primary) = {
+            let theme = cx.theme();
+            (
+                theme.radius,
+                theme.selection,
+                theme.foreground,
+                theme.muted_foreground,
+                theme.primary,
+            )
+        };
+        let is_file = self.file(index, cx).is_some();
         let (name, detail) = match self.file(index, cx) {
             Some(file) => {
                 let (folder, name) = file
                     .relative
                     .rsplit_once('/')
                     .unwrap_or(("", &file.relative));
-                (name.to_owned().into(), folder.to_owned().into())
+                (
+                    SharedString::from(name.to_owned()),
+                    SharedString::from(folder.to_owned()),
+                )
             }
             None => {
                 let command = &self.commands[self.found[index]];
                 (command.name.clone(), command.shortcut.clone())
             }
+        };
+        let selected = index == self.selected;
+        let icon = if is_file {
+            IconName::FileText
+        } else {
+            IconName::ChevronRight
+        };
+        let right: AnyElement = if is_file || detail.is_empty() {
+            div()
+                .min_w_0()
+                .max_w(relative(0.45))
+                .truncate()
+                .text_xs()
+                .text_color(muted)
+                .child(detail)
+                .into_any_element()
+        } else {
+            surface::kbd(detail, cx).into_any_element()
         };
         h_flex()
             .id(index)
@@ -188,27 +221,39 @@ impl QuickOpen {
             .h(ROW_HEIGHT)
             .flex_none()
             .px_3()
-            .gap_3()
+            .gap_2p5()
+            .items_center()
             .justify_between()
-            .rounded(theme.radius)
+            .rounded(radius)
             .text_sm()
+            .cursor_pointer()
             .map(|this| {
-                if index == self.selected {
-                    this.bg(theme.selection)
+                if selected {
+                    this.bg(selection).text_color(foreground)
                 } else {
-                    this.hover(|style| style.bg(theme.foreground.opacity(0.06)))
+                    this.hover(|style| style.bg(foreground.opacity(0.05)))
                 }
             })
-            .child(div().min_w_0().truncate().child(name))
             .child(
-                div()
+                h_flex()
+                    .flex_1()
                     .min_w_0()
-                    .max_w(relative(0.5))
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(detail),
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(icon).small().flex_none().text_color(if selected {
+                        primary
+                    } else {
+                        muted
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
+                            .child(name),
+                    ),
             )
+            .child(right)
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.confirm(index, event.modifiers().control, cx);
             }))
@@ -223,13 +268,27 @@ impl Focusable for QuickOpen {
 
 impl Render for QuickOpen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let (popover, border, muted, title_bar) = {
+            let theme = cx.theme();
+            (
+                theme.popover,
+                theme.border,
+                theme.muted_foreground,
+                theme.title_bar,
+            )
+        };
+        let is_command = self.command_query(cx).is_some();
         let rows = self.found.len();
-        let scanning = self.files.is_none() && self.command_query(cx).is_none();
+        let scanning = self.files.is_none() && !is_command;
         let empty = if scanning {
             "正在读取文件列表…"
         } else {
             "没有匹配的结果"
+        };
+        let mode_badge = if is_command {
+            surface::badge("命令", Tone::Primary, cx)
+        } else {
+            surface::badge("文件", Tone::Neutral, cx)
         };
         v_flex()
             .debug_selector(|| "quick-open".into())
@@ -241,38 +300,78 @@ impl Render for QuickOpen {
             }))
             .w(WIDTH)
             .max_w_full()
-            .p_2()
-            .gap_2()
-            .bg(theme.popover)
+            .overflow_hidden()
+            .bg(popover)
             .border_1()
-            .border_color(theme.border)
+            .border_color(border)
             .shadow_lg()
             .rounded(px(10.))
-            .child(Input::new(&self.input))
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        Icon::new(IconName::Search)
+                            .small()
+                            .flex_none()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.input).appearance(false)),
+                    )
+                    .child(mode_badge),
+            )
             .when(rows == 0, |this| {
                 this.child(
                     div()
-                        .px_3()
-                        .py_2()
+                        .px_4()
+                        .py_4()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_center()
+                        .text_color(muted)
                         .child(empty),
                 )
             })
             .when(rows > 0, |this| {
                 this.child(
-                    uniform_list(
-                        "quick-open-rows",
-                        rows,
-                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                            range
-                                .map(|index| this.render_row(index, cx))
-                                .collect::<Vec<_>>()
-                        }),
-                    )
-                    .track_scroll(&self.scroll)
-                    .h(ROW_HEIGHT * rows.min(VISIBLE_ROWS) as f32),
+                    div().p_1p5().child(
+                        uniform_list(
+                            "quick-open-rows",
+                            rows,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                range
+                                    .map(|index| this.render_row(index, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .h(ROW_HEIGHT * rows.min(VISIBLE_ROWS) as f32),
+                    ),
                 )
             })
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
+                    .gap_3()
+                    .items_center()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(border)
+                    .bg(title_bar.opacity(0.5))
+                    .text_xs()
+                    .text_color(muted)
+                    .child("↑↓ 选择 · Enter 打开 · Ctrl+Enter 新标签")
+                    .child("Esc 关闭"),
+            )
     }
 }

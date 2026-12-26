@@ -22,6 +22,7 @@ use crate::{
     blocks::BlockRenderers,
     quote::Quote,
     reader::{Reader, ReaderEvent},
+    surface::{self, Tone},
 };
 
 /// 停止输入后等待多久再校验。
@@ -302,44 +303,46 @@ impl Playground {
                     cx.notify();
                 }))
         };
-        let theme = cx.theme();
+        let (border, title_bar) = {
+            let theme = cx.theme();
+            (theme.border, theme.title_bar)
+        };
         h_flex()
             .w_full()
             .flex_none()
             .flex_wrap()
+            .items_center()
             .gap_1()
             .px_3()
-            .py_1()
+            .py_1p5()
+            .bg(title_bar.opacity(0.5))
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(border)
             .child(div().font_weight(FontWeight::SEMIBOLD).child("试验区"))
-            .child(
-                div()
-                    .px_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("仅在本机，不保存"),
-            )
+            .child(surface::badge("仅在本机，不保存", Tone::Neutral, cx))
             .when(!self.is_split(), |this| {
-                this.child(tab("source-tab", "原文", false))
+                this.child(surface::hairline_v(cx))
+                    .child(tab("source-tab", "原文", false))
                     .child(tab("preview-tab", "预览", true))
             })
             .child(div().flex_1())
             .when(self.bare, |this| {
                 this.child(
-                    header_button("wrap", "作为交互块预览").on_click(cx.listener(
-                        |this, _, window, cx| {
+                    header_button("wrap", "作为交互块预览")
+                        .outline()
+                        .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(source) = wrap(&this.source(cx)) {
                                 this.set_source(source.into(), window, cx);
                             }
-                        },
-                    )),
+                        })),
                 )
             })
             .child(
                 header_button("paste", "粘贴并预览")
+                    .outline()
                     .on_click(cx.listener(|this, _, window, cx| this.paste(window, cx))),
             )
+            .child(surface::hairline_v(cx))
             .child(
                 header_button("copy-block", "复制当前块")
                     .tooltip("复制光标所在组件的源码")
@@ -358,6 +361,7 @@ impl Playground {
                     .disabled(empty)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_ai(window, cx))),
             )
+            .child(surface::hairline_v(cx))
             .child(
                 Button::new("close")
                     .ghost()
@@ -460,7 +464,7 @@ impl Playground {
     }
 
     fn render_preview(&self, cx: &App) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
         v_flex()
             .size_full()
             .when(self.stale, |this| {
@@ -469,9 +473,12 @@ impl Playground {
                         .w_full()
                         .flex_none()
                         .px_3()
-                        .py_1()
-                        .text_sm()
-                        .text_color(muted)
+                        .py_1p5()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .bg(theme.warning.opacity(0.08))
+                        .text_xs()
+                        .text_color(theme.warning)
                         .debug_selector(|| "playground/outdated".into())
                         .child("旧预览：原文有误，下面是上一次正确的内容"),
                 )
@@ -488,8 +495,12 @@ impl Playground {
                     .size_full()
                     .items_center()
                     .justify_center()
-                    .text_color(muted)
-                    .child("预览显示在这里")
+                    .child(surface::empty_state(
+                        IconName::BookOpen,
+                        "预览显示在这里",
+                        "在左侧输入 Markdown 或点击“粘贴并预览”",
+                        cx,
+                    ))
                     .into_any_element(),
             })
     }
@@ -498,21 +509,60 @@ impl Playground {
 impl Render for Playground {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let split = self.is_split();
-        let pane = || div().flex_1().min_w_0().h_full();
+        let (border, title_bar, muted) = {
+            let theme = cx.theme();
+            (theme.border, theme.title_bar, theme.muted_foreground)
+        };
+        let pane_bar = |label: &'static str, status: Option<Div>| {
+            h_flex()
+                .w_full()
+                .h(px(28.))
+                .flex_none()
+                .px_3()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(border)
+                .bg(title_bar.opacity(0.55))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(label)
+                .children(status)
+        };
+        let preview_status = if self.stale {
+            Some(surface::badge("旧预览", Tone::Warning, cx))
+        } else if !self.problems.is_empty() {
+            Some(surface::badge("有提示", Tone::Warning, cx))
+        } else if self.preview.is_some() {
+            Some(surface::badge("正常", Tone::Success, cx))
+        } else {
+            None
+        };
+        let pane = || v_flex().flex_1().min_w_0().h_full();
         let source = pane()
-            .p_2()
-            .debug_selector(|| "playground/source".into())
+            .when(split, |this| this.child(pane_bar("Markdown 原文", None)))
             .child(
-                Textarea::new(&self.input)
-                    .h(relative(1.))
-                    .appearance(false)
-                    .aria_label("Markdown 原文"),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .debug_selector(|| "playground/source".into())
+                    .child(
+                        Textarea::new(&self.input)
+                            .h(relative(1.))
+                            .appearance(false)
+                            .aria_label("Markdown 原文"),
+                    ),
             );
         let preview = pane()
             .when(split, |this| {
-                this.border_l_1().border_color(cx.theme().border)
+                this.border_l_1()
+                    .border_color(border)
+                    .child(pane_bar("实时预览", preview_status))
             })
-            .child(self.render_preview(cx));
+            .child(div().flex_1().min_h_0().child(self.render_preview(cx)));
         v_flex()
             .size_full()
             .child(self.render_header(cx))
