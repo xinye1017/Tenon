@@ -2,6 +2,8 @@
 
 mod compare;
 mod explorer;
+mod panel;
+pub use panel::Panel;
 mod quiz;
 mod stepper;
 
@@ -28,7 +30,7 @@ pub const MAX_BLOCKS: usize = 32;
 pub const MAX_TOTAL_BYTES: usize = 512 * 1024;
 
 /// 支持的类型与版本。各类型的版本独立，只在自身的数据结构不兼容时改变。
-pub const SUPPORTED: [Kind; 4] = [
+pub const SUPPORTED: [Kind; 5] = [
     Kind {
         name: "stepper",
         label: "逐步演示",
@@ -57,6 +59,13 @@ pub const SUPPORTED: [Kind; 4] = [
         version: 1,
         read: |code| read_as(code, quiz::Raw::check).map(Component::Quiz),
     },
+    Kind {
+        name: "panel",
+        label: "数据面板",
+        purpose: "勾选条目并聚合数值",
+        version: 1,
+        read: |code| read_as(code, Panel::check).map(Component::Panel),
+    },
 ];
 
 pub struct Kind {
@@ -75,6 +84,7 @@ pub enum Component {
     Compare(Compare),
     Explorer(Explorer),
     Quiz(Quiz),
+    Panel(Panel),
 }
 
 impl Component {
@@ -84,6 +94,7 @@ impl Component {
             Self::Compare(compare) => &compare.title,
             Self::Explorer(explorer) => &explorer.title,
             Self::Quiz(quiz) => &quiz.title,
+            Self::Panel(panel) => &panel.title,
         }
     }
 
@@ -94,6 +105,7 @@ impl Component {
             Self::Compare(compare) => compare.text(false),
             Self::Explorer(explorer) => explorer.text(0),
             Self::Quiz(quiz) => quiz.text(None),
+            Self::Panel(panel) => panel.text(0),
         }
     }
 
@@ -108,7 +120,7 @@ impl Component {
                 let notes = explorer.samples.iter().map(|sample| sample.note.as_str());
                 joined(&explorer.title, notes)
             }
-            Self::Compare(_) | Self::Quiz(_) => self.initial_text(),
+            Self::Panel(_) | Self::Compare(_) | Self::Quiz(_) => self.initial_text(),
         }
     }
 }

@@ -89,7 +89,7 @@ fn every_supported_component_has_a_bundled_example() {
         .iter()
         .map(|component| &component["type"])
         .collect();
-    assert_eq!(names, ["stepper", "compare", "explorer", "quiz"]);
+    assert_eq!(names, ["stepper", "compare", "explorer", "quiz", "panel"]);
     for component in components {
         let file = component["example"].as_str().unwrap();
         let source = fs::read_to_string(file).unwrap();

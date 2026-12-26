@@ -471,3 +471,19 @@ fn syntax_errors_say_how_to_fix_them() {
     assert_eq!(declared(point).unwrap().label, "参数图解");
     assert!(declared(r#"{"type":"video"}"#).is_none());
 }
+
+#[test]
+fn panels_bind_selection_without_running_expressions() {
+    let source = include_str!("../../../../skills/tenon-markdown/examples/panel.md");
+    let code = &fences(source)[0].code;
+    let Component::Panel(panel) = parse(code).unwrap() else {
+        panic!()
+    };
+    assert_eq!(panel.result(0), "已选合计 0");
+    assert_eq!(panel.result(3), "已选合计 70");
+    assert!(parse(&code.replace("sum", "fetch('https://example.invalid')")).is_err());
+    assert!(parse(&code.replace("25", "1000001")).is_err());
+    let text = crate::editor::title(source, source.find("columns").unwrap(), "学习计划").unwrap();
+    assert_eq!(parse(&fences(&text)[0].code).unwrap().title(), "学习计划");
+    assert!(text.starts_with("# 本周阅读"));
+}

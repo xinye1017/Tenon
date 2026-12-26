@@ -148,6 +148,7 @@ impl EventEmitter<ReaderEvent> for Reader {}
 impl Reader {
     pub fn new(document: Document, renderers: BlockRenderers, cx: &mut Context<Self>) -> Self {
         // 扩展在首次渲染时才生效并触发重新解析；届时再填入正文，避免解析两次。
+        renderers.identify(&document.id);
         renderers.prepare(document.interactive_limit);
         let text = cx.new(|cx| TextViewState::markdown("", cx).hit_testable(true));
         let observation = cx.observe(&text, |this, _, cx| {
@@ -243,6 +244,7 @@ impl Reader {
 
     /// 替换内容并保留阅读位置，用于外部修改或重命名后的刷新。
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
+        self.renderers.identify(&document.id);
         self.renderers.prepare(document.interactive_limit);
         self.images = Arc::new(document.images.clone());
         if self.filled && document.display != self.document.display {

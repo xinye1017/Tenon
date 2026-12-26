@@ -5,7 +5,7 @@ description: 编写可在 Tenon 中正确显示的 Markdown 笔记与 TOML 主�
 
 # Tenon Markdown
 
-Tenon 是只读的本地 Markdown 阅读器。笔记是普通的 `.md` 文件，离开 Tenon 后也应可读。
+Tenon 默认只读，编辑和 Agent 写盘需用户主动授权。笔记是普通的 `.md` 文件，离开 Tenon 后也应可读。
 
 ## 编写笔记
 
@@ -27,10 +27,11 @@ Tenon 是只读的本地 Markdown 阅读器。笔记是普通的 `.md` 文件，
 | 逐步回放一个过程 | `stepper` | `examples/stepper.md` |
 | 改变一个参数，观察结果 | `explorer` | `examples/explorer.md` |
 | 先作答，再看理由 | `quiz` | `examples/quiz.md` |
+| 选择项目并汇总数量或数值 | `panel` | `examples/panel.md` |
 
-组件写在语言为 `tenon-ui` 的围栏中，只使用这四种类型与版本 1。组件之外的正文要能独立读懂，因为其他阅读器只显示 JSON。数据不足时说明缺少什么，不补造数值。
+组件写在语言为 `tenon-ui` 的围栏中，只使用这五种类型与版本 1。组件之外的正文要能独立读懂，因为其他阅读器只显示 JSON。数据不足时说明缺少什么，不补造数值。
 
-`compare`、`explorer`、`quiz` 的字段见 `references/components.md`。要让其他 Agent 生成同样的内容，见 `references/for-other-agents.md`。
+`compare`、`explorer`、`quiz`、`panel` 的字段见 `references/components.md`。要让其他 Agent 生成同样的内容，见 `references/for-other-agents.md`。
 
 ## 逐步演示
 

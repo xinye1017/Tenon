@@ -56,6 +56,7 @@ pub struct Settings {
     /// 用户选定的收件箱；没有选定时不写入任何位置。
     pub inbox: Option<PathBuf>,
     /// 按显示顺序排列，不含隐藏的部分。
+    pub home_note: Option<PathBuf>,
     pub home_modules: Vec<HomeModule>,
     pub excluded_names: Vec<String>,
     pub theme: String,
@@ -81,6 +82,7 @@ impl Default for Settings {
         Self {
             recent_workspaces: Vec::new(),
             inbox: None,
+            home_note: None,
             home_modules: HomeModule::ALL.into(),
             excluded_names: vec!["node_modules".into()],
             theme: DEFAULT_THEME.into(),
