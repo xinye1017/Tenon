@@ -2251,3 +2251,23 @@ fn builtin_themes_populate_surface_and_kit_tokens(cx: &mut TestAppContext) {
     assert_ne!(backgrounds[0], backgrounds[2]);
     assert_ne!(backgrounds[1], backgrounds[2]);
 }
+
+#[gpui_kit::test]
+fn editor_opens_a_real_note_saves_restores_and_refuses_a_conflict(cx: &mut TestAppContext) {
+    let mut app = App::open(1440., cx);
+    app.settle();
+    let path = app.data.path().join("vault/滑动窗口.md");
+    let original = fs::read_to_string(&path).unwrap();
+    app.click("edit-current");
+    assert_eq!(app.preview_source(), original);
+    app.rewrite("# 审阅版");
+    app.settle();
+    app.click("playground/save");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# 审阅版");
+    app.click("playground/restore");
+    assert_eq!(app.preview_source(), original);
+    fs::write(&path, "# 外部改动").unwrap();
+    app.click("playground/save");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# 外部改动");
+    assert_eq!(app.preview_source(), original);
+}

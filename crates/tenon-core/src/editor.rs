@@ -206,8 +206,48 @@ impl Target {
     }
 }
 
+/// 只允许编辑已有的字符串和数字，版本与类型由协议控制。
+pub fn properties(code: &str) -> Result<Vec<(String, String)>, String> {
+    use serde_json::Value;
+    fn collect(value: &Value, path: String, out: &mut Vec<(String, String)>) {
+        match value {
+            Value::Array(list) => {
+                for (i, child) in list.iter().enumerate() {
+                    collect(child, format!("{path}/{i}"), out);
+                }
+            }
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if path.is_empty() && matches!(key.as_str(), "type" | "version") {
+                        continue;
+                    }
+                    let key = key.replace('~', "~0").replace('/', "~1");
+                    collect(child, format!("{path}/{key}"), out);
+                }
+            }
+            Value::String(text) if !text.contains(['\r', '\n']) => out.push((path, text.clone())),
+            Value::Number(n) => out.push((path, n.to_string())),
+            _ => {}
+        }
+    }
+    crate::interactive::parse(code).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    collect(
+        &serde_json::from_str(code).map_err(|e| e.to_string())?,
+        String::new(),
+        &mut out,
+    );
+    out.sort_by_key(|(name, _)| name != "/title");
+    Ok(out)
+}
+
 /// 只重写选中的标准围栏。嵌套引用或列表前缀不自动重排。
-pub fn title(source: &str, cursor: usize, title: &str) -> Result<String, String> {
+pub fn edit_property(
+    source: &str,
+    cursor: usize,
+    field: &str,
+    text: &str,
+) -> Result<String, String> {
     let block = crate::interactive::fences(source)
         .into_iter()
         .find(|b| b.range.start <= cursor && cursor <= b.range.end)
@@ -226,9 +266,19 @@ pub fn title(source: &str, cursor: usize, title: &str) -> Result<String, String>
     crate::interactive::parse(&block.code).map_err(|e| e.to_string())?;
     let mut value: serde_json::Value =
         serde_json::from_str(&block.code).map_err(|e| e.to_string())?;
-    value["title"] = title.trim().into();
+    if matches!(field, "/type" | "/version") {
+        return Err("不能更改组件协议".into());
+    }
+    let slot = value.pointer_mut(field).ok_or("属性不存在")?;
+    *slot = match slot {
+        serde_json::Value::Number(_) => {
+            serde_json::Value::Number(text.trim().parse().map_err(|_| "需要有效数字")?)
+        }
+        serde_json::Value::String(_) => text.to_owned().into(),
+        _ => return Err("只能修改文本与数字".into()),
+    };
     let code = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    let replacement = crate::interactive::wrap(&code).ok_or("请检查标题长度与组件格式")?;
+    let replacement = crate::interactive::wrap(&code).ok_or("请检查属性值与组件格式")?;
     let mut result = source.to_owned();
     result.replace_range(block.range, replacement.trim_end());
     Ok(result)

@@ -1392,3 +1392,10 @@ P6-5 #56、P6-6 #57 的 Windows CI 均已通过。按 Drive 第 9 节确定 G13�
 ### Phase 07B-3 · Agent 受限写盘、离线导入与 CLI
 
 试验区支持显式授权本次 Agent 写入、新建或更新当前 Markdown、静态保留和标注重建。CLI 增加导入、预览、组件交互、Skill 注册。首次 Clippy PASS，补充数据隔离和用例后进入统一验收。未安装到个人 Agent，未发起真实请求。下一入口 P7B-4。
+
+### Phase 07B-4 · 属性编辑、实机截图和 G13 验收
+
+- #65、#66、#67 已合入 main（dcb1b70），Windows CI 均为 PASS。本包直接以 main 为 base，补齐选择已有组件属性、验证数值与单行文本、真实临时文件的 GPUI 保存/恢复/冲突回归、使用指南及 docs/assets/ui07 下六张实机截图。
+- PASS：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo clippy -p tenon-desktop --features bench --locked -- -D warnings`、`cargo test --workspace --locked --no-fail-fast`（302 通过、0 失败、11 忽略）、`cargo build --release --locked`。仅在测试进程中隔离继承的 Claude / Anthropic 环境变量。早期 JSON 包装的预览回归已修复且原测试通过。
+- PASS：`./scripts/package.ps1` 和 ZIP 摘要校验。包内 `tenon ui capabilities --json` 列出五种组件，对全部示例执行 `markdown check` 通过。`ui interact` 面板状态 3 的合计为 70。两个 `skills install` 命令只预览，未修改用户目录。
+- G13 未完整通过。真实 Provider 请求、独立客户端 Skill 发现和全部高缩放人工项 NOT RUN。下一入口为 V11 的未验项，停在 Phase 07B。

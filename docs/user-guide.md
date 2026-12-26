@@ -1,6 +1,6 @@
 # Tenon 用户指南
 
-Tenon 是本地 Markdown 阅读器，可以就正在阅读的内容向本机的 Codex 或 Claude 提问。它不修改你的笔记。
+Tenon 是本地 Markdown 阅读器，可以就正在阅读的内容向本机的 Codex 或 Claude 提问。默认只读。只有主动保存或明确授权 Agent 写入时才会改动笔记内容。
 
 ## 安装
 
@@ -49,12 +49,34 @@ Tenon 使用 Windows 列出的第一块显卡，自身没有选择显卡的设�
 
 要修改一段内容并立即查看效果时，点击回答下方的“发送到试验区微调”，或点击工具栏的“试验区”后选择“粘贴并预览”。左侧是原文，右侧是预览；窗口较窄时用按钮切换。
 
-- 草稿只在内存中，不保存文件，也不改变笔记或会话。需要保留时点击“复制全文”。
+- 点击阅读页的“编辑”打开当前 Markdown。试验区的“保存”可新建文档或保存当前文件；“另存为”不覆盖同名文件。Ctrl+Z 撤销手动或属性修改。
 - 原文有误时，预览保持上一次正确的内容并标明“旧预览”。
 - 粘贴单个组件的 JSON 后，可以选择“作为交互块预览”。
 - 要让 AI 转换一段内容，先在原文中选中它，再点击“询问 AI”，在侧栏确认后发送。
 
 在 `%APPDATA%\Tenon\settings.toml` 中设置 `interactive_blocks = false` 并重新启动，可以全部显示为代码块。
+
+### 编辑、恢复与导入
+
+在源码中把光标放进一个有效的顶层 `tenon-ui` 围栏，点击“属性”。用左右箭头切换字段，编辑名称、题目、数值或其他单行属性。点击“应用”会校验并重新排版选中的 JSON 块，其他 Markdown 保持不变。嵌套或损坏的围栏要直接编辑源码。
+
+保存时 Tenon 会复查文件标识和内容。若磁盘文件已变化，请保留草稿并另存为新文件。点击“恢复上一版”只把副本载入编辑区，核对后再保存。新文件没有前版。副本保存在应用数据目录的 `document-history`，可能包含敏感笔记，卸载时也要妥善处理。不要让多个程序同时保存同一文件。
+
+“导入…”可读取普通 Markdown、单个合法组件 JSON 或含 mapping 和 current_node 的 ChatGPT 对话 JSON，沿当前分支提取用户和助手文本。非文本附件仅保留占位。未知 JSON 和 HTML 以静态代码保留。文件上限 16 MiB，不直接读取 ZIP。导入不联网，不自动保存。无法保证还原原始交互。
+
+### Agent 编辑
+
+选择侧栏中的提供方后打开编辑器，点击“Agent 编辑”。点击发送会将**完整编辑原文**和要求交给当前提供方，包括可能存在的答案和隐私内容，请先核对。单次原文上限 1 MiB。
+
+- **发送并重建草稿**会加入模型重建标记，不写文件。
+- **发送并直接保存**需要先点“授权目录…”。要修改已有 Markdown，先在阅读页点击“编辑”，再选择包含此文件的目录。新草稿需要填写目录内的新文件名，父目录须已存在。授权只供本次请求使用。返回后直接保存，无第二次提示。
+- 模型不能指定路径。返回格式不正确、组件无效、原文已变化或授权不匹配时不会提交。等待期间可点“取消”。模型可能已收到发出的内容。
+
+### Markdown 主页与面板
+
+在“调整主页”中选择 Markdown，可用 `skills/tenon-markdown/examples/panel.md` 试用。主页上限 512 KiB，不加载外部图片。`{{recent_count}}` 与 `{{workspace_count}}` 分别查询最近阅读和最近工作区列表的条数。移除主页配置不删除文件。
+
+`panel` v1 使用 1–2 列，以勾选框控制相对数值条和汇总。表达式仅支持 sum、count 和 remaining。选择“记住选择”后，可在同一文件同一位置的相同面板上点击“恢复选择”。记录保存在本机 panel-state 中，不写正文。草稿和对话中没有持久化按钮。
 
 ## 整理
 
@@ -181,18 +203,22 @@ tenon rules evaluate <规则.json> --cases <用例.json>
 
 “规则”页的“回测”用留出的笔记检验现行规则，只在本机计算。本地规则没有概率，所以不显示置信度。
 
-除 `skills path` 外都支持 `--json`。退出码：0 通过，1 发现问题，2 参数错误或无法读取；使用 `--json` 时，退出码 2 输出 `{"error": "…", "code": 2}`。
+诊断、检查、能力列表与回测支持 `--json`。导入、预览、交互和 Skill 命令输出文本。退出码：0 通过，1 发现问题，2 参数错误或无法读取；使用 `--json` 时，退出码 2 输出 `{"error": "…", "code": 2}`。
 
 ## 在其他 Agent 中使用 Skill
 
-Tenon 启动的 Agent 已包含 `tenon-markdown` Skill。要在单独运行的 Codex 或 Claude Code 中使用，请自行复制；Tenon 不会改动它们的配置。编写整理规则的 `tenon-organize` 也可以这样复制，把命令改为 `tenon skills path tenon-organize`：
+Tenon 启动的对话会引用随包分发的 tenon-markdown。单独使用 Codex 或 Claude Code 时，先预览安装目标，确认后安装。已有目录不会被覆盖。是否已发现该 Skill，需在目标客户端的新会话中核对。
 
 ```powershell
-Copy-Item (tenon skills path) "$HOME\.agents\skills\" -Recurse   # Codex
-Copy-Item (tenon skills path) "$HOME\.claude\skills\" -Recurse   # Claude Code
+tenon skills install codex
+tenon skills install codex --confirm
+tenon skills install claude --confirm
+tenon markdown preview note.md
+tenon markdown import conversation.json --output new.md
+tenon ui interact note.md --block 1 --state 3
 ```
 
-目标文件夹不存在时先创建。更新 Tenon 后需要重新复制。
+`--block` 从 1 开始。状态为步骤、样本或选项的零基序号，对照表为 0 或 1，面板为勾选位掩码。3 表示选中前两项。仅在可信终端运行预览或交互，输出可能含笔记正文或自测答案。
 
 ## 卸载
 

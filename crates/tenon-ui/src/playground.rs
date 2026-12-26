@@ -58,7 +58,7 @@ pub struct Playground {
     saving: bool,
     status: String,
     property: Entity<InputState>,
-    editing_title: Option<(usize, SharedString)>,
+    properties: Option<PropertyForm>,
     preview: Option<Entity<Reader>>,
     interactive: bool,
     /// 最近一次载入或整篇复制时的原文；与当前内容不同即有未保留的改动。
@@ -75,6 +75,13 @@ pub struct Playground {
     checking: Task<()>,
     applied: Option<SharedString>,
     _subscription: Subscription,
+}
+
+struct PropertyForm {
+    source: SharedString,
+    cursor: usize,
+    fields: Vec<(String, String)>,
+    active: usize,
 }
 
 struct Checked {
@@ -118,7 +125,7 @@ impl Playground {
             saving: false,
             status: String::new(),
             property: cx.new(|cx| InputState::new(window, cx).placeholder("组件标题")),
-            editing_title: None,
+            properties: None,
             preview: None,
             interactive,
             kept: SharedString::default(),
@@ -202,7 +209,7 @@ impl Playground {
         self.writer.shown = false;
         self.target = target;
         self.status.clear();
-        self.editing_title = None;
+        self.properties = None;
         self.kept = source.into();
         self.set_source(self.kept.clone(), window, cx);
         // 新的内容不应与上一份草稿的预览混淆。
@@ -417,45 +424,92 @@ impl Playground {
         .detach();
     }
 
-    fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.source(cx);
         let cursor = self.input.read(cx).cursor();
-        let Some(component) = fences(&text)
+        let Some(fields) = fences(&text)
             .into_iter()
             .find(|f| f.range.contains(&cursor))
-            .and_then(|f| tenon_core::interactive::parse(&f.code).ok())
+            .and_then(|block| editor::properties(&block.code).ok())
+            .filter(|fields| !fields.is_empty())
         else {
             return report("请先把光标放进一个有效组件", window, cx);
         };
-        self.property.update(cx, |input, cx| {
-            input.set_value(component.title().to_owned(), window, cx);
-            input.focus(window, cx);
+        self.properties = Some(PropertyForm {
+            source: text,
+            cursor,
+            fields,
+            active: 0,
         });
-        self.editing_title = Some((cursor, text));
-        cx.notify();
+        self.pick_property(0, window, cx);
+    }
+
+    fn pick_property(&mut self, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.properties {
+            form.active =
+                (form.active as isize + offset).rem_euclid(form.fields.len() as isize) as usize;
+            self.property.update(cx, |input, cx| {
+                input.set_value(form.fields[form.active].1.clone(), window, cx);
+                input.focus(window, cx);
+            });
+            cx.notify();
+        }
     }
 
     fn render_properties(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.editing_title.as_ref()?;
+        let form = self.properties.as_ref()?;
+        let path = form.fields[form.active].0.trim_start_matches('/');
+        let label = match path {
+            "title" => "标题",
+            "expression" => "聚合方式",
+            "columns" => "列数",
+            "question" => "题目",
+            "metric" => "指标",
+            "parameter" => "参数",
+            _ => path,
+        };
         Some(
             h_flex()
+                .flex_wrap()
                 .px_3()
                 .gap_2()
-                .child("标题")
-                .child(Input::new(&self.property).small())
+                .child(
+                    header_button("prev-field", "‹")
+                        .on_click(cx.listener(|this, _, w, cx| this.pick_property(-1, w, cx))),
+                )
+                .child(format!(
+                    "{} / {} · {label}",
+                    form.active + 1,
+                    form.fields.len()
+                ))
+                .child(
+                    header_button("next-field", "›")
+                        .on_click(cx.listener(|this, _, w, cx| this.pick_property(1, w, cx))),
+                )
+                .child(
+                    div()
+                        .min_w(px(140.))
+                        .flex_1()
+                        .child(Input::new(&self.property).small()),
+                )
                 .child(
                     header_button("apply-property", "应用").on_click(cx.listener(
                         |this, _, window, cx| {
-                            if let Some((cursor, source)) = this.editing_title.take() {
-                                if this.source(cx) != source {
+                            if let Some(form) = this.properties.as_ref() {
+                                if this.source(cx) != form.source {
                                     this.status = "源码已更新，请重新选择组件".into();
+                                    this.properties = None;
                                 } else {
-                                    match editor::title(
-                                        &source,
-                                        cursor,
+                                    match editor::edit_property(
+                                        &form.source,
+                                        form.cursor,
+                                        &form.fields[form.active].0,
                                         &this.property.read(cx).value(),
                                     ) {
-                                        Ok(next) => this.apply_text(next, window, cx),
+                                        Ok(next) => {
+                                            this.properties = None;
+                                            this.apply_text(next, window, cx);
+                                        }
                                         Err(e) => this.status = e,
                                     }
                                 }
@@ -467,7 +521,7 @@ impl Playground {
                 .child(
                     header_button("cancel-property", "取消").on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.editing_title = None;
+                            this.properties = None;
                             cx.notify();
                         },
                     )),
@@ -539,8 +593,8 @@ impl Playground {
             )
             .child(
                 header_button("edit-title", "属性")
-                    .tooltip("修改光标所在组件的标题")
-                    .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx))),
+                    .tooltip("修改光标所在组件的文本或数值")
+                    .on_click(cx.listener(|this, _, window, cx| this.edit_properties(window, cx))),
             )
             .child(
                 header_button("save", "保存")

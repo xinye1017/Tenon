@@ -47,13 +47,13 @@ For a portable build, run `powershell -ExecutionPolicy Bypass -File scripts/pack
 
 ### Capture a page and pick up where you left off
 
-![Home with an inbox picker, drop area, recent workspace and three recently read notes](docs/assets/home.png)
+![Home with an inbox picker, drop area, recent workspace and three recently read notes](docs/assets/ui07/home.png)
 
 Choose an inbox before saving anything. Drop a file, paste text or capture a URL to extract the article as Markdown. Home lists recent notes and workspaces. Enable the tray and **Ctrl+Alt+Space** shortcut to capture from another app while Tenon is running.
 
 ### Read and ask about a passage
 
-![Two substring rules compared side by side inside a note, with the file tree and outline visible](docs/assets/compare.png)
+![Two substring rules compared side by side inside a note, with the file tree and outline visible](docs/assets/ui07/reader.png)
 
 Follow wikilinks, search with **Ctrl+F**, or jump to a file with **Ctrl+P**. Up to 12 tabs keep separate reading positions. A `tenon-ui` fenced block can display a comparison, a step-by-step explanation, a parameter chart or a quiz. Unsupported blocks remain readable as source.
 
@@ -74,7 +74,7 @@ From the extracted portable folder, check which agents Tenon can find and locate
 
 ### Review suggestions before moving notes
 
-![Organization view with six sample inbox notes awaiting a choice between algorithms and computer networks](docs/assets/organize.png)
+![Organization view with six sample inbox notes awaiting a choice between algorithms and computer networks](docs/assets/ui07/organize.png)
 
 Choose source folders and possible destinations. When the inbox is in scope, Home can suggest a destination for a saved Markdown capture. Hover over the confirmation button to see which local rule matched. Local rules can suggest a category or leave the note undecided. You can also preview the fields to send and ask a configured agent for a suggestion. Confirming a category records a local decision. **It does not move the file.**
 
@@ -130,7 +130,9 @@ Historical P95 measurements on a **ROG G513RM · RTX 3060 Laptop · 165 Hz · Wi
 | 05 · Home and capture | Inbox, web capture, tray, tabs and portable build | [Hardware and integration checks](docs/phase-05-home-capture.md) |
 | 06 · Classification | Local inbox suggestions, candidate retrieval, guidance review, held-out evaluation and calibration logic | [Phase 06 acceptance](docs/phase-06-acceptance.md) · Live provider checks pending |
 
-The first decision provider uses local rules. Calibration has only been tested with synthetic probabilities. A custom service URL is a proposal. Intelligent editing (Phase 07) and a configurable home screen (Phase 08) are longer-term ideas.
+[Phase 07](docs/phase-07-intelligent-documents.md) updates the native interface. [Phase 07B](docs/phase-07b-intelligent-documents.md) adds Markdown editing, component properties, optional home notes and a [bound checklist and chart](skills/tenon-markdown/examples/panel.md). Reading stays read-only. Saving an edit checks the original file and keeps a local recovery copy. Agent editing sends the whole draft on request and can write directly within a directory you select for that request. Live agent edits still need verification.
+
+The first decision provider uses local rules. Calibration has only been tested with synthetic probabilities. A custom service URL is a proposal. Phase 08 remains outside the current scope.
 
 ## Contributing
 

@@ -483,7 +483,13 @@ fn panels_bind_selection_without_running_expressions() {
     assert_eq!(panel.result(3), "已选合计 70");
     assert!(parse(&code.replace("sum", "fetch('https://example.invalid')")).is_err());
     assert!(parse(&code.replace("25", "1000001")).is_err());
-    let text = crate::editor::title(source, source.find("columns").unwrap(), "学习计划").unwrap();
+    let text = crate::editor::edit_property(
+        source,
+        source.find("columns").unwrap(),
+        "/title",
+        "学习计划",
+    )
+    .unwrap();
     assert_eq!(parse(&fences(&text)[0].code).unwrap().title(), "学习计划");
     assert!(text.starts_with("# 本周阅读"));
 }
