@@ -29,9 +29,11 @@ use tenon_core::{
     workspace::{is_markdown, is_text},
 };
 
+use tenon_ui::surface::{self, Tone};
+
 use super::{
     Tenon,
-    home::{elapsed, now, section},
+    home::{elapsed, now, section_with_count},
 };
 
 actions!(tenon, [CaptureClipboard]);
@@ -613,22 +615,49 @@ impl Tenon {
         let drag = self.captures.drag.as_ref()?;
         let theme = cx.theme();
         let zone = |text: String, detail: &'static str, active: bool| {
+            let icon_bg = if active {
+                theme.primary.opacity(0.14)
+            } else {
+                theme.muted
+            };
+            let icon_fg = if active {
+                theme.primary
+            } else {
+                theme.muted_foreground
+            };
             v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .p_4()
-                .rounded(theme.radius)
+                .gap_2p5()
+                .p_6()
+                .rounded(px(14.))
                 .border_2()
                 .border_dashed()
+                .shadow_lg()
                 .border_color(if active { theme.primary } else { theme.border })
-                .when(active, |this| this.bg(theme.primary.opacity(0.08)))
+                .bg(if active {
+                    theme.primary.opacity(0.08)
+                } else {
+                    theme.title_bar.opacity(0.55)
+                })
+                .child(
+                    div()
+                        .size_10()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(icon_bg)
+                        .child(Icon::new(LucideName::Download).text_color(icon_fg)),
+                )
                 .child(
                     div()
                         .max_w_full()
                         .truncate()
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
                         .child(text),
                 )
                 .child(
@@ -876,6 +905,7 @@ impl Tenon {
             return None;
         }
         let jobs = &self.captures.jobs;
+        let count = jobs.len();
         let rows: Vec<_> = self
             .captures
             .shown()
@@ -886,31 +916,51 @@ impl Tenon {
         let clear = Button::new("clear-jobs")
             .tooltip("不影响收件箱中的文件；失败的任务会保留")
             .on_click(cx.listener(|this, _, _, cx| this.clear_jobs(cx)));
-        let muted = cx.theme().muted_foreground;
-        let content = v_flex().children(rows).when(hidden > 0, |this| {
-            let text = format!("另有 {hidden} 项，在收件箱中查看");
-            this.child(div().px_2().text_sm().text_color(muted).child(text))
-        });
-        Some(section("收藏", clear, content, cx).into_any_element())
+        let (muted, border) = {
+            let theme = cx.theme();
+            (theme.muted_foreground, theme.border)
+        };
+        let content = surface::card(cx)
+            .overflow_hidden()
+            .children(rows)
+            .when(hidden > 0, |this| {
+                let text = format!("另有 {hidden} 项，在收件箱中查看");
+                this.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(border)
+                        .text_xs()
+                        .text_color(muted)
+                        .child(text),
+                )
+            });
+        Some(section_with_count("收藏", count, clear, content, cx).into_any_element())
     }
 
     fn render_job(&self, index: usize, job: &Job, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let running = self.captures.running.contains_key(&job.id);
-        let (status, color): (SharedString, _) = match job.state {
-            State::Failed => (job.error.clone().unwrap_or_default().into(), theme.danger),
-            State::Cancelled if job.saved.is_some() => {
-                ("已保存链接，已取消获取正文".into(), theme.muted_foreground)
-            }
-            State::Cancelled => ("已取消".into(), theme.muted_foreground),
-            State::Done => (
-                format!("已保存 · {}", elapsed(now().saturating_sub(job.created))).into(),
-                theme.muted_foreground,
-            ),
-            State::Extracting => ("已保存链接，正在获取正文…".into(), theme.muted_foreground),
-            _ if running => ("正在保存…".into(), theme.muted_foreground),
-            _ => ("等待保存".into(), theme.muted_foreground),
+        let (muted, border, danger) = {
+            let theme = cx.theme();
+            (theme.muted_foreground, theme.border, theme.danger)
         };
+        let running = self.captures.running.contains_key(&job.id);
+        let (badge_label, badge_tone, detail): (&'static str, Tone, Option<SharedString>) =
+            match job.state {
+                State::Failed => ("失败", Tone::Danger, job.error.clone().map(Into::into)),
+                State::Cancelled if job.saved.is_some() => {
+                    ("已取消", Tone::Neutral, Some("已保存链接".into()))
+                }
+                State::Cancelled => ("已取消", Tone::Neutral, None),
+                State::Done => (
+                    "已保存",
+                    Tone::Success,
+                    Some(elapsed(now().saturating_sub(job.created)).into()),
+                ),
+                State::Extracting => ("获取正文中…", Tone::Primary, Some("已保存链接".into())),
+                _ if running => ("保存中…", Tone::Primary, None),
+                _ => ("等待中", Tone::Neutral, None),
+            };
         let button = |label: &'static str, change: Change| {
             let id = job.id.clone();
             Button::new((label, index))
@@ -921,19 +971,62 @@ impl Tenon {
                 .on_click(cx.listener(move |this, _, _, cx| this.change_job(&id, change, cx)))
         };
         let saved = job.article.clone().or_else(|| job.saved.clone());
+        let is_link = job.state == State::Extracting
+            || job.article.is_none()
+                && job
+                    .saved
+                    .as_deref()
+                    .is_some_and(|path| path.to_string_lossy().to_lowercase().ends_with(".url"));
+        let icon: AnyElement = if is_link {
+            Icon::new(LucideName::Link)
+                .small()
+                .flex_none()
+                .text_color(muted)
+                .into_any_element()
+        } else {
+            Icon::new(IconName::FileText)
+                .small()
+                .flex_none()
+                .text_color(muted)
+                .into_any_element()
+        };
         let title = saved.as_deref().map_or(job.name.clone(), name);
+        let detail_color = if job.state == State::Failed {
+            danger
+        } else {
+            muted
+        };
         h_flex()
-            .px_2()
-            .py_1()
+            .px_3()
+            .py_2p5()
             .gap_3()
-            .child(div().flex_1().min_w_0().truncate().child(title))
+            .items_center()
+            .when(index > 0, |this| this.border_t_1().border_color(border))
+            .child(icon)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .truncate()
                     .text_sm()
-                    .text_color(color)
-                    .child(status),
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .child(surface::badge(badge_label, badge_tone, cx))
+                    .children(detail.map(|text| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(detail_color)
+                            .child(text)
+                    })),
             )
             .children(self.inbox_button(index, job, cx))
             .when_some(saved, |this, path| {

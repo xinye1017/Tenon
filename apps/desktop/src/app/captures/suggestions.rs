@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui_kit::{
-    component::{Sizable as _, button::Button},
+    component::{IconName, Sizable as _, button::Button},
     *,
 };
 use tenon_core::{
@@ -125,6 +125,7 @@ impl Tenon {
                 .debug_selector(move || format!("inbox-confirm-{index}"))
                 .outline()
                 .xsmall()
+                .icon(IconName::Check)
                 .label(format!("确认归类 · {}", item.target.name))
                 .tooltip(format!(
                     "{} → {target}。只记录归类，不移动文件。",
