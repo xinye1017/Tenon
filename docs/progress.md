@@ -1384,3 +1384,7 @@ P6-5 #56、P6-6 #57 的 Windows CI 均已通过。按 Drive 第 9 节确定 G13�
 ### Phase 07B-1 · 整合原生编辑器与 Phase 07 UI
 
 已合并 #56–#64（#58 是堆叠），main 58b8105。用同一文件树的 Windows 包核对主页、阅读、AI 侧栏与整理，四张截图位于 target/ui07/screens。Codex 0.175.0 低于 0.180.0，真实会话 NOT RUN。合入 b028598，保留新版徽标与分栏样式，补充 Windows 重解析点检查。cargo clippy --workspace --all-targets --locked -- -D warnings PASS。全量验证在分包编码完成后统一执行。下一入口 P7B-2。
+
+### Phase 07B-2 · 声明式数据面板与 Markdown 主页
+
+新增 panel v1，原生勾选、相对条形图、一或两列布局、三种受限聚合。状态仅在点击时保存和恢复。主页可加载指定 Markdown，允许两个计数查询。Clippy 通过，新增回归用例待统一运行。下一入口 P7B-3。

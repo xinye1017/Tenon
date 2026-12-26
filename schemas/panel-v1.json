@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tenon panel v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type","version","title","columns","expression","rows"],
+  "properties": {
+    "type": {"const":"panel"},
+    "version": {"const":1},
+    "title": {"type":"string","minLength":1,"maxLength":80},
+    "columns": {"enum":[1,2]},
+    "expression": {"enum":["sum","remaining","count"]},
+    "rows": {
+      "type":"array","minItems":1,"maxItems":16,
+      "items": {
+        "type":"object","additionalProperties":false,"required":["label","value"],
+        "properties": {
+          "label":{"type":"string","minLength":1,"maxLength":48},
+          "value":{"type":"integer","minimum":0,"maximum":1000000}
+        }
+      }
+    }
+  }
+}

@@ -44,7 +44,7 @@ pub(super) struct Content {
 /// 供控件修改进度。
 #[derive(Clone)]
 pub(super) struct Handle {
-    block: Arc<Block>,
+    pub(super) block: Arc<Block>,
     text: WeakEntity<TextViewState>,
     focus: FocusHandle,
 }
@@ -181,6 +181,7 @@ pub(super) fn render(
         Component::Stepper(stepper) => stepper::render(stepper, progress, &handle, cx),
         Component::Compare(compare) => compare::render(compare, progress, &handle, cx),
         Component::Explorer(explorer) => explorer::render(explorer, progress, &handle, window, cx),
+        Component::Panel(panel) => super::panel::render(panel, progress, &handle, cx),
         Component::Quiz(quiz) => quiz::render(quiz, progress, &handle, cx),
     };
     let has_answer = matches!(component, Component::Quiz(_));

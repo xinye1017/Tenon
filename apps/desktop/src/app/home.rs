@@ -41,6 +41,9 @@ pub(super) struct Home {
     inbox_error: Option<SharedString>,
     missing: HashSet<PathBuf>,
     _check: Option<Task<()>>,
+    note: Option<Entity<tenon_ui::reader::Reader>>,
+    note_error: Option<String>,
+    reading: Option<Task<()>>,
     _save: Option<Task<()>>,
 }
 
@@ -71,6 +74,7 @@ impl Tenon {
     /// 在后台检查记录中的路径；网络磁盘可能很慢。
     pub(super) fn check_home(&mut self, cx: &mut Context<Self>) {
         self.refresh_inbox_suggestions(cx);
+        self.load_home_note(cx);
         let inbox = self.settings.inbox.clone();
         let paths: Vec<_> = self
             .settings
@@ -93,6 +97,75 @@ impl Tenon {
                 cx.notify();
             });
         }));
+    }
+
+    fn load_home_note(&mut self, cx: &mut Context<Self>) {
+        self.home.reading = None;
+        self.home.note_error = None;
+        let Some(path) = self.settings.home_note.clone() else {
+            self.home.note = None;
+            return;
+        };
+        let files = self.settings.recent_files.len();
+        let spaces = self.settings.recent_workspaces.len();
+        self.home.reading = Some(cx.spawn(async move |this, cx| {
+            let doc = cx
+                .background_spawn(async move {
+                    let (_, source) = tenon_core::editor::Target::open(path.clone())?;
+                    if source.len() > 512 * 1024 {
+                        return Err("主页文档超过 512 KiB".to_owned());
+                    }
+                    let source = source
+                        .replace("{{recent_count}}", &files.to_string())
+                        .replace("{{workspace_count}}", &spaces.to_string());
+                    let mut doc = tenon_core::markdown::Document::prepare(source, |_| {
+                        Err("主页不读取外部资源")
+                    });
+                    doc.id.path = path;
+                    Ok(doc)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match doc {
+                    Ok(doc) => {
+                        let enabled = this.settings.interactive_blocks;
+                        this.home.note = Some(cx.new(|cx| {
+                            tenon_ui::reader::Reader::new(
+                                doc,
+                                tenon_ui::blocks::BlockRenderers::new(enabled),
+                                cx,
+                            )
+                        }));
+                    }
+                    Err(e) => {
+                        this.home.note = None;
+                        this.home.note_error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn select_home_note(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择主页 Markdown".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picker.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.settings.home_note = paths.into_iter().next();
+                this.save_settings(cx);
+                this.load_home_note(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn record_reading(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -323,6 +396,18 @@ impl Tenon {
                     .gap_4()
                     .child(hero)
                     .child(command_bar)
+                    .children(
+                        self.home
+                            .note_error
+                            .clone()
+                            .map(|e| div().text_sm().child(e)),
+                    )
+                    .children(
+                        self.home
+                            .note
+                            .clone()
+                            .map(|note| div().w_full().h(px(360.)).overflow_hidden().child(note)),
+                    )
                     .child(capture_hub)
                     .children(modules.into_iter().filter_map(|module| match module {
                         HomeModule::Captures => self.render_jobs(cx),
@@ -688,6 +773,25 @@ impl Tenon {
                         });
                     })
                 };
+                let choose = view.clone();
+                let reset = view.clone();
+                menu = menu
+                    .item(
+                        PopupMenuItem::new("选择主页 Markdown…").on_click(move |_, _, cx| {
+                            let _ = choose.update(cx, |this, cx| this.select_home_note(cx));
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("移除主页 Markdown").on_click(move |_, _, cx| {
+                            let _ = reset.update(cx, |this, cx| {
+                                this.settings.home_note = None;
+                                this.load_home_note(cx);
+                                this.save_settings(cx);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                    .separator();
                 for module in HomeModule::ALL {
                     let label = format!("显示{}", module.name());
                     menu = menu.item(item(label, toggle, module).checked(shown.contains(&module)));

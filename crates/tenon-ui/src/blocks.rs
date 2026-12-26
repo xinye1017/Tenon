@@ -3,6 +3,7 @@
 mod compare;
 mod explorer;
 mod frame;
+mod panel;
 mod quiz;
 mod stepper;
 
@@ -35,6 +36,7 @@ type Blocks = HashMap<(usize, String), Arc<Block>>;
 #[derive(Clone, Default)]
 pub struct BlockRenderers {
     enabled: bool,
+    document: Arc<Mutex<String>>,
     /// 从此偏移开始的围栏保持源码。
     limit: Arc<AtomicUsize>,
     /// 内容已过时，不提供源码复制。
@@ -47,6 +49,7 @@ impl BlockRenderers {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
+            document: Arc::default(),
             limit: Arc::new(AtomicUsize::new(usize::MAX)),
             outdated: Arc::default(),
             blocks: Arc::default(),
@@ -69,6 +72,14 @@ impl BlockRenderers {
     }
 
     /// 内容即将替换：更新显示上限，并释放已不在文档中的组件。
+    pub fn identify(&self, id: &tenon_core::anchor::DocumentId) {
+        let mut key = lock(&self.document);
+        let name = id.workspace.join(&id.path).to_string_lossy().into_owned();
+        if *key != name {
+            lock(&self.blocks).clear();
+            *key = name;
+        }
+    }
     pub fn prepare(&self, limit: Option<usize>) {
         self.limit
             .store(limit.unwrap_or(usize::MAX), Ordering::Relaxed);
@@ -96,6 +107,7 @@ impl BlockRenderers {
         }
         let (blocks, limit) = (self.blocks.clone(), self.limit.clone());
         let outdated = self.outdated.clone();
+        let document = self.document.clone();
         extensions
             .block_parser(move |node, context| {
                 let markdown_ast::Node::Code(code) = node else {
@@ -111,9 +123,10 @@ impl BlockRenderers {
                 if start >= limit.load(Ordering::Relaxed) || !interactive::is_closed(markdown) {
                     return None;
                 }
+                let owner = lock(&document).clone();
                 let block = lock(&blocks)
                     .entry((start, code.value.clone()))
-                    .or_insert_with_key(|(_, code)| Block::new(code, markdown))
+                    .or_insert_with_key(|(_, code)| Block::new(code, markdown, &owner, start))
                     .clone();
                 let component = block.component.as_ref()?;
                 Some(
@@ -140,6 +153,7 @@ impl BlockRenderers {
 struct Progress {
     /// Stepper 的当前步骤，或 Explorer 的当前样本。
     index: usize,
+    mask: u16,
     /// Compare 只显示各列不同的行。
     differences: bool,
     /// Quiz 选中的选项。
@@ -169,6 +183,7 @@ impl Progress {
 struct Block {
     id: u32,
     component: Option<Component>,
+    panel_key: Option<String>,
     /// 完整围栏。
     markdown: SharedString,
     progress: Mutex<Progress>,
@@ -186,10 +201,15 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 static LIVE: LazyLock<Mutex<HashMap<u32, Weak<Block>>>> = LazyLock::new(Default::default);
 
 impl Block {
-    fn new(code: &str, markdown: &str) -> Arc<Self> {
+    fn new(code: &str, markdown: &str, owner: &str, start: usize) -> Arc<Self> {
+        let component = interactive::parse(code).ok();
+        let panel_key = (matches!(component, Some(Component::Panel(_)))
+            && std::path::Path::new(owner).is_absolute())
+        .then(|| format!("{owner}\0{start}\0{code}"));
         let block = Arc::new(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed) % PRIVATE_USE_LENGTH,
-            component: interactive::parse(code).ok(),
+            component,
+            panel_key,
             markdown: markdown.to_owned().into(),
             progress: Mutex::default(),
             source_visible: AtomicBool::new(false),
@@ -217,6 +237,7 @@ impl Block {
             Component::Compare(compare) => compare.text(progress.differences),
             Component::Explorer(explorer) => explorer.text(progress.index),
             Component::Quiz(quiz) => quiz.text(progress.submitted()),
+            Component::Panel(panel) => panel.text(progress.mask),
         })
     }
 }
@@ -301,7 +322,7 @@ mod tests {
 
     #[test]
     fn copied_text_follows_the_current_step() {
-        let (first, second) = (Block::new(CODE, ""), Block::new(CODE, ""));
+        let (first, second) = (Block::new(CODE, "", "", 0), Block::new(CODE, "", "", 1));
         let text = format!(
             "前\n{}\n{}\n后",
             first.placeholder(first.component.as_ref().unwrap()),
