@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
@@ -14,7 +14,9 @@ use gpui_kit::{
 };
 use tenon_core::organize::{Example, Outcome, Proposal, Question, Rule, refine};
 
-use super::{Organizer, action, model::Outgoing, section};
+use crate::surface::{Tone, badge, card, hairline_v, section_heading};
+
+use super::{Organizer, action, model::Outgoing};
 
 /// 整理页顶部的一条提问。
 #[derive(Default)]
@@ -124,21 +126,29 @@ impl Organizer {
     }
 
     pub(super) fn render_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let primary_border = theme.primary.opacity(0.32);
+        let primary_bg = theme.primary.opacity(0.05);
+        let divider_color = theme.border.opacity(0.6);
         let card = v_flex()
             .debug_selector(|| "organizer/question".into())
             .w_full()
-            .gap_2()
-            .mt_2()
-            .p_3()
+            .gap_1p5()
+            .mt_1()
+            .px_3()
+            .py_2()
             .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius);
+            .border_color(primary_border)
+            .bg(primary_bg)
+            .rounded(px(8.));
         let more = |cx: &mut Context<Self>| {
-            action("next-question", "再看一篇").on_click(cx.listener(|this, _, _, cx| {
-                this.next_question();
-                cx.notify();
-            }))
+            action("next-question", "再看一篇")
+                .outline()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.next_question();
+                    cx.notify();
+                }))
         };
         let close = |cx: &mut Context<Self>| {
             action("close-question", "结束")
@@ -185,11 +195,20 @@ impl Organizer {
                     h_flex()
                         .w_full()
                         .flex_wrap()
-                        .gap_1()
-                        .child(div().min_w_0().child(format!("“{title}”应该归到哪里？")))
+                        .items_center()
+                        .gap_2()
+                        .child(badge("主动学习", Tone::Primary, cx))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("“{title}”应该归到哪里？")),
+                        )
                         .child(
                             action("question-source", "看原文")
                                 .link()
+                                .xsmall()
+                                .icon(IconName::FileText)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open(&path, range.clone(), cx);
                                 })),
@@ -202,8 +221,10 @@ impl Organizer {
                     h_flex()
                         .w_full()
                         .flex_wrap()
-                        .gap_2()
+                        .items_center()
+                        .gap_1p5()
                         .children(choices)
+                        .child(hairline_v(cx))
                         .child(action("skip-question", "稍后").on_click(
                             cx.listener(|this, _, _, cx| this.skip_question(Prompt::Skipped, cx)),
                         ))
@@ -213,7 +234,11 @@ impl Organizer {
                     h_flex()
                         .w_full()
                         .flex_wrap()
+                        .items_center()
                         .gap_2()
+                        .pt_1p5()
+                        .border_t_1()
+                        .border_color(divider_color)
                         .child(
                             div()
                                 .debug_selector(|| "organizer/also-learn".into())
@@ -235,35 +260,51 @@ impl Organizer {
                 let outcome = self.records.outcome(path)?;
                 let learned = self.records.is_example(path);
                 let path = path.clone();
-                card.child(format!("已记录：{}", self.outcome_text(outcome)))
-                    .when(!learned, |this| {
-                        this.child(
-                            h_flex().w_full().gap_2().child(self.render_reason()).child(
-                                action("learn", "用于学习")
-                                    .outline()
-                                    .tooltip("把文件名、标题与标签保存为示例，用来改进规则")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.learn_with_reason(&path, window, cx);
-                                    })),
-                            ),
+                card.child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(badge("已记录", Tone::Success, cx))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(self.outcome_text(outcome)),
                         )
-                    })
-                    .when(learned, |this| {
-                        this.child(div().text_sm().text_color(muted).child("已加入示例"))
-                    })
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .when(!self.round.is_finished(), |this| this.child(more(cx)))
-                            .child(close(cx)),
+                        .when(learned, |this| {
+                            this.child(badge("已加入示例", Tone::Primary, cx))
+                        }),
+                )
+                .when(!learned, |this| {
+                    this.child(
+                        h_flex().w_full().gap_2().child(self.render_reason()).child(
+                            action("learn", "用于学习")
+                                .outline()
+                                .tooltip("把文件名、标题与标签保存为示例，用来改进规则")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.learn_with_reason(&path, window, cx);
+                                })),
+                        ),
                     )
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .when(!self.round.is_finished(), |this| this.child(more(cx)))
+                        .child(close(cx)),
+                )
             }
             Prompt::Skipped => card
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child("已跳过，内容不变时不再询问"),
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(badge("已跳过", Tone::Neutral, cx))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("内容不变时不再询问"),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -276,8 +317,10 @@ impl Organizer {
     }
 
     pub(super) fn render_rules(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
-        let note = |text: &'static str| div().text_sm().text_color(muted).child(text);
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let divider_color = theme.border.opacity(0.6);
+        let note = |text: &'static str| div().text_sm().text_color(muted).py_1().child(text);
         let rules = &self.policy.rules.current().rules;
         let examples = &self.records.examples;
         let refine = format!("请 {} 提炼…", self.provider_name(cx));
@@ -287,47 +330,75 @@ impl Organizer {
         );
         v_flex()
             .w_full()
-            .gap_1()
-            .child(section(format!("使用中的规则 {}", rules.len())))
-            .when(rules.is_empty(), |this| {
-                this.child(note(
-                    "还没有规则。归类几篇笔记并选择“用于学习”，再生成草稿。",
-                ))
-            })
-            .children(rules.iter().map(|rule| self.render_rule(rule, cx)))
-            .children(self.render_versions(cx))
-            .child(section(format!("学习示例 {}", examples.len())))
-            .when(examples.is_empty(), |this| {
-                this.child(note("在“笔记”中归类后，选择“用于学习”。"))
-            })
-            .children(
-                examples
-                    .iter()
-                    .map(|example| self.render_example(example, cx)),
-            )
+            .gap_2()
+            .child(section_heading(
+                "使用中的规则",
+                Some(rules.len()),
+                Tone::Primary,
+                cx,
+            ))
             .child(
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .child(
-                        action("draft", "在本机生成草稿")
-                            .outline()
-                            .disabled(examples.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| this.draft(cx))),
+                card(cx)
+                    .w_full()
+                    .p_3()
+                    .gap_1p5()
+                    .when(rules.is_empty(), |this| {
+                        this.child(note(
+                            "还没有规则。归类几篇笔记并选择“用于学习”，再生成草稿。",
+                        ))
+                    })
+                    .children(rules.iter().map(|rule| self.render_rule(rule, cx)))
+                    .children(self.render_versions(cx)),
+            )
+            .child(section_heading(
+                "学习示例",
+                Some(examples.len()),
+                Tone::Neutral,
+                cx,
+            ))
+            .child(
+                card(cx)
+                    .w_full()
+                    .p_3()
+                    .gap_1p5()
+                    .when(examples.is_empty(), |this| {
+                        this.child(note("在“笔记”中归类后，选择“用于学习”。"))
+                    })
+                    .children(
+                        examples
+                            .iter()
+                            .map(|example| self.render_example(example, cx)),
                     )
                     .child(
-                        action("refine", refine)
-                            .disabled(examples.is_empty() || outgoing)
-                            .tooltip("先核对要发送的内容")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let request = refine::Request::new(
-                                    &this.records,
-                                    this.policy.rules.current(),
-                                    &this.policy.guidance.current().text,
-                                    &this.scope,
-                                );
-                                this.prepare_request(Outgoing::Refine(request), cx);
-                            })),
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .pt_2()
+                            .gap_2()
+                            .border_t_1()
+                            .border_color(divider_color)
+                            .child(
+                                action("draft", "在本机生成草稿")
+                                    .outline()
+                                    .disabled(examples.is_empty())
+                                    .on_click(cx.listener(|this, _, _, cx| this.draft(cx))),
+                            )
+                            .child(
+                                action("refine", refine)
+                                    .outline()
+                                    .icon(IconName::Bot)
+                                    .disabled(examples.is_empty() || outgoing)
+                                    .tooltip("先核对要发送的内容")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let request = refine::Request::new(
+                                            &this.records,
+                                            this.policy.rules.current(),
+                                            &this.policy.guidance.current().text,
+                                            &this.scope,
+                                        );
+                                        this.prepare_request(Outgoing::Refine(request), cx);
+                                    })),
+                            ),
                     ),
             )
             .when(outgoing, |this| this.children(self.render_request(cx)))
@@ -353,19 +424,28 @@ impl Organizer {
         }
         let path = example.path.clone();
         let selector = format!("organizer/forget/{}", path.display());
+        let theme = cx.theme();
+        let border = theme.border.opacity(0.6);
+        let muted = theme.muted_foreground;
         h_flex()
             .w_full()
+            .items_start()
             .gap_2()
-            .py_1()
+            .py_2()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(border)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .gap_1()
                     .text_sm()
-                    .child(self.outcome_text(&example.outcome))
-                    .child(div().text_color(cx.theme().muted_foreground).child(detail)),
+                    .child(h_flex().items_center().gap_2().child(badge(
+                        self.outcome_text(&example.outcome),
+                        Tone::Neutral,
+                        cx,
+                    )))
+                    .child(div().text_color(muted).child(detail)),
             )
             .child(
                 Button::new(SharedString::from(selector.clone()))

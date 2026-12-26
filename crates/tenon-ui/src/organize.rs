@@ -19,10 +19,13 @@ use std::{
     },
 };
 
-use crate::assistant::Assistant;
+use crate::{
+    assistant::Assistant,
+    surface::{Tone, badge},
+};
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Selectable as _, Sizable as _,
+        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputEvent, InputState},
@@ -356,9 +359,22 @@ impl Organizer {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let ready = self.scope.is_ready();
+        let theme = cx.theme();
+        let header_bg = theme.title_bar.opacity(0.45);
+        let seg_bg = theme.title_bar;
+        let active_bg = theme.background;
+        let border = theme.border;
+        let fg = theme.foreground;
         let tab = |name: &'static str, label: &'static str, page: Page| {
+            let active = self.page == page;
             action(name, label)
-                .selected(self.page == page)
+                .xsmall()
+                .selected(active)
+                .when(active, |this| {
+                    this.bg(active_bg)
+                        .text_color(fg)
+                        .font_weight(FontWeight::MEDIUM)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
                     if page == Page::Setup {
@@ -371,30 +387,49 @@ impl Organizer {
             .w_full()
             .flex_none()
             .flex_wrap()
-            .gap_1()
-            .px_3()
-            .py_1()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_4()
+            .py_1p5()
+            .bg(header_bg)
             .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("整理"))
+            .border_color(border)
             .child(
-                div()
-                    .px_1()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("归类只保存在本机，不会自动移动文件"),
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child("整理"),
+                    )
+                    .child(badge("只保存在本机 · 不自动移动", Tone::Neutral, cx)),
             )
             .when(ready, |this| {
-                this.child(tab("notes", "笔记", Page::Notes))
-                    .child(tab("collections", "集合", Page::Collections))
-                    .child(tab("rules", "规则", Page::Rules))
-                    .child(tab("plan", "计划", Page::Plan))
-                    .child(tab("scope", "范围", Page::Setup))
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .p(px(3.))
+                        .gap_0p5()
+                        .rounded(px(8.))
+                        .bg(seg_bg)
+                        .border_1()
+                        .border_color(border)
+                        .child(tab("notes", "笔记", Page::Notes))
+                        .child(tab("collections", "集合", Page::Collections))
+                        .child(tab("rules", "规则", Page::Rules))
+                        .child(tab("plan", "计划", Page::Plan))
+                        .child(tab("scope", "范围", Page::Setup)),
+                )
             })
     }
 
     fn render_progress(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let scanning = self.progress.is_some();
         let skipped = self.index.skipped.len();
         let text = match self.progress {
             Some(Progress {
@@ -413,21 +448,54 @@ impl Organizer {
             }
             None => format!("{} 篇", self.index.notes.len()),
         };
+        let theme = cx.theme();
+        let strip_bg = theme.title_bar.opacity(0.5);
+        let border = theme.border;
+        let muted = theme.muted_foreground;
         h_flex()
             .w_full()
+            .items_center()
+            .justify_between()
             .gap_2()
+            .px_3()
+            .py_1()
+            .rounded(px(8.))
+            .bg(strip_bg)
+            .border_1()
+            .border_color(border)
             .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().min_w_0().child(text))
-            .when(self.progress.is_some(), |this| {
+            .text_color(muted)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(if scanning {
+                            IconName::LoaderCircle
+                        } else {
+                            IconName::Info
+                        })
+                        .xsmall()
+                        .flex_none()
+                        .text_color(muted),
+                    )
+                    .child(div().min_w_0().truncate().child(text)),
+            )
+            .when(scanning, |this| {
                 this.child(
                     action("cancel-scan", "取消")
+                        .outline()
+                        .xsmall()
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_scan(cx))),
                 )
             })
-            .when(self.progress.is_none(), |this| {
+            .when(!scanning, |this| {
                 this.child(
                     action("rescan", "重新扫描")
+                        .outline()
+                        .xsmall()
                         .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
                 )
             })
@@ -437,7 +505,15 @@ impl Organizer {
 impl Render for Organizer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match (&self.broken, self.page) {
-            (Some(error), _) => div().child(error.clone()).into_any_element(),
+            (Some(error), _) => div()
+                .p_4()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(cx.theme().danger.opacity(0.4))
+                .bg(cx.theme().danger.opacity(0.08))
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+                .into_any_element(),
             (None, Page::Setup) => {
                 return v_flex()
                     .size_full()
@@ -470,7 +546,8 @@ fn scrolled(body: impl IntoElement) -> impl IntoElement {
         .min_h_0()
         .w_full()
         .overflow_y_scroll()
-        .p_4()
+        .px_4()
+        .py_2p5()
         .child(page(body))
 }
 
@@ -484,12 +561,4 @@ fn action(name: &'static str, label: impl Into<SharedString>) -> Button {
         .small()
         .debug_selector(move || format!("organizer/{name}"))
         .label(label)
-}
-
-fn section(title: impl Into<SharedString>) -> Div {
-    div()
-        .w_full()
-        .pt_3()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(title.into())
 }

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
@@ -11,6 +11,8 @@ use gpui_kit::{
 };
 use tenon_ai::task;
 use tenon_core::organize::{Recall, classify, refine};
+
+use crate::surface::{Tone, badge, soft_card};
 
 use super::{Organizer, action};
 
@@ -207,8 +209,11 @@ impl Organizer {
         (!paths.is_empty()).then(|| {
             let label = format!("请 {} 判断 {} 篇…", self.provider_name(cx), paths.len());
             h_flex()
+                .py_0p5()
                 .child(
                     action("ask-model", label)
+                        .outline()
+                        .icon(IconName::Bot)
                         .tooltip("先核对要发送的内容")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let paths = paths.iter().map(PathBuf::as_path);
@@ -236,33 +241,74 @@ impl Organizer {
             .iter()
             .map(|path| self.render_item(path, asking, cx))
             .collect();
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let border = theme.border;
+        let bg = theme.background;
+        let mono = theme.mono_font_family.clone();
         Some(
-            v_flex()
+            soft_card(cx)
                 .debug_selector(|| "organizer/request".into())
                 .w_full()
-                .gap_2()
-                .p_3()
-                .border_1()
-                .border_color(cx.theme().border)
-                .rounded(cx.theme().radius)
+                .p_3p5()
+                .gap_2p5()
+                .my_1()
                 .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("即将发送给 {name}：{}", request.summary())),
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(badge("发送前核对", Tone::Warning, cx))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_sm()
+                                .child(format!("即将发送给 {name}：{}", request.summary())),
+                        ),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_xs()
                         .text_color(muted)
                         .child("模型没有文件与命令工具，结果仅供参考。"),
                 )
-                .children(problem.clone().map(|text| div().text_sm().child(text)))
-                .children(
-                    self.request_error
-                        .clone()
-                        .map(|text| div().text_sm().text_color(cx.theme().danger).child(text)),
-                )
+                .children(problem.clone().map(|text| {
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(px(6.))
+                        .bg(warning.opacity(0.10))
+                        .border_1()
+                        .border_color(warning.opacity(0.35))
+                        .text_sm()
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .flex_none()
+                                .text_color(warning),
+                        )
+                        .child(text)
+                }))
+                .children(self.request_error.clone().map(|text| {
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(px(6.))
+                        .bg(danger.opacity(0.08))
+                        .border_1()
+                        .border_color(danger.opacity(0.35))
+                        .text_sm()
+                        .text_color(danger)
+                        .child(text)
+                }))
                 .child(
                     h_flex()
                         .gap_2()
@@ -279,19 +325,34 @@ impl Organizer {
                             .disabled(asking || problem.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.send_request(cx))),
                         )
-                        .child(action("cancel-request", "取消").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.asking = None;
-                                this.request = None;
-                                this.request_error = None;
-                                cx.notify();
-                            },
-                        ))),
+                        .child(
+                            action("cancel-request", "取消")
+                                .outline()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.asking = None;
+                                    this.request = None;
+                                    this.request_error = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
-                .children(rows)
+                .when(!rows.is_empty(), |this| {
+                    this.child(
+                        v_flex()
+                            .w_full()
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(bg)
+                            .children(rows),
+                    )
+                })
                 .child(
                     h_flex().child(
                         action("request-raw", "查看发送给模型的原始指令与数据")
+                            .xsmall()
                             .icon(if self.raw_shown {
                                 IconName::ChevronDown
                             } else {
@@ -311,10 +372,13 @@ impl Organizer {
                             .w_full()
                             .max_h(px(240.))
                             .overflow_y_scroll()
-                            .p_2()
-                            .bg(cx.theme().muted)
+                            .p_2p5()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(bg)
                             .text_xs()
-                            .font_family(cx.theme().mono_font_family.clone())
+                            .font_family(mono)
                             .child(format!(
                                 "{}\n\n{}",
                                 request.instructions(),
@@ -329,8 +393,14 @@ impl Organizer {
     fn render_item(&self, path: &Path, asking: bool, cx: &mut Context<Self>) -> AnyElement {
         let text = path.display().to_string();
         let path = path.to_owned();
+        let border = cx.theme().border.opacity(0.5);
         h_flex()
             .w_full()
+            .items_center()
+            .gap_2()
+            .py_1()
+            .border_b_1()
+            .border_color(border)
             .text_sm()
             .child(div().flex_1().min_w_0().truncate().child(text.clone()))
             .when(!asking, |this| {
