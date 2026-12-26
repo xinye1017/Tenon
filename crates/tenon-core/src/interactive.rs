@@ -524,5 +524,17 @@ fn check_range([start, end]: [usize; 2], name: &str, count: usize) -> Result<Ran
     Ok(start..end)
 }
 
+/// CLI 的交互状态与原生组件使用同一份文本计算逻辑。
+pub fn simulate(component: &Component, state: usize) -> Result<String, String> {
+    match component {
+        Component::Stepper(x) if state < x.steps.len() => Ok(x.text(state)),
+        Component::Compare(x) if state <= 1 => Ok(x.text(state == 1)),
+        Component::Explorer(x) if state < x.samples.len() => Ok(x.text(state)),
+        Component::Quiz(x) if state < x.options.len() => Ok(x.text(Some(state))),
+        Component::Panel(x) if state < (1 << x.rows.len()) => Ok(x.text(state as u16)),
+        _ => Err("状态超出组件允许范围".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests;

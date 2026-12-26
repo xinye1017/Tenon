@@ -1,3 +1,4 @@
+mod writer;
 use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::{
@@ -50,7 +51,9 @@ enum Pending {
 
 /// Markdown 源码是唯一的可编辑内容。只有显式保存才能写入文件。
 pub struct Playground {
+    data_directory: PathBuf,
     input: Entity<TextareaState>,
+    writer: writer::Writer,
     target: Option<Target>,
     saving: bool,
     status: String,
@@ -84,7 +87,12 @@ struct Checked {
 impl EventEmitter<PlaygroundEvent> for Playground {}
 
 impl Playground {
-    pub fn new(interactive: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        interactive: bool,
+        data_directory: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx
             .new(|cx| TextareaState::new(window, cx).placeholder("在这里输入，或点击“粘贴并预览”"));
         let subscription = cx.subscribe(&input, |this, _, event, cx| {
@@ -104,6 +112,8 @@ impl Playground {
         });
         Self {
             input,
+            data_directory,
+            writer: writer::Writer::new(window, cx),
             target: None,
             saving: false,
             status: String::new(),
@@ -146,7 +156,7 @@ impl Playground {
     }
 
     pub fn is_saving(&self) -> bool {
-        self.saving
+        self.saving || self.writer.running.is_some()
     }
 
     pub fn is_changed(&self, cx: &App) -> bool {
@@ -169,7 +179,7 @@ impl Playground {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving {
+        if self.is_saving() {
             return report("正在保存，请稍后再打开", window, cx);
         }
         if self.is_changed(cx) {
@@ -188,6 +198,8 @@ impl Playground {
         cx: &mut Context<Self>,
     ) {
         self.applied = None;
+        self.writer.folder = None;
+        self.writer.shown = false;
         self.target = target;
         self.status.clear();
         self.editing_title = None;
@@ -221,7 +233,7 @@ impl Playground {
 
     /// 关闭或退出之前调用；没有改动时直接完成。
     pub fn request_close(&mut self, quit: bool, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.is_saving() {
             return;
         }
         let pending = if quit { Pending::Quit } else { Pending::Close };
@@ -355,7 +367,7 @@ impl Playground {
     }
 
     fn save_file(&mut self, as_new: bool, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.is_saving() {
             return;
         }
         let target = self.target.clone().filter(|_| !as_new);
@@ -363,6 +375,7 @@ impl Playground {
             .is_none()
             .then(|| cx.prompt_for_new_path(std::path::Path::new(""), Some("Note.md")));
         let source = self.source(cx);
+        let data = self.data_directory.clone();
         self.saving = true;
         self.status.clear();
         cx.notify();
@@ -379,11 +392,7 @@ impl Playground {
                         (_, Some(path)) => Target::new_file(path),
                         _ => return None,
                     };
-                    Some(
-                        dest.and_then(|file| {
-                            file.save(&text, &tenon_core::settings::data_directory())
-                        }),
-                    )
+                    Some(dest.and_then(|file| file.save(&text, &data)))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -514,6 +523,21 @@ impl Playground {
             })
             .child(div().flex_1())
             .child(
+                header_button("import-chat", "导入…")
+                    .disabled(self.is_saving())
+                    .tooltip("从 ChatGPT 导出、Markdown 或静态内容创建草稿")
+                    .on_click(cx.listener(|this, _, window, cx| this.import_chat(window, cx))),
+            )
+            .child(
+                header_button("writer", "Agent 编辑")
+                    .disabled(self.is_saving())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.writer.shown = !this.writer.shown;
+                        this.writer.folder = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
                 header_button("edit-title", "属性")
                     .tooltip("修改光标所在组件的标题")
                     .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx))),
@@ -521,22 +545,22 @@ impl Playground {
             .child(
                 header_button("save", "保存")
                     .primary()
-                    .disabled(self.saving)
+                    .disabled(self.is_saving())
                     .on_click(cx.listener(|this, _, _, cx| this.save_file(false, cx))),
             )
             .when(self.target.is_some(), |row| {
                 row.child(
                     header_button("save-as", "另存为")
-                        .disabled(self.saving)
+                        .disabled(self.is_saving())
                         .on_click(cx.listener(|this, _, _, cx| this.save_file(true, cx))),
                 )
                 .child(
                     header_button("restore", "恢复上一版")
                         .tooltip("恢复到编辑区，核对后再保存")
-                        .disabled(self.saving)
+                        .disabled(self.is_saving())
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(file) = &this.target {
-                                match file.previous(&tenon_core::settings::data_directory()) {
+                                match file.previous(&this.data_directory) {
                                     Ok(source) => this.apply_text(source, window, cx),
                                     Err(e) => this.status = e,
                                 }
@@ -785,6 +809,7 @@ impl Render for Playground {
         v_flex()
             .size_full()
             .child(self.render_header(cx))
+            .children(self.writer_bar(cx))
             .children(self.render_properties(cx))
             .when(!self.status.is_empty() || self.is_changed(cx), |view| {
                 view.child(div().px_3().text_sm().child(format!(

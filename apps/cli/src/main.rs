@@ -21,7 +21,7 @@ use tenon_core::{
     workspace::Workspace,
 };
 
-/// 只读的诊断与校验工具。退出码：0 通过，1 发现问题，2 参数错误或无法读取。
+/// Tenon 文档与诊断工具。退出码：0 通过，1 发现问题，2 参数错误或无法读取。
 #[derive(Parser)]
 #[command(name = "tenon", version)]
 struct Cli {
@@ -61,6 +61,14 @@ enum Agents {
 
 #[derive(Subcommand)]
 enum Markdown {
+    /// 输出带组件初始状态的文本预览
+    Preview { file: PathBuf },
+    /// 离线导入；默认输出到终端，--output 只新建 Markdown
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// 检查链接、图片与不支持的语法
     Check {
         file: PathBuf,
@@ -84,12 +92,27 @@ enum ThemeCommand {
 
 #[derive(Subcommand)]
 enum Ui {
+    /// 从 1 开始选择组件。状态为从 0 开始的下标、对照开关或面板位掩码
+    Interact {
+        file: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        block: usize,
+        #[arg(long)]
+        state: usize,
+    },
     /// 列出本版本支持的组件与大小限制
     Capabilities(Output),
 }
 
 #[derive(Subcommand)]
 enum Skills {
+    /// 注册到指定 Agent，默认只预览目标
+    Install {
+        #[arg(value_parser=["codex","claude"])]
+        agent: String,
+        #[arg(long)]
+        confirm: bool,
+    },
     /// 输出 Skill 目录
     Path {
         #[arg(default_value = SKILLS[0], value_parser = clap::builder::PossibleValuesParser::new(SKILLS))]
@@ -442,6 +465,68 @@ fn fail(message: &str, json: bool) -> ExitCode {
 
 fn run(command: Command) -> Result<bool, String> {
     match command {
+        Command::Markdown(Markdown::Preview { file }) => {
+            let source = read_document(&file).map_err(|e| e.to_string())?;
+            let doc =
+                tenon_core::markdown::Document::prepare(source, |_| Err("文本预览不读取图片"));
+            println!(
+                "{}",
+                interactive::visible_text(&doc, 0..doc.source.len(), |_| None)
+            );
+            Ok(true)
+        }
+        Command::Markdown(Markdown::Import { file, output }) => {
+            let text =
+                tenon_core::exchange::import(&read_document(&file).map_err(|e| e.to_string())?)?;
+            if let Some(path) = output {
+                let dest = tenon_core::editor::Target::new_file(
+                    std::path::absolute(path).map_err(|e| e.to_string())?,
+                )?;
+                dest.save(&text, &data_directory())?;
+                println!("{}", dest.path().display());
+            } else {
+                print!("{text}");
+            }
+            Ok(true)
+        }
+        Command::Ui(Ui::Interact { file, block, state }) => {
+            let text = read_document(&file).map_err(|e| e.to_string())?;
+            let blocks = interactive::fences(&text);
+            let item = block
+                .checked_sub(1)
+                .and_then(|i| blocks.get(i))
+                .ok_or("没有该组件")?;
+            if !interactive::is_closed(&text[item.range.clone()])
+                || item.range.start >= interactive::display_limit(&text)
+            {
+                return Err("组件未闭合或超出显示限制".into());
+            }
+            let component = interactive::parse(&item.code).map_err(|e| e.to_string())?;
+            println!("{}", interactive::simulate(&component, state)?);
+            Ok(true)
+        }
+        Command::Skills(Skills::Install { agent, confirm }) => {
+            let root = env::home_dir()
+                .ok_or("找不到用户目录")?
+                .join(if agent == "codex" {
+                    ".agents"
+                } else {
+                    ".claude"
+                })
+                .join("skills");
+            if confirm {
+                println!(
+                    "已安装到 {}",
+                    tenon_core::resources::register_markdown(&root)?.display()
+                )
+            } else {
+                println!(
+                    "拟安装到 {}。使用 --confirm 确认，不覆盖已有目录。",
+                    root.join("tenon-markdown").display()
+                )
+            }
+            Ok(true)
+        }
         Command::Doctor(output) => {
             let report = doctor();
             output.print(&report)?;
