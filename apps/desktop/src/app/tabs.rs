@@ -4,7 +4,7 @@ use std::path::Path;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, IconName, Sizable as _,
+        ActiveTheme as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
     },
@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::{History, Tenon};
 
 const MAX_TABS: usize = 12;
-const HEIGHT: Pixels = px(32.);
+const HEIGHT: Pixels = px(34.);
 
 actions!(tenon, [CloseTab, NextTab, PreviousTab]);
 
@@ -175,23 +175,49 @@ impl Tenon {
             let active = index == tabs.active;
             h_flex()
                 .id(index)
+                .relative()
                 .debug_selector(|| format!("tab-{index}"))
                 .h_full()
                 .flex_none()
-                .max_w(px(200.))
+                .max_w(px(210.))
                 .pl_3()
-                .pr_1()
-                .gap_1()
-                .border_b_2()
+                .pr_1p5()
+                .gap_1p5()
+                .items_center()
+                .border_r_1()
+                .border_color(theme.border.opacity(0.6))
                 .map(|this| {
                     if active {
-                        this.border_color(theme.primary)
+                        this.bg(theme.background)
+                            .text_color(theme.foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .h(px(2.))
+                                    .bg(theme.primary),
+                            )
                     } else {
-                        this.border_color(transparent_black())
-                            .text_color(theme.muted_foreground)
-                            .hover(|style| style.text_color(theme.foreground))
+                        this.text_color(theme.muted_foreground).hover(|style| {
+                            style
+                                .bg(theme.foreground.opacity(0.04))
+                                .text_color(theme.foreground)
+                        })
                     }
                 })
+                .child(
+                    Icon::new(IconName::FileText)
+                        .xsmall()
+                        .flex_none()
+                        .text_color(if active {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground.opacity(0.75)
+                        }),
+                )
                 .child(div().min_w_0().truncate().text_sm().child(name))
                 .child(
                     Button::new("close")
@@ -218,6 +244,7 @@ impl Tenon {
                 .h(HEIGHT)
                 .flex_none()
                 .overflow_x_scroll()
+                .bg(cx.theme().title_bar.opacity(0.6))
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .children(items),

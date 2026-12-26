@@ -74,6 +74,17 @@ fn kit_config(theme: &Theme) -> ThemeConfig {
     colors.caret = set(app.foreground);
     colors.selection = set(app.selection);
     colors.title_bar = set(app.panel);
+    colors.secondary = set(app.panel);
+    colors.secondary_foreground = set(app.foreground);
+    colors.sidebar = set(app.panel);
+    colors.sidebar_foreground = set(app.foreground);
+    colors.sidebar_border = set(app.border);
+    colors.tab_bar = set(app.panel);
+    colors.tab_active = set(app.background);
+    colors.tab_active_foreground = set(app.foreground);
+    colors.tab_foreground = set(app.muted);
+    colors.table_head = set(theme.markdown.table.header_background);
+    colors.table_row_border = set(theme.markdown.table.border);
 
     let code = &theme.markdown.code;
     let mut config = ThemeConfig::default();

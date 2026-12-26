@@ -16,7 +16,7 @@
 ## 1. 项目定位与当前阶段
 - **项目**：Tenon（榫）— 本地优先、AI 原生的个人知识工作台（Windows x64 首发）。
 - **技术栈**：Pure Rust + GPUI（优先复用 `gpui-kit`）+ TOML 主题 + 本地 Agent（Codex App Server / Claude Agent ACP）。
-- **当前阶段**：用户已授权 Phase 07，按 `docs/phase-07-intelligent-documents.md` 实施。上阶段为 Phase 06（归类建议），任务书为 `docs/phase-06-autonomous-organization.md`，用户已授权 P6-0 至 P6-6 连续推进，每个工作包一个堆叠 PR。Phase 01–05 与 P4-5b、P4-5c（单篇与整批移动，2026-12-25 批准）的代码已完成；真实 Provider 与真机体验仍待用户验收，步骤见 `docs/manual-checklist.md`。自动归档、后台外发内容、修改已有笔记与 Phase 08 及以后未获授权，禁止实现。
+- **当前阶段**：用户已授权 Phase 07（2026-12-26 重规划为纯原生 GPUI UI 精雕，不合入文档编辑/写盘功能），按 `docs/phase-07-intelligent-documents.md` 执行 P7-1 至 P7-5，每个工作包一个堆叠 PR。上阶段为 Phase 06（归类建议），任务书为 `docs/phase-06-autonomous-organization.md`。Phase 01–05 与 P4-5b、P4-5c（单篇与整批移动，2026-12-25 批准）的代码已完成；真实 Provider 与真机体验仍待用户验收，步骤见 `docs/manual-checklist.md`。自动归档、后台外发内容、修改已有笔记与 Phase 08 及以后未获授权，禁止实现。
 - **进度追踪**：每次开始与结束任务前，必须读写 `docs/progress.md`。
 
 ## 2. 不可违背的红线（Hard Constraints）
