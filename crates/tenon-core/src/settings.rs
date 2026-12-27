@@ -87,7 +87,7 @@ impl Default for Settings {
             excluded_names: vec!["node_modules".into()],
             theme: DEFAULT_THEME.into(),
             tree_visible: true,
-            tree_width: 260.,
+            tree_width: 240.,
             assistant_visible: true,
             assistant_width: 340.,
             interactive_blocks: true,

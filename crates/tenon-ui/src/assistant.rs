@@ -845,7 +845,6 @@ impl Assistant {
                 .rounded(px(10.))
                 .border_1()
                 .border_color(border)
-                .shadow_xs()
                 .text_sm()
                 .bg(background)
                 .gap_1p5()
@@ -1000,7 +999,6 @@ impl Assistant {
             .border_1()
             .border_color(theme.warning.opacity(0.5))
             .bg(theme.warning.opacity(0.08))
-            .shadow_xs()
             .child(
                 h_flex()
                     .gap_2()

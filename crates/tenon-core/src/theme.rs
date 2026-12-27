@@ -9,7 +9,7 @@ use crate::{Error, Result, document::read_document, settings::write_atomically};
 
 const SCHEMA_VERSION: u32 = 1;
 const DIRECTORY: &str = "themes";
-pub const DEFAULT_THEME: &str = "light";
+pub const DEFAULT_THEME: &str = "dark";
 /// 设置中的特殊值：随系统外观使用 Light 或 Dark。
 pub const SYSTEM_THEME: &str = "system";
 
@@ -43,6 +43,19 @@ pub struct App {
     pub accent_foreground: Color,
     pub border: Color,
     pub selection: Color,
+    pub canvas: Color,
+    pub overlay: Color,
+    pub secondary: Color,
+    pub subtle: Color,
+    pub strong: Color,
+    pub focus: Color,
+    pub hover: Color,
+    pub pressed: Color,
+    pub selected_hover: Color,
+    pub selected_pressed: Color,
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -426,6 +439,36 @@ mod tests {
     }
 
     #[test]
+    fn dark_workbench_keeps_readable_metadata_and_focus() {
+        let theme = Theme::parse(built_in("dark").unwrap()).unwrap();
+        let luminance = |color: Color| {
+            let channel = |shift: u32| {
+                let v = f64::from((color.rgba >> shift) & 255) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8)
+        };
+        let app = theme.app;
+        let levels = [app.canvas, app.panel, app.background, app.overlay].map(luminance);
+        assert!(levels.windows(2).all(|pair| pair[0] < pair[1]));
+        for bg in [
+            app.background,
+            app.overlay,
+            app.hover,
+            app.pressed,
+            app.selection,
+        ] {
+            let contrast = |fg| (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
+            assert!(contrast(app.muted) >= 4.5);
+            assert!(contrast(app.focus) >= 3.);
+        }
+    }
+
+    #[test]
     fn errors_point_to_the_source() {
         let error = |from: &str, to: &str| {
             assert!(PAPER.contains(from));
@@ -439,7 +482,7 @@ mod tests {
         let field = error("line_height", "line_hieght");
         assert!(field.contains("line_hieght"), "{field}");
         let size = error("font_size = 16", "font_size = 0");
-        assert!(size.contains("line 19") && size.contains("8–72"), "{size}");
+        assert!(size.contains("line 32") && size.contains("8–72"), "{size}");
         assert!(error("schema_version = 1", "schema_version = 2").contains("schema_version = 2"));
         assert!(error("schema_version = 1", "").contains("缺少"));
         assert!(!error("[app]", "[app").is_empty());

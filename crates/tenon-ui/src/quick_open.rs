@@ -170,7 +170,7 @@ impl QuickOpen {
     }
 
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (radius, selection, foreground, muted, primary) = {
+        let (radius, selection, foreground, muted, primary, hover, pressed) = {
             let theme = cx.theme();
             (
                 theme.radius,
@@ -178,6 +178,8 @@ impl QuickOpen {
                 theme.foreground,
                 theme.muted_foreground,
                 theme.primary,
+                theme.list_hover,
+                theme.secondary_active,
             )
         };
         let is_file = self.file(index, cx).is_some();
@@ -231,7 +233,8 @@ impl QuickOpen {
                 if selected {
                     this.bg(selection).text_color(foreground)
                 } else {
-                    this.hover(|style| style.bg(foreground.opacity(0.05)))
+                    this.hover(|style| style.bg(hover))
+                        .active(|s| s.bg(pressed))
                 }
             })
             .child(
@@ -304,8 +307,7 @@ impl Render for QuickOpen {
             .bg(popover)
             .border_1()
             .border_color(border)
-            .shadow_lg()
-            .rounded(px(10.))
+            .rounded(px(8.))
             .child(
                 h_flex()
                     .w_full()
@@ -367,7 +369,7 @@ impl Render for QuickOpen {
                     .justify_between()
                     .border_t_1()
                     .border_color(border)
-                    .bg(title_bar.opacity(0.5))
+                    .bg(title_bar)
                     .text_xs()
                     .text_color(muted)
                     .child("↑↓ 选择 · Enter 打开 · Ctrl+Enter 新标签")

@@ -570,7 +570,7 @@ impl Reader {
             .py_2()
             .gap_2()
             .items_center()
-            .bg(title_bar.opacity(0.75))
+            .bg(title_bar)
             .border_b_1()
             .border_color(border)
             .child(
@@ -615,7 +615,7 @@ impl Reader {
             let theme = cx.theme();
             (
                 theme.border,
-                theme.background,
+                theme.popover,
                 theme.muted_foreground,
                 theme.title_bar,
             )
@@ -633,16 +633,11 @@ impl Reader {
             .w(OUTLINE_WIDTH)
             .h_full()
             .flex_none()
-            .bg(title_bar.opacity(0.35))
+            .bg(title_bar)
             .border_l_1()
             .border_color(border)
             .when(self.outline_floats(), |this| {
-                this.absolute()
-                    .top_0()
-                    .right_0()
-                    .occlude()
-                    .bg(background)
-                    .shadow_lg()
+                this.absolute().top_0().right_0().occlude().bg(background)
             })
             .child(
                 h_flex()
@@ -711,7 +706,7 @@ impl Reader {
                             .cursor_pointer()
                             .map(|this| {
                                 if active {
-                                    this.bg(theme.primary.opacity(0.08))
+                                    this.bg(theme.selection)
                                         .text_color(theme.primary)
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(
@@ -726,9 +721,7 @@ impl Reader {
                                         )
                                 } else {
                                     this.text_color(theme.muted_foreground).hover(|style| {
-                                        style
-                                            .bg(theme.foreground.opacity(0.05))
-                                            .text_color(theme.foreground)
+                                        style.bg(theme.list_hover).text_color(theme.foreground)
                                     })
                                 }
                             })
@@ -760,7 +753,8 @@ impl Reader {
         style
             .apply(TextView::new(&self.text))
             .style(style.text())
-            .pt_4()
+            .pt(px(24.))
+            .pb(px(64.))
             // 给滚动条留出位置，避免遮住代码块按钮。
             .pr_4()
             .selectable(true)
@@ -828,10 +822,10 @@ impl Render for Reader {
                             .h_full()
                             .justify_center()
                             .map(|this| {
-                                if self.available_width < COMPACT_WIDTH {
-                                    this.pl_4()
+                                if self.available_width < px(640.) {
+                                    this.px(px(16.))
                                 } else {
-                                    this.px_6()
+                                    this.px(px(32.))
                                 }
                             })
                             .child(self.scroll_monitor(cx))
@@ -904,6 +898,7 @@ pub fn outline_button(reader: &Entity<Reader>, cx: &App) -> Button {
     let target = reader.downgrade();
     Button::new("toggle-outline")
         .ghost()
+        .size(px(28.))
         .icon(IconName::BookOpen)
         .tooltip("目录（Ctrl+Shift+O）")
         .selected(reader.read(cx).outline_visible)
@@ -1045,7 +1040,7 @@ fn render_front_matter(
                     .rounded(px(8.))
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.title_bar.opacity(0.6))
+                    .bg(theme.title_bar)
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .child(value),

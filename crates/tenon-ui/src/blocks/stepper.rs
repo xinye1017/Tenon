@@ -146,7 +146,6 @@ pub(super) fn render_items(
                                         .bg(theme.primary)
                                         .text_color(theme.primary_foreground)
                                         .font_weight(FontWeight::BOLD)
-                                        .shadow_xs()
                                 })
                                 .child(item.clone()),
                         )

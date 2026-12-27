@@ -4,69 +4,82 @@ dark = true
 
 [app]
 font_family = "system"
-background = "#191B1F"
-panel = "#202328"
-foreground = "#E6EDF3"
-muted = "#8B949E"
-accent = "#58A6FF"
-accent_foreground = "#0D1117"
-border = "#30363D"
-selection = "#58A6FF40"
+background = "#202329"
+panel = "#191C20"
+foreground = "#E1E5EB"
+muted = "#9DA9B9"
+accent = "#8FB8FF"
+accent_foreground = "#142238"
+border = "#363C45"
+selection = "#263B57"
+canvas = "#141619"
+overlay = "#282D34"
+secondary = "#B9C1CD"
+subtle = "#2B3037"
+strong = "#7C899A"
+focus = "#95BBFF"
+hover = "#292F37"
+pressed = "#323A45"
+selected_hover = "#304765"
+selected_pressed = "#385373"
+success = "#77D4A6"
+warning = "#E7BC74"
+danger = "#FF9299"
 
 [markdown.body]
 font_family = "system"
 cjk_fallback = ["Microsoft YaHei UI", "Noto Sans CJK SC"]
 font_size = 16
-line_height = 1.8
-max_width = 820
-paragraph_spacing = 14
+line_height = 1.75
+max_width = 760
+paragraph_spacing = 12
 
 [markdown.heading.h1]
-font_size = 30
+font_size = 24
 font_weight = 600
-spacing_before = 26
-spacing_after = 14
+spacing_before = 32
+spacing_after = 12
 
 [markdown.heading.h2]
-font_size = 23
+font_size = 20
 font_weight = 600
-spacing_before = 20
-spacing_after = 10
+spacing_before = 24
+spacing_after = 8
 
 [markdown.heading.h3]
 font_size = 18
 font_weight = 600
-spacing_before = 14
-spacing_after = 6
+spacing_before = 20
+spacing_after = 8
 
 [markdown.heading.h4]
 font_size = 16
 font_weight = 600
-spacing_before = 12
-spacing_after = 6
+spacing_before = 16
+spacing_after = 8
 
 [markdown.heading.h5]
-font_size = 16
+font_size = 15
 font_weight = 600
-spacing_before = 10
+spacing_before = 16
 spacing_after = 4
 
 [markdown.heading.h6]
 font_size = 14
 font_weight = 600
-spacing_before = 10
+spacing_before = 12
 spacing_after = 4
 
 [markdown.quote]
-foreground = "#9CA3AF"
-border = "#444C56"
+foreground = "#B9C1CD"
+border = "#7C899A"
 
 [markdown.table]
-border = "#30363D"
-header_background = "#23272E"
+border = "#363C45"
+header_background = "#282D34"
 
 [markdown.code]
 font_family = "Cascadia Code"
 font_size = 14
-background = "#262A31"
-radius = 6
+background = "#191C20"
+radius = 4

@@ -29,7 +29,31 @@ use super::{OpenFolder, Tenon, captures::CaptureClipboard};
 use crate::assets;
 
 /// 主页内容的最大宽度。
-const WIDTH: Pixels = px(840.);
+const WIDTH: f32 = 1248.;
+const PAD: f32 = 20.;
+const GAP: f32 = 12.;
+const CARD_MIN: f32 = 304.;
+
+fn columns(pane: f32) -> usize {
+    let content = (pane - 2. * PAD).clamp(0., WIDTH);
+    (((content + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(1, 3)
+}
+
+// 按行分组，避免小数像素取整导致最后一列意外换行。
+fn module_grid(pane: Pixels, modules: Vec<AnyElement>) -> Div {
+    let count = columns(pane.into()).min(modules.len()).max(1);
+    let mut grid = v_flex().gap(px(GAP));
+    let mut modules = modules.into_iter().peekable();
+    while modules.peek().is_some() {
+        let mut row = h_flex().items_start().gap(px(GAP));
+        for card in modules.by_ref().take(count) {
+            row = row.child(div().flex_1().min_w_0().child(card));
+        }
+        grid = grid.child(row);
+    }
+    grid
+}
+
 /// 连续打开多篇文档时合并写入设置。
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
@@ -262,19 +286,22 @@ impl Tenon {
         } else {
             "运行命令、打开文件夹或进入试验区…"
         };
+        let ring = cx.theme().ring;
         let command_bar = h_flex()
             .id("home-command-bar")
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|s| s.border_color(ring))
             .debug_selector(|| "home-command-bar".into())
             .w_full()
-            .h(px(42.))
-            .px_3p5()
-            .gap_2p5()
+            .h(px(36.))
+            .px(px(12.))
+            .gap(px(8.))
             .items_center()
-            .rounded(px(10.))
+            .rounded(px(4.))
             .border_1()
             .border_color(border)
             .bg(cx.theme().background)
-            .shadow_xs()
             .hover(|style| style.border_color(primary.opacity(0.5)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -286,7 +313,7 @@ impl Tenon {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
+                    .text_size(px(13.))
                     .text_color(muted)
                     .child(command_hint),
             )
@@ -294,8 +321,7 @@ impl Tenon {
             .child(surface::kbd("Ctrl+K", cx));
         let quick_actions = h_flex()
             .flex_wrap()
-            .justify_center()
-            .pt_1()
+            .justify_start()
             .gap_2()
             .child(
                 Button::new("capture-clipboard")
@@ -324,28 +350,27 @@ impl Tenon {
                         this.open_playground(None, window, cx);
                     })),
             );
-        let hero = h_flex()
+        let heading = h_flex()
             .justify_between()
             .items_center()
             .gap_4()
             .child(
                 h_flex()
-                    .gap_3p5()
+                    .gap(px(12.))
                     .items_center()
                     .min_w_0()
                     .child(
                         div()
-                            .size_10()
+                            .size(px(32.))
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(10.))
+                            .rounded(px(8.))
                             .border_1()
                             .border_color(border)
                             .bg(title_bar)
-                            .shadow_xs()
-                            .child(assets::brand_mark(px(22.), foreground)),
+                            .child(assets::brand_mark(px(20.), foreground)),
                     )
                     .child(
                         v_flex()
@@ -353,14 +378,15 @@ impl Tenon {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_2xl()
+                                    .text_size(px(22.))
+                                    .line_height(px(32.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(foreground)
                                     .child("Tenon · 榫"),
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(13.))
                                     .text_color(muted)
                                     .child("本地 Markdown · 阅读默认只读，编辑后主动保存。"),
                             ),
@@ -377,12 +403,21 @@ impl Tenon {
                     })
                     .child(self.home_menu(cx)),
             );
+        let modules = modules
+            .into_iter()
+            .filter_map(|module| match module {
+                HomeModule::Captures => self.render_jobs(cx),
+                HomeModule::Workspaces => self.render_workspaces(cx),
+                HomeModule::Files => self.render_files(cx),
+            })
+            .collect::<Vec<_>>();
         let capture_hub = v_flex()
-            .gap_3()
+            .gap(px(GAP))
             .child(self.render_inbox(cx))
             .child(capture_card(quick_actions, cx));
         div()
             .id("home")
+            .bg(cx.global::<tenon_ui::theme::WorkbenchColors>().canvas)
             .debug_selector(|| "home".into())
             .size_full()
             .overflow_y_scrollbar()
@@ -390,17 +425,16 @@ impl Tenon {
                 v_flex()
                     .mx_auto()
                     .w_full()
-                    .max_w(WIDTH)
-                    .px_6()
-                    .py_6()
-                    .gap_4()
-                    .child(hero)
+                    .max_w(px(WIDTH + 2. * PAD))
+                    .p(px(PAD))
+                    .gap(px(GAP))
+                    .child(heading)
                     .child(command_bar)
                     .children(
                         self.home
                             .note_error
                             .clone()
-                            .map(|e| div().text_sm().child(e)),
+                            .map(|e| div().text_size(px(13.)).child(e)),
                     )
                     .children(
                         self.home
@@ -409,11 +443,9 @@ impl Tenon {
                             .map(|note| div().w_full().h(px(360.)).overflow_hidden().child(note)),
                     )
                     .child(capture_hub)
-                    .children(modules.into_iter().filter_map(|module| match module {
-                        HomeModule::Captures => self.render_jobs(cx),
-                        HomeModule::Workspaces => self.render_workspaces(cx),
-                        HomeModule::Files => self.render_files(cx),
-                    })),
+                    .when(!modules.is_empty(), |this| {
+                        this.child(module_grid(self.width, modules))
+                    }),
             )
     }
 
@@ -438,10 +470,10 @@ impl Tenon {
     fn render_inbox(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let inbox = self.settings.inbox.clone();
         let error = self.home.inbox_error.clone();
-        let (title_bar, border, muted, mono, primary, danger, muted_bg) = {
+        let (background, border, muted, mono, primary, danger, muted_bg) = {
             let theme = cx.theme();
             (
-                theme.title_bar,
+                theme.background,
                 theme.border,
                 theme.muted_foreground,
                 theme.mono_font_family.clone(),
@@ -489,14 +521,13 @@ impl Tenon {
         };
         h_flex()
             .debug_selector(|| "inbox".into())
-            .gap_3p5()
-            .px_4()
-            .py_3p5()
+            .gap(px(12.))
+            .p(px(12.))
             .items_center()
-            .rounded(px(10.))
+            .rounded(px(8.))
             .border_1()
             .border_color(border)
-            .bg(title_bar.opacity(0.6))
+            .bg(background)
             .child(
                 div()
                     .size_9()
@@ -523,7 +554,7 @@ impl Tenon {
                     .child(
                         div()
                             .truncate()
-                            .text_xs()
+                            .text_size(px(12.))
                             .text_color(text_color)
                             .when(is_path, |this| this.font_family(mono))
                             .child(text),
@@ -563,13 +594,15 @@ impl Tenon {
         if self.settings.recent_workspaces.is_empty() {
             return None;
         }
+        let ring = cx.theme().ring;
         let count = self.settings.recent_workspaces.len();
-        let (bg, border, title_bar, muted, primary, muted_bg, mono) = {
+        let (bg, border, hover, pressed, muted, primary, muted_bg, mono) = {
             let theme = cx.theme();
             (
                 theme.background,
-                theme.border,
-                theme.title_bar,
+                theme.input,
+                theme.list_hover,
+                theme.secondary_active,
                 theme.muted_foreground,
                 theme.primary,
                 theme.muted,
@@ -594,21 +627,22 @@ impl Tenon {
                 h_flex()
                     .id(("workspace", index))
                     .debug_selector(move || format!("workspace-{index}"))
-                    .w(px(252.))
-                    .p_3p5()
-                    .gap_3()
+                    .w_full()
+                    .p(px(8.))
+                    .gap(px(8.))
                     .items_start()
-                    .rounded(px(10.))
+                    .rounded(px(4.))
                     .border_1()
-                    .border_color(border)
+                    .border_color(transparent_black())
                     .bg(bg)
                     .when(missing, |this| this.text_color(muted))
                     .when(!missing, |this| {
                         this.cursor_pointer()
-                            .hover(|this| {
-                                this.bg(title_bar.opacity(0.6))
-                                    .border_color(primary.opacity(0.35))
-                            })
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(|s| s.border_color(ring))
+                            .hover(|this| this.bg(hover).border_color(border))
+                            .active(|s| s.bg(pressed))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_workspace(&target, window, cx)
                             }))
@@ -620,7 +654,7 @@ impl Tenon {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(7.))
+                            .rounded(px(4.))
                             .bg(icon_bg)
                             .child(Icon::new(IconName::Folder).small().text_color(icon_fg)),
                     )
@@ -632,7 +666,7 @@ impl Tenon {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_sm()
+                                    .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(name),
                             )
@@ -641,7 +675,7 @@ impl Tenon {
                             } else {
                                 div()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(px(12.))
                                     .font_family(mono.clone())
                                     .text_color(muted)
                                     .child(location)
@@ -662,7 +696,7 @@ impl Tenon {
         let clear = Button::new("clear-workspaces").on_click(cx.listener(|this, _, _, cx| {
             this.edit_recent(cx, |settings| settings.recent_workspaces.clear());
         }));
-        let cards = h_flex().flex_wrap().gap_3().children(cards);
+        let cards = v_flex().gap(px(4.)).children(cards);
         Some(section_with_count("最近工作区", count, clear, cards, cx).into_any_element())
     }
 
@@ -670,10 +704,15 @@ impl Tenon {
         if self.settings.recent_files.is_empty() {
             return None;
         }
+        let ring = cx.theme().ring;
         let count = self.settings.recent_files.len();
-        let (muted, hover, border) = {
+        let (muted, hover, pressed) = {
             let theme = cx.theme();
-            (theme.muted_foreground, theme.list_hover, theme.border)
+            (
+                theme.muted_foreground,
+                theme.list_hover,
+                theme.secondary_active,
+            )
         };
         let now = now();
         let files = self.settings.recent_files.iter().enumerate();
@@ -692,16 +731,22 @@ impl Tenon {
                 let (target, removed) = (file.clone(), file.clone());
                 h_flex()
                     .id(("file", index))
+                    .border_1()
+                    .border_color(transparent_black())
                     .debug_selector(move || format!("file-{index}"))
-                    .px_3()
-                    .py_2p5()
-                    .gap_3()
+                    .px(px(4.))
+                    .h(px(28.))
+                    .rounded(px(4.))
+                    .gap(px(8.))
                     .items_center()
-                    .when(index > 0, |this| this.border_t_1().border_color(border))
                     .when(missing, |this| this.text_color(muted))
                     .when(!missing, |this| {
                         this.cursor_pointer()
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(|s| s.border_color(ring))
                             .hover(|this| this.bg(hover))
+                            .active(|s| s.bg(pressed))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_recent_file(&target, window, cx)
                             }))
@@ -717,7 +762,7 @@ impl Tenon {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(name.into_owned()),
                     )
@@ -728,14 +773,14 @@ impl Tenon {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(px(12.))
                             .text_color(muted)
                             .child(place)
                     })
                     .child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(px(12.))
                             .text_color(muted)
                             .child(elapsed(now.saturating_sub(file.opened))),
                     )
@@ -752,7 +797,7 @@ impl Tenon {
         let clear = Button::new("clear-files").on_click(cx.listener(|this, _, _, cx| {
             this.edit_recent(cx, |settings| settings.recent_files.clear());
         }));
-        let card = surface::card(cx).overflow_hidden().children(rows);
+        let card = v_flex().children(rows);
         Some(section_with_count("最近阅读", count, clear, card, cx).into_any_element())
     }
 
@@ -833,10 +878,13 @@ pub(super) fn section_with_count(
     content: impl IntoElement,
     cx: &App,
 ) -> Div {
-    v_flex()
-        .gap_2p5()
+    surface::card(cx)
+        .w_full()
+        .p(px(12.))
+        .gap(px(8.))
         .child(
             h_flex()
+                .h(px(24.))
                 .justify_between()
                 .items_center()
                 .child(
@@ -845,7 +893,7 @@ pub(super) fn section_with_count(
                         .items_center()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(cx.theme().foreground)
                                 .child(title),
@@ -882,54 +930,49 @@ pub(super) fn elapsed(seconds: u64) -> String {
 
 fn capture_card<E: IntoElement>(actions: E, cx: &App) -> impl IntoElement + use<E> {
     let theme = cx.theme();
-    let chips = ["Markdown", "图片", "PDF", "网页链接", "文本片段"]
-        .into_iter()
-        .map(|label| surface::badge(label, Tone::Neutral, cx));
-    v_flex()
-        .items_center()
-        .gap_2p5()
-        .px_6()
-        .py_4()
-        .rounded(px(12.))
-        .border_1()
-        .border_dashed()
-        .border_color(theme.border)
-        .bg(theme.title_bar.opacity(0.35))
+    surface::card(cx)
+        .p(px(12.))
+        .gap(px(8.))
         .child(
-            div()
-                .size_10()
-                .flex()
+            h_flex()
+                .gap(px(8.))
                 .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border)
-                .child(Icon::new(LucideName::Download).text_color(theme.primary)),
-        )
-        .child(
-            v_flex()
-                .items_center()
-                .gap_1()
                 .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground)
-                        .child("把文件、文件夹、文字或网址拖到窗口中的任意位置"),
+                    Icon::new(LucideName::Download)
+                        .with_size(px(16.))
+                        .text_color(theme.muted_foreground),
                 )
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("保存的是副本，原文件不变。也可以按 Ctrl+V 粘贴。"),
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("快速收藏"),
                 ),
         )
         .child(
-            h_flex()
-                .flex_wrap()
-                .justify_center()
-                .gap_1p5()
-                .children(chips),
+            div()
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child("拖入文件、文件夹、文字或网址，或按 Ctrl+V 粘贴。仅保存副本，原文件不变。"),
         )
         .child(actions)
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::columns;
+
+    #[test]
+    fn grid_accounts_for_padding_and_gutters() {
+        for (width, expected) in [
+            (0., 1),
+            (659., 1),
+            (660., 2),
+            (975., 2),
+            (976., 3),
+            (2560., 3),
+        ] {
+            assert_eq!(columns(width), expected);
+        }
+    }
 }

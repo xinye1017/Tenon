@@ -767,7 +767,7 @@ impl Render for Playground {
                 .justify_between()
                 .border_b_1()
                 .border_color(border)
-                .bg(title_bar.opacity(0.55))
+                .bg(title_bar)
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(muted)
@@ -784,16 +784,32 @@ impl Render for Playground {
             None
         };
         let pane = || v_flex().flex_1().min_w_0().h_full();
+        let style = crate::theme::ReadingStyle::global(cx);
+        let source_width = if split {
+            self.available_width / 2.
+        } else {
+            self.available_width
+        };
+        let inset = if source_width < px(640.) {
+            px(16.)
+        } else {
+            px(32.)
+        };
         let source = pane()
             .when(split, |this| this.child(pane_bar("Markdown 原文", None)))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .p_2()
+                    .w_full()
+                    .max_w(style.max_width + inset * 2.)
+                    .mx_auto()
+                    .px(inset)
+                    .py(px(24.))
                     .debug_selector(|| "playground/source".into())
                     .child(
-                        Textarea::new(&self.input)
+                        style
+                            .apply(Textarea::new(&self.input))
                             .h(relative(1.))
                             .appearance(false)
                             .aria_label("Markdown 原文"),

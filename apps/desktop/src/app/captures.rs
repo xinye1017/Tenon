@@ -634,7 +634,6 @@ impl Tenon {
                 .rounded(px(14.))
                 .border_2()
                 .border_dashed()
-                .shadow_lg()
                 .border_color(if active { theme.primary } else { theme.border })
                 .bg(if active {
                     theme.primary.opacity(0.08)
@@ -920,7 +919,7 @@ impl Tenon {
             let theme = cx.theme();
             (theme.muted_foreground, theme.border)
         };
-        let content = surface::card(cx)
+        let content = v_flex()
             .overflow_hidden()
             .children(rows)
             .when(hidden > 0, |this| {
@@ -997,25 +996,25 @@ impl Tenon {
             muted
         };
         h_flex()
-            .px_3()
-            .py_2p5()
-            .gap_3()
+            .flex_wrap()
+            .py(px(8.))
+            .gap(px(8.))
             .items_center()
             .when(index > 0, |this| this.border_t_1().border_color(border))
             .child(icon)
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(104.))
                     .truncate()
-                    .text_sm()
+                    .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(title),
             )
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(104.))
                     .gap_2()
                     .items_center()
                     .child(surface::badge(badge_label, badge_tone, cx))

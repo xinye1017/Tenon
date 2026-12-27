@@ -197,6 +197,7 @@ pub fn menu_button(themes: &Entity<Themes>) -> impl IntoElement + use<> {
     let themes = themes.downgrade();
     Button::new("theme")
         .ghost()
+        .size(px(28.))
         .icon(IconName::Palette)
         .tooltip("主题")
         .dropdown_menu(move |mut menu, _, cx| {

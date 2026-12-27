@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::{History, Tenon};
 
 const MAX_TABS: usize = 12;
-const HEIGHT: Pixels = px(34.);
+const HEIGHT: Pixels = px(36.);
 
 actions!(tenon, [CloseTab, NextTab, PreviousTab]);
 
@@ -158,6 +158,13 @@ impl Tenon {
         }
     }
 
+    // 窄窗口保留独立滚动条，给系统窗口控件和面包屑留出空间。
+    pub(super) fn inline_tabs(&self) -> bool {
+        self.width >= px(1200.)
+            && self.active_tab().is_some_and(|(_, count)| count > 1)
+            && !self.layout.focused_reading
+    }
+
     /// 只有一个标签时不显示。
     pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let tabs = &self.session.as_ref()?.tabs;
@@ -179,13 +186,14 @@ impl Tenon {
                 .debug_selector(|| format!("tab-{index}"))
                 .h_full()
                 .flex_none()
-                .max_w(px(210.))
+                .min_w(px(112.))
+                .max_w(px(216.))
                 .pl_3()
-                .pr_1p5()
-                .gap_1p5()
+                .pr(px(4.))
+                .gap(px(8.))
                 .items_center()
                 .border_r_1()
-                .border_color(theme.border.opacity(0.6))
+                .border_color(cx.global::<tenon_ui::theme::WorkbenchColors>().subtle)
                 .map(|this| {
                     if active {
                         this.bg(theme.background)
@@ -196,33 +204,31 @@ impl Tenon {
                                     .absolute()
                                     .left_0()
                                     .right_0()
-                                    .bottom_0()
+                                    .top_0()
                                     .h(px(2.))
                                     .bg(theme.primary),
                             )
                     } else {
-                        this.text_color(theme.muted_foreground).hover(|style| {
-                            style
-                                .bg(theme.foreground.opacity(0.04))
-                                .text_color(theme.foreground)
-                        })
+                        this.text_color(theme.tab_foreground)
+                            .hover(|style| style.bg(theme.list_hover).text_color(theme.foreground))
                     }
                 })
                 .child(
                     Icon::new(IconName::FileText)
-                        .xsmall()
+                        .with_size(px(16.))
                         .flex_none()
                         .text_color(if active {
                             theme.primary
                         } else {
-                            theme.muted_foreground.opacity(0.75)
+                            theme.muted_foreground
                         }),
                 )
-                .child(div().min_w_0().truncate().text_sm().child(name))
+                .child(div().min_w_0().truncate().text_size(px(13.)).child(name))
                 .child(
                     Button::new("close")
                         .ghost()
                         .xsmall()
+                        .size(px(24.))
                         .icon(IconName::Close)
                         .tooltip("关闭标签（Ctrl+W）")
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -230,6 +236,8 @@ impl Tenon {
                             this.close_tab(index, cx);
                         })),
                 )
+                // 避免内嵌标签的按下事件启动系统标题栏拖动。
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| this.select_tab(index, cx)))
                 .on_mouse_down(
                     MouseButton::Middle,
@@ -240,11 +248,16 @@ impl Tenon {
             h_flex()
                 .id("tabs")
                 .debug_selector(|| "tabs".into())
-                .w_full()
+                .map(|bar| {
+                    if self.inline_tabs() {
+                        bar.flex_1().min_w_0()
+                    } else {
+                        bar.w_full().flex_none()
+                    }
+                })
                 .h(HEIGHT)
-                .flex_none()
                 .overflow_x_scroll()
-                .bg(cx.theme().title_bar.opacity(0.6))
+                .bg(cx.theme().title_bar)
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .children(items),

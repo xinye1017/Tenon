@@ -69,7 +69,7 @@ actions!(
 );
 
 /// 单行顶栏，兼作窗口标题栏。
-const TOOLBAR_HEIGHT: Pixels = px(40.);
+const TOOLBAR_HEIGHT: Pixels = px(36.);
 /// 覆盖面板至少让出的正文宽度，提示用户正文仍在下面。
 const COVER_MARGIN: Pixels = px(48.);
 
@@ -1272,6 +1272,7 @@ impl Tenon {
                 Button::new("home-button")
                     .debug_selector(|| "home-button".into())
                     .ghost()
+                    .with_size(px(28.))
                     .icon(LucideName::House)
                     .tooltip("主页")
                     .selected(home)
@@ -1287,6 +1288,7 @@ impl Tenon {
                 this.child(
                     Button::new("toggle-tree")
                         .ghost()
+                        .size(px(28.))
                         .icon(IconName::PanelLeft)
                         .tooltip("文件树（Ctrl+B）")
                         .selected(shown.tree != Display::Hidden)
@@ -1300,6 +1302,7 @@ impl Tenon {
                     .child(
                         Button::new("back")
                             .ghost()
+                            .size(px(28.))
                             .icon(IconName::ArrowLeft)
                             .tooltip("后退（Alt+←）")
                             .disabled(!can_step(-1))
@@ -1308,6 +1311,7 @@ impl Tenon {
                     .child(
                         Button::new("forward")
                             .ghost()
+                            .size(px(28.))
                             .icon(IconName::ArrowRight)
                             .tooltip("前进（Alt+→）")
                             .disabled(!can_step(1))
@@ -1315,6 +1319,7 @@ impl Tenon {
                     )
             })
             .child(self.render_breadcrumb(cx))
+            .when(self.inline_tabs(), |bar| bar.children(self.render_tabs(cx)))
             .children(
                 self.active_reader(cx)
                     .map(|reader| reader::outline_button(&reader, cx)),
@@ -1325,6 +1330,8 @@ impl Tenon {
                     this.child(
                         Button::new("edit-current")
                             .ghost()
+                            .h(px(28.))
+                            .px(px(8.))
                             .label("编辑")
                             .debug_selector(|| "edit-current".into())
                             .on_click(
@@ -1334,6 +1341,7 @@ impl Tenon {
                     .child(
                         Button::new("focused-reading")
                             .ghost()
+                            .size(px(28.))
                             .icon(if reading {
                                 IconName::Minimize
                             } else {
@@ -1354,6 +1362,7 @@ impl Tenon {
                 this.child(
                     Button::new("quick-jump")
                         .ghost()
+                        .size(px(28.))
                         .icon(IconName::Search)
                         .tooltip("快速跳转（Ctrl+P）")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1368,6 +1377,8 @@ impl Tenon {
                 .child(
                     Button::new("toggle-playground")
                         .ghost()
+                        .h(px(28.))
+                        .px(px(8.))
                         .debug_selector(|| "toggle-playground".into())
                         .label("试验区")
                         .tooltip("编辑和预览 Markdown，手动保存")
@@ -1380,6 +1391,8 @@ impl Tenon {
                     this.child(
                         Button::new("toggle-organizer")
                             .ghost()
+                            .h(px(28.))
+                            .px(px(8.))
                             .debug_selector(|| "toggle-organizer".into())
                             .label("整理")
                             .tooltip("为笔记确认归类，不移动文件")
@@ -1394,10 +1407,10 @@ impl Tenon {
                 .child(
                     Button::new("open-folder")
                         .ghost()
+                        .h(px(28.))
+                        .when(self.width < px(1080.), |b| b.w(px(28.)))
                         .icon(IconName::FolderOpen)
-                        .when(self.width >= READING_MIN + TREE_RANGE.end, |this| {
-                            this.label("打开文件夹")
-                        })
+                        .when(self.width >= px(1080.), |this| this.label("打开文件夹"))
                         .tooltip("打开文件夹（Ctrl+O）")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prompt_for_folder(&OpenFolder, window, cx);
@@ -1407,6 +1420,7 @@ impl Tenon {
                     this.child(
                         Button::new("toggle-assistant")
                             .ghost()
+                            .size(px(28.))
                             .icon(IconName::PanelRight)
                             .tooltip("AI 侧栏（Ctrl+J）")
                             .selected(shown.assistant != Display::Hidden)
@@ -1452,7 +1466,6 @@ impl Tenon {
             .occlude()
             .bg(title_bar)
             .border_color(border)
-            .shadow_lg()
             .child(
                 h_flex()
                     .w_full()
@@ -1757,7 +1770,7 @@ impl Tenon {
             .map(|session| session.workspace.root().to_owned())
             .unwrap_or_default();
         let theme = cx.theme();
-        let bar_bg = theme.title_bar.opacity(0.75);
+        let bar_bg = theme.title_bar;
         let border = theme.border;
         let muted = theme.muted_foreground;
         v_flex()
@@ -1920,7 +1933,7 @@ impl Tenon {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(34.))
+                    .h(px(36.))
                     .flex_none()
                     .px_3()
                     .gap_2()
@@ -2084,7 +2097,9 @@ impl Render for Tenon {
                                     .into_any_element(),
                                 None => v_flex()
                                     .size_full()
-                                    .children(self.render_tabs(cx))
+                                    .when(!self.inline_tabs(), |this| {
+                                        this.children(self.render_tabs(cx))
+                                    })
                                     .child(
                                         div()
                                             .flex_1()

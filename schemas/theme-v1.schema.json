@@ -28,6 +28,45 @@
         "background": {
           "$ref": "#/$defs/color"
         },
+        "canvas": {
+          "$ref": "#/$defs/color"
+        },
+        "overlay": {
+          "$ref": "#/$defs/color"
+        },
+        "secondary": {
+          "$ref": "#/$defs/color"
+        },
+        "subtle": {
+          "$ref": "#/$defs/color"
+        },
+        "strong": {
+          "$ref": "#/$defs/color"
+        },
+        "focus": {
+          "$ref": "#/$defs/color"
+        },
+        "hover": {
+          "$ref": "#/$defs/color"
+        },
+        "pressed": {
+          "$ref": "#/$defs/color"
+        },
+        "selected_hover": {
+          "$ref": "#/$defs/color"
+        },
+        "selected_pressed": {
+          "$ref": "#/$defs/color"
+        },
+        "success": {
+          "$ref": "#/$defs/color"
+        },
+        "warning": {
+          "$ref": "#/$defs/color"
+        },
+        "danger": {
+          "$ref": "#/$defs/color"
+        },
         "panel": {
           "$ref": "#/$defs/color"
         },

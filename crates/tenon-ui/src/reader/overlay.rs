@@ -100,7 +100,6 @@ impl Reader {
                         .border_1()
                         .border_color(border)
                         .bg(popover)
-                        .shadow_md()
                         // 按下按钮不清除选区，否则工具条会在松开之前消失。
                         .keep_text_selection("selection-bar")
                         .child(
@@ -175,8 +174,7 @@ impl Reader {
                 .rounded(px(10.))
                 .border_1()
                 .border_color(border)
-                .bg(popover.opacity(0.97))
-                .shadow_lg()
+                .bg(popover)
                 .overflow_hidden()
                 .child(
                     h_flex()

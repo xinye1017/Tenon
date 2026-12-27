@@ -5,7 +5,7 @@ use tenon_core::settings::Settings;
 
 /// 正文与一侧面板并排时，中栏至少保留的宽度，含内边距。
 pub const READING_MIN: Pixels = px(560.);
-pub const TREE_RANGE: Range<Pixels> = px(180.)..px(520.);
+pub const TREE_RANGE: Range<Pixels> = px(180.)..px(360.);
 pub const ASSISTANT_RANGE: Range<Pixels> = px(260.)..px(640.);
 const DIVIDER: Pixels = px(1.);
 /// 窗口窄于此宽度时，试验区与整理页暂不显示文件树。

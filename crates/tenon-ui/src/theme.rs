@@ -47,8 +47,26 @@ impl ReadingStyle {
     }
 }
 
+/// 原生工作台补充色，与 Kit 组件色在同一次热重载中刷新。
+#[derive(Clone, Copy)]
+pub struct WorkbenchColors {
+    pub canvas: Hsla,
+    pub subtle: Hsla,
+    pub selected_hover: Hsla,
+    pub selected_pressed: Hsla,
+}
+
+impl Global for WorkbenchColors {}
+
 pub fn apply(theme: &Theme, cx: &mut App) {
     KitTheme::update(cx, |kit| kit.apply_config(&Rc::new(kit_config(theme))));
+    let app = &theme.app;
+    cx.set_global(WorkbenchColors {
+        canvas: hsla(app.canvas),
+        subtle: hsla(app.subtle),
+        selected_hover: hsla(app.selected_hover),
+        selected_pressed: hsla(app.selected_pressed),
+    });
     let rem_size = KitTheme::global(cx).font_size;
     cx.set_global(reading_style(theme, rem_size));
     cx.refresh_windows();
@@ -62,27 +80,36 @@ fn kit_config(theme: &Theme) -> ThemeConfig {
     colors.background = set(app.background);
     colors.foreground = set(app.foreground);
     colors.border = set(app.border);
-    colors.input = set(app.border);
+    colors.input = set(app.strong);
+    colors.button_hover = set(app.hover);
+    colors.button_active = set(app.pressed);
+    colors.list_hover = set(app.hover);
+    colors.list_active = set(app.selection);
+    colors.secondary_hover = set(app.hover);
+    colors.secondary_active = set(app.pressed);
+    colors.success = set(app.success);
+    colors.warning = set(app.warning);
+    colors.danger = set(app.danger);
     colors.muted = set(app.panel);
     colors.muted_foreground = set(app.muted);
-    colors.popover = set(app.background);
+    colors.popover = set(app.overlay);
     colors.popover_foreground = set(app.foreground);
     colors.primary = set(app.accent);
     colors.primary_foreground = set(app.accent_foreground);
     colors.link = set(app.accent);
-    colors.ring = set(app.accent);
+    colors.ring = set(app.focus);
     colors.caret = set(app.foreground);
     colors.selection = set(app.selection);
     colors.title_bar = set(app.panel);
     colors.secondary = set(app.panel);
     colors.secondary_foreground = set(app.foreground);
     colors.sidebar = set(app.panel);
-    colors.sidebar_foreground = set(app.foreground);
+    colors.sidebar_foreground = set(app.secondary);
     colors.sidebar_border = set(app.border);
     colors.tab_bar = set(app.panel);
     colors.tab_active = set(app.background);
     colors.tab_active_foreground = set(app.foreground);
-    colors.tab_foreground = set(app.muted);
+    colors.tab_foreground = set(app.secondary);
     colors.table_head = set(theme.markdown.table.header_background);
     colors.table_row_border = set(theme.markdown.table.border);
 
@@ -103,6 +130,9 @@ fn kit_config(theme: &Theme) -> ThemeConfig {
         HighlightTheme::default_light()
     };
     config.highlight = Some(highlight.style.clone());
+    config.radius = Some(4);
+    config.radius_lg = Some(8);
+    config.shadow = Some(false);
     config.colors = colors;
     config
 }
@@ -119,6 +149,9 @@ fn reading_style(theme: &Theme, rem_size: Pixels) -> ReadingStyle {
     let code_background = hsla(code.background);
 
     let mut code_block = StyleRefinement::default()
+        .p(px(12.))
+        .border_1()
+        .border_color(hsla(app.border))
         .bg(code_background)
         .rounded(px(code.radius.0))
         .font_family(font_family(&code.font_family))
@@ -153,8 +186,14 @@ fn reading_style(theme: &Theme, rem_size: Pixels) -> ReadingStyle {
                 .pt(px(heading.spacing_before.0))
                 .pb(px(heading.spacing_after.0))
         })
+        .with_list_style(
+            StyleRefinement::default()
+                .min_w(px(24.))
+                .text_color(hsla(app.secondary)),
+        )
         .with_blockquote_style(
             StyleRefinement::default()
+                .pl(px(12.))
                 .text_color(hsla(quote.foreground))
                 .border_color(hsla(quote.border)),
         )

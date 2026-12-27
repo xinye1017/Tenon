@@ -232,7 +232,6 @@ pub(super) fn render(
         .rounded(px(10.))
         .border_1()
         .bg(card_bg)
-        .shadow_xs()
         .border_color(if focused { ring_color } else { border_color })
         .child(
             h_flex()

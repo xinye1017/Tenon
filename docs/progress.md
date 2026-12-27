@@ -1392,3 +1392,12 @@ P6-5 #56、P6-6 #57 的 Windows CI 均已通过。按 Drive 第 9 节确定 G13�
 ### Phase 07B-3 · Agent 受限写盘、离线导入与 CLI
 
 试验区支持显式授权本次 Agent 写入、新建或更新当前 Markdown、静态保留和标注重建。CLI 增加导入、预览、组件交互、Skill 注册。首次 Clippy PASS，补充数据隔离和用例后进入统一验收。未安装到个人 Agent，未发起真实请求。下一入口 P7B-4。
+
+### 桌面工作台视觉调整（基线 dcb1b70）
+
+- 新配置默认 Dark，已保存的主题选择保持不变。三套内置 TOML、theme-v1.schema.json、tenon-core 的主题解析和 tenon-ui 的 Kit 映射同步扩展。旧主题按 dark 标志继承新增字段。
+- apps/desktop/src/app/{home,captures,tabs}.rs、app.rs、layout.rs：主页保留收件箱与快速收藏，按可见模块数和 660/976 逻辑像素断点分栏。标题栏和标签栏高度 36，窗口宽度达到 1200 时将多标签放入标题栏。文件树默认 240，范围 180–360。tenon-ui 的文件树、快速打开、阅读器和原文编辑区共用主题色与排版。未变更依赖或写盘权限。
+- Linux 验证：Rust 1.100.0 的 cargo fmt --all -- --check、git diff --check、单独 rustc --test 运行主页断点用例 PASS。使用 Rust 1.101.0 stable，RUST_FONTCONFIG_DLOPEN=1 CARGO_PROFILE_DEV_DEBUG=0 下 cargo check --locked -p tenon-desktop PASS（4 个平台相关未使用警告），cargo clippy --locked -p tenon-desktop 完成（5 个 organize 警告及 4 个 captures 警告）。环境有 fontconfig 运行库，缺少 fontconfig.pc。
+- Rust 1.100.0 cargo test --locked -j1 -p tenon-core FAIL（144 通过、16 失败、3 忽略），主题和设置 9 项均通过。未改的 dcb1b70 重新编译运行 cargo test --locked -j1 -p tenon-core --lib -- check::tests organize::tests 得到完全相同的 16 项失败（3 个 OutsideWorkspace，13 个整理相关测试，含 Windows 专用移动）。
+- NOT RUN：Windows 实机、完整工作区测试、严格 Clippy、release 打包。下一步在 Windows 100%/125% 验收拖动、标签关闭与滚动、中文输入、主题切换、窄屏卡片换行。继续智能文档工作的入口仍为 P7B-4。
+- Windows 本地执行入口为 [工作台 UI 测试](windows-ui-test.md)。分支 ui/tenon-dark-workbench。Linux 上使用 PowerShell 7.4.22 的 Parser.ParseInput 检查 5 段命令，并执行隔离样本准备部分，PASS（3 篇样本及 1 篇嵌套副本）。Windows 启动、UI 实测及打包仍为 NOT RUN。

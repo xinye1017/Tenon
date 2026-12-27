@@ -24,7 +24,7 @@ actions!(
 
 const CONTEXT: &str = "FileTree";
 const ROW_HEIGHT: Pixels = px(28.);
-const INDENT: Pixels = px(14.);
+const INDENT: Pixels = px(12.);
 
 pub enum FileTreeEvent {
     Open(Entry),
@@ -260,20 +260,21 @@ impl FileTreeView {
             } else {
                 IconName::ChevronRight
             })
-            .size(px(12.))
+            .with_size(px(12.))
             .flex_none()
-            .text_color(theme.muted_foreground.opacity(0.75))
+            .text_color(theme.muted_foreground)
             .into_any_element()
         } else {
             div().w(px(12.)).flex_none().into_any_element()
         };
-        let guide_color = theme.border.opacity(0.7);
+        let palette = cx.global::<crate::theme::WorkbenchColors>();
+        let guide_color = palette.subtle;
         let guides = (0..row.depth).map(|level| {
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(INDENT * level as f32 + px(14.))
+                .left(INDENT * level as f32 + px(18.))
                 .w(px(1.))
                 .bg(guide_color)
         });
@@ -285,17 +286,21 @@ impl FileTreeView {
             .flex_none()
             .pl(INDENT * row.depth as f32 + px(8.))
             .pr_2()
-            .gap_1p5()
-            .text_sm()
-            .rounded(px(6.))
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(theme.sidebar_foreground)
+            .rounded(px(4.))
             .when(muted, |this| this.text_color(theme.muted_foreground))
             .map(|this| {
                 if selected {
                     this.bg(theme.selection)
+                        .hover(|s| s.bg(palette.selected_hover))
+                        .active(|s| s.bg(palette.selected_pressed))
                         .text_color(theme.foreground)
                         .font_weight(FontWeight::MEDIUM)
                 } else {
-                    this.hover(|style| style.bg(theme.foreground.opacity(0.06)))
+                    this.hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                        .active(|s| s.bg(theme.secondary_active))
                 }
             })
             .children(guides)
@@ -311,8 +316,21 @@ impl FileTreeView {
                         .bg(theme.primary),
                 )
             })
-            .child(chevron)
-            .child(Icon::new(icon).small().flex_none().text_color(icon_color))
+            .child(
+                div()
+                    .w(px(20.))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .child(chevron),
+            )
+            .child(
+                Icon::new(icon)
+                    .with_size(px(16.))
+                    .mr(px(8.))
+                    .flex_none()
+                    .text_color(icon_color),
+            )
             .child(
                 div()
                     .min_w_0()
@@ -336,7 +354,11 @@ impl Render for FileTreeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
+            .bg(cx.theme().sidebar)
             .track_focus(&self.focus)
+            .focus_visible(|s| s.border_color(cx.theme().ring))
+            .border_1()
+            .border_color(transparent_black())
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_next))
@@ -355,7 +377,7 @@ impl Render for FileTreeView {
                 )
                 .track_scroll(&self.scroll)
                 .size_full()
-                .px_2(),
+                .px(px(3.)),
             )
     }
 }

@@ -28,27 +28,27 @@ pub fn tone_color(tone: Tone, cx: &App) -> Hsla {
     }
 }
 
-/// 标准内容卡片（实底、圆角 10 px、1 px 描边）。
+/// 标准内容卡片（实底、圆角 8 px、1 px 描边）。
 pub fn card(cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
-        .rounded(px(10.))
+        .rounded(px(8.))
         .border_1()
         .border_color(theme.border)
         .bg(theme.background)
 }
 
-/// 柔和抬升卡片（基于标题栏底色半透明派生）。
+/// 柔和抬升卡片（使用纯色浮层）。
 pub fn soft_card(cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
-        .rounded(px(10.))
+        .rounded(px(8.))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.title_bar.opacity(0.6))
+        .bg(theme.popover)
 }
 
-/// 紧凑语义徽标（Pill）。
+/// 紧凑语义徽标。
 pub fn badge(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
     let theme = cx.theme();
     let (bg, fg) = match tone {
@@ -62,7 +62,7 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .flex_none()
         .px_2()
         .py(px(2.))
-        .rounded_full()
+        .rounded(px(4.))
         .bg(bg)
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
@@ -70,7 +70,7 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .child(label.into())
 }
 
-/// 数量胶囊徽标。
+/// 数量徽标。
 pub fn count_pill(count: usize, tone: Tone, cx: &App) -> Div {
     badge(count.to_string(), tone, cx)
 }
@@ -92,7 +92,7 @@ pub fn kbd(keys: impl Into<SharedString>, cx: &App) -> Div {
         .child(keys.into())
 }
 
-/// 带可选数量胶囊的分区标题行。
+/// 带可选数量的分区标题行。
 pub fn section_heading(
     title: impl Into<SharedString>,
     count: Option<usize>,
@@ -145,7 +145,7 @@ pub fn empty_state(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(px(4.))
                 .bg(theme.muted)
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(icon)),
