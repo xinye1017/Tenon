@@ -6,7 +6,22 @@ use gpui_kit::{
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Download, ExternalLink, House, Image, Inbox, Link]
+    [
+        Download,
+        ExternalLink,
+        House,
+        Image,
+        Inbox,
+        Link,
+        ChartColumn,
+        Columns2,
+        CircleQuestionMark,
+        ListOrdered,
+        ListChecks,
+        Clipboard,
+        PanelsTopLeft,
+        ArrowUpRight
+    ]
 );
 
 /// 正式单色品牌标志 SVG，绘制时由 `text_color` 适配当前主题。

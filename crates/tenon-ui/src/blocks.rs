@@ -138,10 +138,14 @@ impl BlockRenderers {
             })
             .block_renderer(LANGUAGE, move |node, window, cx| {
                 match node.data::<Arc<Block>>() {
-                    Some(block) => {
-                        frame::render(block, &text, outdated.load(Ordering::Relaxed), window, cx)
-                            .into_any_element()
-                    }
+                    Some(block) => frame::render(
+                        block,
+                        frame::Owner::Document(text.clone()),
+                        outdated.load(Ordering::Relaxed),
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
                     None => Empty.into_any_element(),
                 }
             })
@@ -154,6 +158,8 @@ struct Progress {
     /// Stepper 的当前步骤，或 Explorer 的当前样本。
     index: usize,
     mask: u16,
+    /// 本次图解的对照样本，切换参数时保留，不写入文档。
+    reference: Option<usize>,
     /// Compare 只显示各列不同的行。
     differences: bool,
     /// Quiz 选中的选项。
@@ -235,7 +241,16 @@ impl Block {
         Some(match self.component.as_ref()? {
             Component::Stepper(stepper) => stepper.text(progress.index),
             Component::Compare(compare) => compare.text(progress.differences),
-            Component::Explorer(explorer) => explorer.text(progress.index),
+            Component::Explorer(explorer) => {
+                let mut text = explorer.text(progress.index);
+                if let Some(line) =
+                    explorer::comparison(explorer, progress.index, progress.reference)
+                {
+                    text.push('\n');
+                    text.push_str(&line);
+                }
+                text
+            }
             Component::Quiz(quiz) => quiz.text(progress.submitted()),
             Component::Panel(panel) => panel.text(progress.mask),
         })
@@ -333,5 +348,27 @@ mod tests {
         drop((first, second));
         assert_eq!(expand(&text), text);
         assert_eq!(expand("\u{E0F0}"), "\u{E0F0}");
+    }
+}
+
+/// 主页示例与 Markdown 共用组件，不注册文档路径或持久化状态。
+pub struct Example(Arc<Block>);
+
+impl Example {
+    pub fn new(code: &str) -> Self {
+        let markdown = interactive::wrap(code).unwrap_or_default();
+        Self(Block::new(code, &markdown, "", 0))
+    }
+}
+
+impl Render for Example {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        frame::render(
+            &self.0,
+            frame::Owner::Example(cx.weak_entity()),
+            false,
+            window,
+            cx,
+        )
     }
 }

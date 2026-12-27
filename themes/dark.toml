@@ -4,27 +4,27 @@ dark = true
 
 [app]
 font_family = "system"
-background = "#202329"
-panel = "#191C20"
-foreground = "#E1E5EB"
-muted = "#9DA9B9"
-accent = "#8FB8FF"
-accent_foreground = "#142238"
-border = "#363C45"
-selection = "#263B57"
-canvas = "#141619"
-overlay = "#282D34"
-secondary = "#B9C1CD"
-subtle = "#2B3037"
-strong = "#7C899A"
-focus = "#95BBFF"
-hover = "#292F37"
-pressed = "#323A45"
-selected_hover = "#304765"
-selected_pressed = "#385373"
-success = "#77D4A6"
-warning = "#E7BC74"
-danger = "#FF9299"
+background = "#202022"
+panel = "#1A1A1C"
+foreground = "#E8E7E5"
+muted = "#A5A5AF"
+accent = "#C1AEFF"
+accent_foreground = "#231934"
+border = "#37373C"
+selection = "#39324F"
+canvas = "#161618"
+overlay = "#2B2B30"
+secondary = "#C4C3CA"
+subtle = "#303035"
+strong = "#84838E"
+focus = "#CEBEFF"
+hover = "#2C2C31"
+pressed = "#34343B"
+selected_hover = "#41395A"
+selected_pressed = "#493F63"
+success = "#7AD4B4"
+warning = "#EAB773"
+danger = "#FF9894"
 
 [markdown.body]
 font_family = "system"
@@ -71,15 +71,15 @@ spacing_before = 12
 spacing_after = 4
 
 [markdown.quote]
-foreground = "#B9C1CD"
-border = "#7C899A"
+foreground = "#C4C3CA"
+border = "#84838E"
 
 [markdown.table]
-border = "#363C45"
-header_background = "#282D34"
+border = "#37373C"
+header_background = "#2B2B30"
 
 [markdown.code]
 font_family = "Cascadia Code"
 font_size = 14
-background = "#191C20"
+background = "#1A1A1C"
 radius = 4

@@ -27,9 +27,52 @@ pub(super) fn render(stepper: &Stepper, progress: Progress, handle: &Handle, cx:
             })
     };
     let theme = cx.theme();
+    // 长序列采用滑动窗口，保留足够的点击宽度。
+    let visible = if handle.is_narrower_than(px(440.)) {
+        5
+    } else {
+        10
+    };
+    let start = current
+        .saturating_sub(visible / 2)
+        .min((last + 1).saturating_sub(visible));
+    let timeline =
+        h_flex()
+            .w_full()
+            .gap(px(4.))
+            .children((start..(start + visible).min(last + 1)).map(|index| {
+                let target = handle.clone();
+                div()
+                    .id(("step", index))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .bg(if index == current {
+                        theme.primary
+                    } else if index < current {
+                        theme.selection
+                    } else {
+                        theme.title_bar
+                    })
+                    .text_color(if index == current {
+                        theme.primary_foreground
+                    } else {
+                        theme.foreground
+                    })
+                    .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                    .child((index + 1).to_string())
+                    .on_click(move |_, window, cx| target.update(|p| p.index = index, window, cx))
+            }));
     Content {
         status: Some(format!("第 {} / {} 步", current + 1, last + 1).into()),
         body: vec![
+            timeline.into_any_element(),
             render_items(&stepper.items, &step.range, cx).into_any_element(),
             h_flex()
                 .w_full()
@@ -64,18 +107,7 @@ pub(super) fn render(stepper: &Stepper, progress: Progress, handle: &Handle, cx:
                         )
                 }))
                 .into_any_element(),
-            div()
-                .w_full()
-                .min_w_0()
-                .px_3()
-                .py_2()
-                .rounded(px(6.))
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border.opacity(0.7))
-                .text_sm()
-                .child(step.note.clone())
-                .into_any_element(),
+            super::frame::note(step.note.clone(), cx).into_any_element(),
         ],
         controls: vec![
             button("previous", "上一步", current.saturating_sub(1))
@@ -131,10 +163,10 @@ pub(super) fn render_items(
                         .gap_1()
                         .child(
                             div()
-                                .min_w(px(38.))
+                                .min_w(px(40.))
                                 .px_2p5()
                                 .py_1p5()
-                                .rounded(px(6.))
+                                .rounded(px(4.))
                                 .border_1()
                                 .border_color(theme.border)
                                 .bg(theme.background)
@@ -143,8 +175,8 @@ pub(super) fn render_items(
                                 .font_family(theme.mono_font_family.clone())
                                 .when(active, |this| {
                                     this.border_color(theme.primary)
-                                        .bg(theme.primary)
-                                        .text_color(theme.primary_foreground)
+                                        .bg(theme.selection)
+                                        .text_color(theme.primary)
                                         .font_weight(FontWeight::BOLD)
                                 })
                                 .child(item.clone()),

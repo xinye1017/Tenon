@@ -730,10 +730,10 @@ impl Assistant {
                     .p_4()
                     .gap_3()
                     .items_center()
-                    .rounded(px(10.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(border)
-                    .bg(bg.opacity(0.6))
+                    .bg(bg)
                     .text_center()
                     .child(
                         div()
@@ -839,10 +839,11 @@ impl Assistant {
         };
         let content = match item {
             Item::User { text, context } => v_flex()
-                .w_full()
+                .max_w(relative(0.92))
+                .ml_auto()
                 .px_3()
-                .py_2p5()
-                .rounded(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(border)
                 .text_sm()
@@ -900,7 +901,11 @@ impl Assistant {
                             .items_center()
                             .text_xs()
                             .text_color(muted)
-                            .child(Icon::new(IconName::Bot).xsmall())
+                            .child(
+                                Icon::new(IconName::Bot)
+                                    .small()
+                                    .text_color(cx.theme().primary),
+                            )
                             .child(role_name),
                     )
                     .child(render_markdown(view, cx))
@@ -995,7 +1000,7 @@ impl Assistant {
             .p_3()
             .gap_2()
             .text_sm()
-            .rounded(px(10.))
+            .rounded(px(8.))
             .border_1()
             .border_color(theme.warning.opacity(0.5))
             .bg(theme.warning.opacity(0.08))
@@ -1256,7 +1261,7 @@ fn status_pill(
         .rounded(px(6.))
         .border_1()
         .border_color(border.opacity(0.7))
-        .bg(background.opacity(0.7))
+        .bg(background)
         .text_xs()
         .text_color(color)
         .child(div().pt_0p5().child(Icon::new(icon).xsmall()))

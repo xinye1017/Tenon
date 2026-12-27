@@ -17,7 +17,7 @@ use gpui_kit::{
 use tenon_core::interactive::Component;
 
 use super::{Block, Progress, compare, explorer, lock, quiz, stepper};
-use crate::surface::{self, Tone};
+use gpui_kit::{assets::IconName as Glyph, component::Icon};
 
 actions!(interactive_block, [Previous, Next, Submit]);
 
@@ -41,11 +41,17 @@ pub(super) struct Content {
     pub controls: Vec<AnyElement>,
 }
 
+#[derive(Clone)]
+pub(super) enum Owner {
+    Document(WeakEntity<TextViewState>),
+    Example(WeakEntity<super::Example>),
+}
+
 /// 供控件修改进度。
 #[derive(Clone)]
 pub(super) struct Handle {
     pub(super) block: Arc<Block>,
-    text: WeakEntity<TextViewState>,
+    owner: Owner,
     focus: FocusHandle,
 }
 
@@ -73,7 +79,14 @@ impl Handle {
     fn remeasure(&self, window: &mut Window, cx: &mut App) {
         // 选区按位置计算，高度改变时须由正文保留。
         let has_selection = TextSelection::has_selection(window, cx);
-        let _ = self.text.update(cx, |text, cx| {
+        let text = match &self.owner {
+            Owner::Example(example) => {
+                let _ = example.update(cx, |_, cx| cx.notify());
+                return;
+            }
+            Owner::Document(text) => text,
+        };
+        let _ = text.update(cx, |text, cx| {
             if has_selection {
                 return text.invalidate_inline_layout(cx);
             }
@@ -104,7 +117,7 @@ impl Handle {
         let title = self.title();
         Button::new(name)
             .ghost()
-            .xsmall()
+            .small()
             .debug_selector(move || format!("{title}/{name}"))
     }
 
@@ -156,7 +169,7 @@ impl Handle {
 
 pub(super) fn render(
     block: &Arc<Block>,
-    text: &WeakEntity<TextViewState>,
+    owner: Owner,
     outdated: bool,
     window: &mut Window,
     cx: &mut App,
@@ -173,7 +186,7 @@ pub(super) fn render(
         .clone();
     let handle = Handle {
         block: block.clone(),
-        text: text.clone(),
+        owner,
         focus: focus.clone(),
     };
     let progress = block.progress();
@@ -189,12 +202,19 @@ pub(super) fn render(
     let theme = cx.theme();
     let focused = focus.contains_focused(window, cx);
     let border_color = theme.border;
-    let ring_color = theme.primary.opacity(0.6);
-    let card_bg = theme.title_bar.opacity(0.45);
-    let status_badge = content
-        .status
-        .map(|status| surface::badge(status, Tone::Neutral, cx));
-    let theme = cx.theme();
+    let (icon, kind) = match component {
+        Component::Stepper(_) => (Glyph::ListOrdered, "逐步演示"),
+        Component::Explorer(_) => (Glyph::ChartColumn, "参数图解"),
+        Component::Compare(_) => (Glyph::Columns2, "对照"),
+        Component::Quiz(_) => (Glyph::CircleQuestionMark, "自测"),
+        Component::Panel(_) => (Glyph::ListChecks, "清单"),
+    };
+    let status = content.status.map(|status| {
+        div()
+            .text_size(px(12.))
+            .text_color(theme.muted_foreground)
+            .child(status)
+    });
     v_flex()
         .id(("block", id))
         .debug_selector(|| component.title().to_owned())
@@ -229,27 +249,43 @@ pub(super) fn render(
         .my_2()
         .p_4()
         .gap_3()
-        .rounded(px(10.))
+        .rounded(px(8.))
         .border_1()
-        .bg(card_bg)
-        .border_color(if focused { ring_color } else { border_color })
+        .bg(theme.background)
+        .border_color(if focused { theme.ring } else { border_color })
         .child(
             h_flex()
                 .w_full()
-                .pb_2()
-                .gap_3()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(border_color.opacity(0.6))
+                .items_start()
+                .gap(px(8.))
                 .child(
-                    div()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(component.title().to_owned()),
+                        .gap(px(4.))
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(Icon::new(icon).with_size(px(16.)).text_color(theme.primary))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.primary)
+                                        .child(kind),
+                                )
+                                .children(status),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(component.title().to_owned()),
+                        ),
                 )
-                .children(status_badge)
                 .child(source_menu(block, &handle, has_answer, outdated)),
         )
         .children(content.body)
@@ -321,4 +357,18 @@ fn source_menu(
                     }),
             )
         })
+}
+
+/// 共用的说明区，保留正文宽度，避免嵌套卡片。
+pub(super) fn note(text: String, cx: &App) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .border_l_2()
+        .border_color(cx.theme().primary)
+        .pl(px(12.))
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .text_color(cx.theme().foreground)
+        .child(text)
 }

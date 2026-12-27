@@ -15,7 +15,7 @@ use super::{
     stepper::{render_items, render_range},
 };
 
-const CHART_HEIGHT: Pixels = px(96.);
+const CHART_HEIGHT: Pixels = px(136.);
 /// 柱顶数值所占的高度。
 const VALUE_HEIGHT: Pixels = px(18.);
 const BAR_WIDTH: Pixels = px(44.);
@@ -79,16 +79,21 @@ pub(super) fn render(
         bars.scroll_to_item(current);
     }
 
-    let chart = render_chart(explorer, current, handle, &bars, cx).into_any_element();
+    let reference = progress.reference.filter(|&i| i < explorer.samples.len());
+    let chart = render_chart(explorer, current, reference, handle, &bars, cx).into_any_element();
     let title = explorer.title.clone();
     let mut body = vec![
         h_flex()
             .w_full()
             .flex_wrap()
-            .gap_x_4()
+            .gap_x(px(24.))
             .gap_y_1()
             .child(pair(&explorer.parameter, sample.at.to_string(), cx))
             .child(pair(&explorer.metric, explorer.value_text(sample), cx))
+            .children(comparison(explorer, current, reference).map(|line| {
+                let (label, value) = line.rsplit_once(" · ").unwrap_or(("", &line));
+                pair(label, value.to_owned(), cx)
+            }))
             .into_any_element(),
         chart,
         div()
@@ -107,48 +112,100 @@ pub(super) fn render(
                 .into_any_element(),
         );
     }
-    let theme = cx.theme();
-    body.push(
-        div()
-            .w_full()
-            .min_w_0()
-            .px_3()
-            .py_2()
-            .rounded(px(6.))
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.border.opacity(0.7))
-            .text_sm()
-            .child(sample.note.clone())
+    body.push(super::frame::note(sample.note.clone(), cx).into_any_element());
+    let pin = handle.clone();
+    let mut actions = vec![
+        handle
+            .button("reference")
+            .label(if reference.is_some() {
+                "取消对照"
+            } else {
+                "固定当前样本"
+            })
+            .on_click(move |_, window, cx| {
+                pin.update(
+                    |p| {
+                        p.reference = if p.reference.is_some() {
+                            None
+                        } else {
+                            Some(current)
+                        };
+                    },
+                    window,
+                    cx,
+                )
+            })
             .into_any_element(),
-    );
-    Content {
-        status: Some(format!("给定样本 {} / {}", current + 1, last + 1).into()),
-        body,
-        controls: Vec::new(),
+    ];
+    if let Some(index) = reference {
+        let target = handle.clone();
+        actions.push(
+            handle
+                .button("go-reference")
+                .label("回到对照样本")
+                .on_click(move |_, window, cx| target.update(|p| p.index = index, window, cx))
+                .into_any_element(),
+        );
     }
+    Content {
+        status: Some(format!("样本 {} / {}", current + 1, last + 1).into()),
+        body,
+        controls: actions,
+    }
+}
+
+/// 用原始精度计算绝对差值。百分比指标以百分点表示，零基线也可比较。
+pub(super) fn comparison(
+    data: &Explorer,
+    current: usize,
+    reference: Option<usize>,
+) -> Option<String> {
+    let base = data.samples.get(reference?)?;
+    let now = data.samples.get(current)?;
+    let delta = now.value - base.value;
+    let unit = match data.unit.as_deref() {
+        Some("%") => " 个百分点".to_owned(),
+        Some(unit) => format!(" {unit}"),
+        None => String::new(),
+    };
+    let change = if delta == 0. {
+        "相同".to_owned()
+    } else {
+        let sign = if delta > 0. { "+" } else { "−" };
+        let value = delta.abs();
+        let number = if (0.01..1e9).contains(&value) {
+            format!("{value:.2}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        } else {
+            format!("{value:.3e}")
+        };
+        format!("{sign}{number}{unit}")
+    };
+    Some(format!(
+        "对照 {} = {}（{}） · {change}",
+        data.parameter,
+        base.at,
+        data.value_text(base)
+    ))
 }
 
 fn pair(name: &str, value: String, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    h_flex()
+    v_flex()
         .min_w_0()
-        .px_2p5()
-        .py_1()
-        .gap_2()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .text_sm()
+        .gap(px(4.))
         .child(
             div()
+                .text_size(px(12.))
                 .text_color(theme.muted_foreground)
                 .child(name.to_owned()),
         )
         .child(
             div()
-                .min_w_0()
+                .text_size(px(22.))
+                .line_height(px(28.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
                 .child(value),
@@ -158,6 +215,7 @@ fn pair(name: &str, value: String, cx: &App) -> impl IntoElement + use<> {
 fn render_chart(
     explorer: &Explorer,
     current: usize,
+    reference: Option<usize>,
     handle: &Handle,
     scroll: &ScrollHandle,
     cx: &App,
@@ -190,7 +248,7 @@ fn render_chart(
                 .debug_selector(move || format!("{title}/bar-{index}"))
                 .flex_1()
                 .min_w(BAR_WIDTH)
-                .gap_1p5()
+                .gap(px(4.))
                 .items_center()
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
@@ -220,12 +278,20 @@ fn render_chart(
                         )
                         .child(
                             div()
-                                .w_full()
+                                .w(relative(0.72))
+                                .max_w(px(84.))
+                                .mx_auto()
                                 .h(CHART_HEIGHT * ratio)
                                 .rounded_t(px(4.))
-                                .bg(theme.primary.opacity(if active { 1. } else { 0.22 }))
-                                .when(!active, |this| {
-                                    this.hover(|style| style.bg(theme.primary.opacity(0.38)))
+                                .bg(if active {
+                                    theme.primary
+                                } else if reference == Some(index) {
+                                    theme.warning
+                                } else {
+                                    theme.primary.opacity(0.46)
+                                })
+                                .when(!active && reference != Some(index), |this| {
+                                    this.hover(|style| style.bg(theme.primary.opacity(0.6)))
                                 }),
                         ),
                 )
@@ -249,4 +315,31 @@ fn render_chart(
                         .child(sample.at.to_string()),
                 )
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::comparison;
+    use tenon_core::interactive::{Component, parse};
+
+    #[test]
+    fn reference_changes_are_absolute_and_safe_at_zero() {
+        let Component::Explorer(data) = parse(r#"{
+            "type":"explorer","version":1,"title":"测试","metric":"比例","unit":"%","parameter":"轮次",
+            "samples":[{"at":1,"value":0,"note":"起点"},{"at":2,"value":7.2,"note":"变化"}]
+        }"#).unwrap() else { panic!("expected explorer") };
+        assert!(comparison(&data, 0, None).is_none());
+        assert!(comparison(&data, 1, Some(2)).is_none());
+        assert!(
+            comparison(&data, 1, Some(0))
+                .unwrap()
+                .ends_with("+7.2 个百分点")
+        );
+        assert!(
+            comparison(&data, 0, Some(1))
+                .unwrap()
+                .ends_with("−7.2 个百分点")
+        );
+        assert!(comparison(&data, 0, Some(0)).unwrap().ends_with("相同"));
+    }
 }

@@ -1401,3 +1401,10 @@ P6-5 #56、P6-6 #57 的 Windows CI 均已通过。按 Drive 第 9 节确定 G13�
 - Rust 1.100.0 cargo test --locked -j1 -p tenon-core FAIL（144 通过、16 失败、3 忽略），主题和设置 9 项均通过。未改的 dcb1b70 重新编译运行 cargo test --locked -j1 -p tenon-core --lib -- check::tests organize::tests 得到完全相同的 16 项失败（3 个 OutsideWorkspace，13 个整理相关测试，含 Windows 专用移动）。
 - NOT RUN：Windows 实机、完整工作区测试、严格 Clippy、release 打包。下一步在 Windows 100%/125% 验收拖动、标签关闭与滚动、中文输入、主题切换、窄屏卡片换行。继续智能文档工作的入口仍为 P7B-4。
 - Windows 本地执行入口为 [工作台 UI 测试](windows-ui-test.md)。分支 ui/tenon-dark-workbench。Linux 上使用 PowerShell 7.4.22 的 Parser.ParseInput 检查 5 段命令，并执行隔离样本准备部分，PASS（3 篇样本及 1 篇嵌套副本）。Windows 启动、UI 实测及打包仍为 NOT RUN。
+
+### 桌面工作台与智能文档交互（基线 529da81）
+
+- 深色主题改用暖灰与淡紫。主页合并重复操作，增加可收起的五个会话示例，沿用试验区草稿保护。笔记、助手和主页共用 GPUI 组件，支持固定样本对照、清单合计、步骤跳转、差异筛选、自测反馈。新增 SVG 已注册。正文解析时收集最多 24 个不同的笔记链接用于文件树导航，不建立全库反向索引。
+- Linux 验证通过：cargo fmt --all -- --check、git diff --check、cargo build --locked -p tenon-desktop（Debug）、cargo clippy --locked -p tenon-desktop（既有 organize 和 captures 警告）。Rust 1.100.0 执行 cargo test --locked -j1 -p tenon-core --lib -- theme::tests markdown::tests interactive::tests，36 项通过。独立 rustc 测试抽查示例解析、零值差分和 16 行全选，3 项通过。
+- Linux Weston 软件渲染，1280×820 与 780×740。实测图表固定周一再选周五显示 +75 分钟，阅读清单切换后保留 62 页，自测提交后显示反馈，样本笔记之间可沿本文链接往返。[Windows 测试文档](windows-ui-test.md) 增加 B01–B07 和原生截图。下一步在 Windows 验证缩放、输入法和交互。未运行 Windows、全工作区测试或 release 打包。
+- cargo clippy --locked --workspace --all-targets -- -D warnings 未通过，Rust 1.101.0 在未修改的 organize/{evaluate,metrics,moves,recall}.rs 将 5 个警告视为错误。

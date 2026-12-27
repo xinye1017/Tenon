@@ -26,7 +26,7 @@ use tenon_core::{
 use tenon_ui::surface::{self, Tone};
 
 use super::{OpenFolder, Tenon, captures::CaptureClipboard};
-use crate::assets;
+mod examples;
 
 /// 主页内容的最大宽度。
 const WIDTH: f32 = 1248.;
@@ -62,6 +62,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 pub(super) struct Home {
     /// 用户从工作区回到主页。没有工作区时总是显示主页。
     pub visible: bool,
+    gallery: examples::Gallery,
     inbox_error: Option<SharedString>,
     missing: HashSet<PathBuf>,
     _check: Option<Task<()>>,
@@ -268,23 +269,17 @@ impl Tenon {
         cx.notify();
     }
 
-    pub(super) fn render_home(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_home(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let modules = self.settings.home_modules.clone();
-        let (title_bar, border, foreground, muted, primary) = {
-            let theme = cx.theme();
-            (
-                theme.title_bar,
-                theme.border,
-                theme.foreground,
-                theme.muted_foreground,
-                theme.primary,
-            )
+        let (border, foreground, muted, primary) = {
+            let t = cx.theme();
+            (t.border, t.foreground, t.muted_foreground, t.primary)
         };
         let has_workspace = self.session.is_some();
         let command_hint = if has_workspace {
             "搜索工作区文件或运行命令…"
         } else {
-            "运行命令、打开文件夹或进入试验区…"
+            "搜索命令…"
         };
         let ring = cx.theme().ring;
         let command_bar = h_flex()
@@ -325,8 +320,10 @@ impl Tenon {
             .gap_2()
             .child(
                 Button::new("capture-clipboard")
-                    .outline()
-                    .label("收藏剪贴板内容")
+                    .ghost()
+                    .small()
+                    .icon(LucideName::Clipboard)
+                    .label("收藏剪贴板")
                     .tooltip("Ctrl+V")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.capture_clipboard(&CaptureClipboard, window, cx);
@@ -336,60 +333,47 @@ impl Tenon {
             .child(
                 Button::new("home-open")
                     .outline()
+                    .small()
                     .icon(IconName::FolderOpen)
-                    .label("打开文件夹")
+                    .label("打开工作区")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.prompt_for_folder(&OpenFolder, window, cx);
                     })),
             )
             .child(
                 Button::new("home-playground")
-                    .outline()
+                    .ghost()
+                    .small()
+                    .icon(LucideName::PanelsTopLeft)
                     .label("试验区")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_playground(None, window, cx);
                     })),
             );
         let heading = h_flex()
-            .justify_between()
+            .w_full()
             .items_center()
-            .gap_4()
+            .gap(px(12.))
             .child(
-                h_flex()
-                    .gap(px(12.))
-                    .items_center()
+                div()
+                    .text_size(px(24.))
+                    .line_height(px(36.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(foreground)
+                    .child("工作台"),
+            )
+            .child(
+                div()
+                    .flex_1()
                     .min_w_0()
+                    .text_color(muted)
+                    .text_size(px(13.))
+                    .truncate()
                     .child(
-                        div()
-                            .size(px(32.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(border)
-                            .bg(title_bar)
-                            .child(assets::brand_mark(px(20.), foreground)),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(22.))
-                                    .line_height(px(32.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(foreground)
-                                    .child("Tenon · 榫"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(muted)
-                                    .child("本地 Markdown · 阅读默认只读，编辑后主动保存。"),
-                            ),
+                        self.session
+                            .as_ref()
+                            .map(|s| s.workspace.name())
+                            .unwrap_or_default(),
                     ),
             )
             .child(
@@ -411,10 +395,16 @@ impl Tenon {
                 HomeModule::Files => self.render_files(cx),
             })
             .collect::<Vec<_>>();
-        let capture_hub = v_flex()
-            .gap(px(GAP))
-            .child(self.render_inbox(cx))
-            .child(capture_card(quick_actions, cx));
+        let examples = self
+            .settings
+            .interactive_blocks
+            .then(|| self.render_examples(cx));
+        let tools = h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(div().min_w(px(224.)).flex_1().child(command_bar))
+            .child(quick_actions);
         div()
             .id("home")
             .bg(cx.global::<tenon_ui::theme::WorkbenchColors>().canvas)
@@ -429,7 +419,7 @@ impl Tenon {
                     .p(px(PAD))
                     .gap(px(GAP))
                     .child(heading)
-                    .child(command_bar)
+                    .child(tools)
                     .children(
                         self.home
                             .note_error
@@ -442,10 +432,11 @@ impl Tenon {
                             .clone()
                             .map(|note| div().w_full().h(px(360.)).overflow_hidden().child(note)),
                     )
-                    .child(capture_hub)
                     .when(!modules.is_empty(), |this| {
                         this.child(module_grid(self.width, modules))
-                    }),
+                    })
+                    .children(examples)
+                    .child(self.render_inbox(cx)),
             )
     }
 
@@ -496,7 +487,7 @@ impl Tenon {
                 Tone::Neutral,
                 muted_bg,
                 muted,
-                "收藏的内容会作为普通文件新建在收件箱中。选定之前，Tenon 不写入任何位置。".into(),
+                "选定目录后，可拖入文件或按 Ctrl+V 收藏副本。".into(),
                 muted,
                 false,
             ),
@@ -563,7 +554,8 @@ impl Tenon {
             .map(|this| match inbox {
                 None => this.child(
                     Button::new("choose-inbox")
-                        .primary()
+                        .outline()
+                        .small()
                         .label("选择收件箱…")
                         .on_click(cx.listener(|this, _, window, cx| this.choose_inbox(window, cx))),
                 ),
@@ -898,7 +890,12 @@ pub(super) fn section_with_count(
                                 .text_color(cx.theme().foreground)
                                 .child(title),
                         )
-                        .child(surface::count_pill(count, Tone::Neutral, cx)),
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(count.to_string()),
+                        ),
                 )
                 .child(clear.ghost().xsmall().label("清空记录")),
         )
@@ -926,36 +923,6 @@ pub(super) fn elapsed(seconds: u64) -> String {
         3600..86400 => format!("{} 小时前", seconds / 3600),
         _ => format!("{} 天前", seconds / 86400),
     }
-}
-
-fn capture_card<E: IntoElement>(actions: E, cx: &App) -> impl IntoElement + use<E> {
-    let theme = cx.theme();
-    surface::card(cx)
-        .p(px(12.))
-        .gap(px(8.))
-        .child(
-            h_flex()
-                .gap(px(8.))
-                .items_center()
-                .child(
-                    Icon::new(LucideName::Download)
-                        .with_size(px(16.))
-                        .text_color(theme.muted_foreground),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("快速收藏"),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(13.))
-                .text_color(theme.muted_foreground)
-                .child("拖入文件、文件夹、文字或网址，或按 Ctrl+V 粘贴。仅保存副本，原文件不变。"),
-        )
-        .child(actions)
 }
 
 #[cfg(test)]

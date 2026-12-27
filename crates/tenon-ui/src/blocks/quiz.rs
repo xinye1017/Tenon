@@ -31,11 +31,7 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
                 Some(surface::badge("你的选择", Tone::Danger, cx)),
             ),
             Some(_) => (theme.background, theme.border, None),
-            None if chosen => (
-                theme.primary.opacity(0.08),
-                theme.primary.opacity(0.4),
-                None,
-            ),
+            None if chosen => (theme.selection, theme.primary, None),
             None => (theme.background, theme.border, None),
         };
         h_flex()
@@ -43,11 +39,22 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
             .px_3()
             .py_2()
             .items_center()
-            .gap_3()
-            .rounded(px(8.))
+            .gap(px(8.))
+            .rounded(px(4.))
             .border_1()
             .border_color(border)
             .bg(bg)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if chosen {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(format!("{:02}", index + 1)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -72,6 +79,8 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
         div()
             .w_full()
             .min_w_0()
+            .text_size(px(15.))
+            .line_height(px(24.))
             .font_weight(FontWeight::MEDIUM)
             .child(quiz.question.clone())
             .into_any_element(),
@@ -93,7 +102,7 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
                 .w_full()
                 .gap_1()
                 .p_3()
-                .rounded(px(8.))
+                .rounded(px(4.))
                 .border_l_4()
                 .border_color(accent)
                 .bg(accent.opacity(0.08))
@@ -123,7 +132,7 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
         handle
             .button("retry")
             .outline()
-            .label("重试")
+            .label("再试一次")
             .on_click(move |_, window, cx| {
                 target.update(|progress| *progress = Progress::default(), window, cx);
             })
@@ -140,7 +149,8 @@ pub(super) fn render(quiz: &Quiz, progress: Progress, handle: &Handle, cx: &App)
     Content {
         status: Some(
             match (submitted, progress.chosen) {
-                (Some(_), _) => "已提交",
+                (Some(index), _) if index == quiz.answer => "回答正确",
+                (Some(_), _) => "查看解析",
                 (None, Some(_)) => "已选择，尚未提交",
                 (None, None) => "请选择一项",
             }

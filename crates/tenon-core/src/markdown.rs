@@ -86,6 +86,8 @@ pub struct Document {
     pub images: HashMap<String, PathBuf>,
     /// 超过 `MAX_FORMATTED_BYTES`，没有解析；`display` 与 `source` 相同。
     pub plain: bool,
+    /// 正文前 24 个不同的笔记双链（目标、已编码地址），供窄栏导航。无需二次解析。
+    pub outgoing: Vec<(String, String)>,
     edits: Vec<Edit>,
 }
 
@@ -181,6 +183,7 @@ impl Document {
             source: &source,
             resolve_image: &resolve_image,
             definitions: HashMap::new(),
+            outgoing: Vec::new(),
             replacements: Vec::new(),
             images: HashMap::new(),
             rejected: HashMap::new(),
@@ -195,6 +198,7 @@ impl Document {
         }
         let Rewriter {
             mut replacements,
+            outgoing,
             images,
             ..
         } = rewriter;
@@ -254,6 +258,7 @@ impl Document {
             display,
             images,
             plain: false,
+            outgoing,
             edits,
         }
     }
@@ -429,6 +434,7 @@ struct Rewriter<'a> {
     source: &'a str,
     resolve_image: &'a dyn Fn(&str) -> ImageResult,
     definitions: HashMap<String, String>,
+    outgoing: Vec<(String, String)>,
     replacements: Vec<(Range<usize>, String)>,
     images: HashMap<String, PathBuf>,
     rejected: HashMap<String, &'static str>,
@@ -534,6 +540,14 @@ impl Rewriter<'_> {
                     Err(reason) => placeholder(reason, file),
                 }
             } else {
+                if self.outgoing.len() < 24
+                    && !file.is_empty()
+                    && target.len() <= 1024
+                    && !is_image(Path::new(file))
+                    && !self.outgoing.iter().any(|(_, known)| known == &url)
+                {
+                    self.outgoing.push((target.to_owned(), url.clone()));
+                }
                 format!("[{}]({url})", escape(label.unwrap_or(target).trim()))
             };
             self.replacements
@@ -752,6 +766,24 @@ mod tests {
         assert_eq!(
             document.display,
             "见 [别名](tenon-wiki:%E7%AC%94%E8%AE%B0%20A#%E6%A0%87%E9%A2%98)，`[[代码]]`\n\n```\n[[代码块]]\n```\n"
+        );
+    }
+
+    #[test]
+    fn outgoing_links_keep_targets_and_exclude_duplicates_code_and_images() {
+        let document =
+            prepare("[[索引|入口]] [[索引]] [[章节#概念]] `[[示例]]` ![[图.png]] [[#本节]]");
+        let targets: Vec<_> = document
+            .outgoing
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(targets, ["索引", "章节#概念"]);
+        assert!(
+            document
+                .outgoing
+                .iter()
+                .all(|(_, url)| document.display.contains(url))
         );
     }
 

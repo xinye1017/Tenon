@@ -1374,19 +1374,21 @@ impl Tenon {
                 this.when(open || has_reader_actions, |this| {
                     this.child(surface::hairline_v(cx))
                 })
-                .child(
-                    Button::new("toggle-playground")
-                        .ghost()
-                        .h(px(28.))
-                        .px(px(8.))
-                        .debug_selector(|| "toggle-playground".into())
-                        .label("试验区")
-                        .tooltip("编辑和预览 Markdown，手动保存")
-                        .selected(self.playground_visible)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_playground(window, cx);
-                        })),
-                )
+                .when(!home, |bar| {
+                    bar.child(
+                        Button::new("toggle-playground")
+                            .ghost()
+                            .h(px(28.))
+                            .px(px(8.))
+                            .debug_selector(|| "toggle-playground".into())
+                            .label("试验区")
+                            .tooltip("编辑和预览 Markdown，手动保存")
+                            .selected(self.playground_visible)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_playground(window, cx);
+                            })),
+                    )
+                })
                 .when(open, |this| {
                     this.child(
                         Button::new("toggle-organizer")
@@ -1402,20 +1404,22 @@ impl Tenon {
                             })),
                     )
                 })
-                .child(surface::hairline_v(cx))
+                .when(!home, |bar| bar.child(surface::hairline_v(cx)))
                 .child(themes::menu_button(&self.themes))
-                .child(
-                    Button::new("open-folder")
-                        .ghost()
-                        .h(px(28.))
-                        .when(self.width < px(1080.), |b| b.w(px(28.)))
-                        .icon(IconName::FolderOpen)
-                        .when(self.width >= px(1080.), |this| this.label("打开文件夹"))
-                        .tooltip("打开文件夹（Ctrl+O）")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.prompt_for_folder(&OpenFolder, window, cx);
-                        })),
-                )
+                .when(!home, |bar| {
+                    bar.child(
+                        Button::new("open-folder")
+                            .ghost()
+                            .h(px(28.))
+                            .when(self.width < px(1080.), |b| b.w(px(28.)))
+                            .icon(IconName::FolderOpen)
+                            .when(self.width >= px(1080.), |this| this.label("打开文件夹"))
+                            .tooltip("打开文件夹（Ctrl+O）")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_for_folder(&OpenFolder, window, cx);
+                            })),
+                    )
+                })
                 .when(open, |this| {
                     this.child(
                         Button::new("toggle-assistant")
@@ -1926,6 +1930,11 @@ impl Tenon {
         session: &Session,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let links = self
+            .reader()
+            .filter(|_| !self.organizing && !self.playground_visible)
+            .map(|reader| reader.read(cx).document().clone())
+            .filter(|doc| !doc.outgoing.is_empty());
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -1939,16 +1948,19 @@ impl Tenon {
                     .gap_2()
                     .items_center()
                     .justify_between()
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .child(
+                        Icon::new(IconName::FolderOpen)
+                            .with_size(px(16.))
+                            .text_color(theme.muted_foreground),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
+                            .text_color(theme.foreground)
                             .child(session.workspace.name()),
                     )
                     .child(
@@ -1967,9 +1979,73 @@ impl Tenon {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .py_1p5()
+                    .py(px(4.))
                     .child(session.tree.clone()),
             )
+            .when_some(links, |tree, doc| {
+                tree.child(
+                    v_flex()
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .p_2()
+                        .gap_1()
+                        .child(
+                            div()
+                                .px_1()
+                                .text_size(px(12.))
+                                .text_color(theme.muted_foreground)
+                                .child("本文链接"),
+                        )
+                        .child(
+                            v_flex()
+                                .id("outgoing")
+                                .max_h(px(112.))
+                                .overflow_y_scroll()
+                                .children(doc.outgoing.iter().enumerate().map(
+                                    |(i, (name, url))| {
+                                        let target: SharedString = url.clone().into();
+                                        h_flex()
+                                            .id(("outgoing", i))
+                                            .h(px(28.))
+                                            .flex_none()
+                                            .w_full()
+                                            .gap(px(8.))
+                                            .px_1()
+                                            .rounded(px(4.))
+                                            .cursor_pointer()
+                                            .debug_selector(move || format!("outgoing-{i}"))
+                                            .focusable()
+                                            .tab_stop(true)
+                                            .border_1()
+                                            .border_color(transparent_black())
+                                            .focus_visible(|s| s.border_color(theme.ring))
+                                            .hover(|s| s.bg(theme.list_hover))
+                                            .active(|s| s.bg(theme.secondary_active))
+                                            .child(
+                                                Icon::new(LucideName::Link)
+                                                    .small()
+                                                    .text_color(theme.primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(13.))
+                                                    .child(name.clone()),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_link(
+                                                    target.clone(),
+                                                    window.modifiers().control,
+                                                    cx,
+                                                );
+                                            }))
+                                    },
+                                )),
+                        ),
+                )
+            })
     }
 }
 

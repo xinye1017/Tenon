@@ -34,11 +34,15 @@ function Invoke-TenonCargo {
 Invoke-TenonCargo test --locked -p tenon-core theme::tests
 Invoke-TenonCargo test --locked -p tenon-core settings::tests
 Invoke-TenonCargo test --locked -p tenon-desktop grid_accounts_for_padding_and_gutters
+Invoke-TenonCargo test --locked -p tenon-core outgoing_links_keep_targets_and_exclude_duplicates_code_and_images
+Invoke-TenonCargo test --locked -p tenon-desktop samples_are_valid_interactive_documents
+Invoke-TenonCargo test --locked -p tenon-ui reference_changes_are_absolute_and_safe_at_zero
+Invoke-TenonCargo test --locked -p tenon-ui full_panel_selects_all_sixteen_rows
 Invoke-TenonCargo build --locked -p tenon-desktop
 $exe = (Resolve-Path '.\target\debug\tenon-desktop.exe').Path
 ```
 
-预期分别运行 6 个主题、3 个设置和 1 个网格测试。查看各组的 test result，确保没有失败，也没有因筛选条件拼错而全部跳过。最后应生成桌面调试程序。
+预期分别运行 6 个主题、3 个设置、1 个网格测试，以及本文链接、示例解析、样本差值、清单全选各 1 项。查看各组的 test result，确保没有失败，也没有因筛选条件拼错而全部跳过。最后应生成桌面调试程序。
 
 ## 3. 启动独立样本
 
@@ -96,6 +100,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\open-sample.ps
 ```
 
 将 Width 改为 975、1199、1200 可复测列数和标签栏边界。以脚本输出的 client 和 dpi 为准。每次运行前退出上一实例。
+
+### 智能文档与本文链接
+
+原生窗口参考图（Linux，逻辑缩放 100%）　[周五与周一对照](images/workbench/Tenon-chart.png) · [阅读计划](images/workbench/Tenon-panel.png) · [窄窗口](images/workbench/Tenon-compact.png) · [本文链接](images/workbench/Tenon-reader.png)。Windows 字体度量可能不同，按下表核对行为与布局。
+
+从样本库回到主页，在收件箱上方展开「智能文档示例」。如果看不到入口，确认隔离目录的 data/settings.toml 没有设置 `interactive_blocks = false`，然后重启。首次启动且没有最近记录或自定义主页时，示例默认展开。以下步骤在示例数据上运行，无需登录 AI 服务。
+
+| 编号 | 操作 | 通过条件 |
+|---|---|---|
+| B01 | 专注趋势中固定周一，点击周五，再拖动滑块 | 周五为 155 分钟，相比周一增加 75 分钟。切换样本时保留对照，能回到周一、取消对照 |
+| B02 | 选择阅读计划，勾选信息结构，点击全选、重置 | 剩余页数为 80 → 62 → 0 → 80，分段条和行颜色同步。切回专注趋势保留本次选择 |
+| B03 | 在算法推演中点第 3 步，再用左右键切换 | 数字 19 所在格和下标 4 对应。方向键和上一步、下一步按钮同步 |
+| B04 | 方案对照中勾选仅看差异 | 存储行隐藏，保留两项差异。取消后恢复三行 |
+| B05 | 随堂自测选文档目录，提交，再试一次 | 提交前不标注答案，提交后显示正确项与原因，重试清除选择。查看源码和编辑入口标出含答案 |
+| B06 | 点击在试验区编辑，修改样本数值，再尝试用另一示例替换 | 修改能预览，未保存草稿出现替换确认，取消后原文保留 |
+| B07 | 打开滑动窗口.md，查看左栏底部本文链接，点击双指针 | 打开双指针.md。返回后 Ctrl+点击可在新标签打开。代码中的双括号和图片不进入列表 |
+
+本文链接显示当前 Markdown 中指向其他笔记的前 24 个不同双链目标，不是全库反向链接。示例选择仅保存在当前窗口，不修改笔记。
 
 ## 5. 完整检查与可选打包
 
