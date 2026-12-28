@@ -507,6 +507,71 @@ input[type="range"].tenon-range::-webkit-slider-thumb:hover {
   transform: scale(1.12);
 }
 
+/* Integrated frameless titlebar (Tauri v2 Windows) */
+*[data-tauri-drag-region] {
+  app-region: drag;
+}
+
+header button,
+header a,
+header input,
+header select,
+header [role="menu"] {
+  app-region: no-drag;
+}
+
+.tenon-win-controls {
+  display: inline-flex;
+  align-items: stretch;
+  align-self: stretch;
+  flex-shrink: 0;
+  margin-left: 8px;
+  app-region: no-drag;
+}
+
+.tenon-win-btn {
+  width: 46px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--tenon-fg);
+  transition: background-color 110ms ease, color 110ms ease, opacity 110ms ease;
+}
+
+.tenon-win-btn:hover {
+  background: var(--tenon-surface-hover);
+}
+
+.tenon-win-btn:active {
+  background: color-mix(in oklab, var(--tenon-fg) 10%, transparent);
+}
+
+.tenon-win-btn:focus-visible {
+  outline: 2px solid var(--tenon-accent);
+  outline-offset: -2px;
+}
+
+.tenon-win-btn-close:hover {
+  background: #c42b1c;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+
+.tenon-win-btn-close:active {
+  background: #a52418;
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+
+header[data-window-focused="false"] .tenon-header-dim {
+  opacity: 0.56;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
