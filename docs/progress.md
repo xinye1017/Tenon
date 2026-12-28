@@ -122,6 +122,25 @@
   - 若需推进 M-D，按 [ADR 0012](adr/0012-intent-realignment.md) 第 4 节授权边界直接接入高置信自动归档执行器、要点提取与自定义 Provider；
   - PR #68（GPUI 组件属性编辑）仍保持挂起未改动。
 
+## Windows 11 真机首测与修复（2026-12-28）
+
+环境：Windows 11 Pro 26300 / WebView2 Runtime `159.0.4402.78` / Ryzen 9 6900HX（8C/16T）/ 15.3 GiB RAM / 笔记库 124 篇 Markdown（138 MiB 含附件）。
+
+- **发现并修复的问题**：
+  1. **阻塞级 bug（Release 包加载 `devUrl`）**：`scripts/package.ps1` 直接调用 `cargo build --release --locked -p tenon-desktop -p tenon-cli`，未启用 `tauri/custom-protocol`（`tauri-macros` 将 `dev` 定义为 `cfg!(not(feature = "custom-protocol"))`，`tauri-codegen` 因此跳过内嵌 `../dist` 并连接 `http://localhost:5173`）。**修复**：在 `apps/desktop/src-tauri/Cargo.toml` 增加 `default = ["custom-protocol"]` 与 `custom-protocol = ["tauri/custom-protocol"]`（使用 Vite HMR 调试时传 `--no-default-features`），并在 `scripts/package.ps1` 中校验 `apps/desktop/dist/index.html` 存在。
+  2. **`scripts/package.ps1` UTF-8 解析报错**：Windows PowerShell 5.1/7 下 `cargo metadata | ConvertFrom-Json` 因中文 `description` 编码解析失败。**修复**：设置 UTF-8 无 BOM 的 `[Console]::OutputEncoding` / `$OutputEncoding`，并改为直接按 UTF-8 读取 `Cargo.toml` 的 `[workspace.package].version`。
+  3. **全文检索缓存重载偏慢（166.3 ms / 124 篇 / 2.16 MiB）**：原 `FulltextIndex::rebuild_postings` 在每次 `open()` 时为每个 token 分配临时 `String`、构造 `Vec<String>` 并克隆进每篇文档的 `HashSet<String>`。**修复**：改为 `for_each_token` 复用缓冲 + 按单调递增 `doc_id` 直接 `list.last() != Some(&doc_id)` 去重，仅在词元首次出现时分配 `String`。
+- **本次真机实测数据（注意：UI 数据系在 Vite 5173 可用状态下取得，纯净独立 Release 包待重测）**：
+  - 冷启动→窗口标题出现：`89–98 ms`（旧 GPUI VM `197 ms`）
+  - 空工作区主页私有内存（15–30 s）：`226.5–230.6 MiB`（主进程 `14.8 MiB` + 6 个 WebView2 约 `212 MiB`；旧 GPUI `30.3 MiB`）
+  - 主页空闲 CPU（30 s，单核归一化）：`0.623%`（预算 `≤ 0.5%`，旧 GPUI 真机 `1.17–1.72%`）
+  - 全文检索（124 篇，修复前）：首次建索引 `178.0 ms`、首次「算法」`6.26 ms`、二次「网络」`14.09 ms`、缓存重载 `166.3 ms`、增量重扫 `5.68 ms`、缓存大小 `2.16 MiB`
+  - 核心层基准（`--release -- --ignored --nocapture`）：501 篇预览/移动/登记/撤销预览/撤销 `369.5 ms / 1.794 s / 17.2 ms / 623.2 ms / 1.927 s`；1 万篇首次扫描/判断/改一篇重扫/100 篇计划 `2.954 s / 52.9 ms / 1.637 s / 1.717 s`；改一篇更新 `1.589 ms`；文件名检索 `0.53–1.24 ms`
+- **待重测 / NOT RUN**：
+  - 修复 `custom-protocol` 后的纯净独立 Release 包启动、内存、空闲 CPU；
+  - 修复 `rebuild_postings` 后的全文索引缓存重载耗时；
+  - 大文档滚动帧率、中文 IME 选词、拖拽收藏、系统托盘与 `Ctrl+Alt+Space`、多 DPI / 三套主题真机目视（因桌面当时有其他前台窗口中断了模拟输入，未测）。
+
 ## Tauri v2 迁移（2026-12-28）
 
 依据：[ADR 0011](adr/0011-tauri-stack.md)（取代 [ADR 0001](adr/0001-native-stack.md)）及《Tenon Tauri 迁移评估（2026-12-28）》。直接替换并移除 GPUI 层，删除试验区（`playground`）与桌面端 Agent 写盘 UI 入口（`playground/writer.rs`），其余能力全量迁移至 Tauri v2 + React/TypeScript/Tailwind/CodeMirror 6。PR #68（`feat/07b-4-acceptance`，GPUI 组件属性编辑）挂起待用户决定。

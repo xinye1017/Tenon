@@ -1,5 +1,8 @@
 # Build the portable Windows x64 package: dist/tenon-<version>-windows-x64.zip
 $ErrorActionPreference = "Stop"
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 $root = Split-Path $PSScriptRoot
 Set-Location $root
 
@@ -8,11 +11,19 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 npm --prefix apps/desktop run build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+if (-not (Test-Path (Join-Path $root "apps/desktop/dist/index.html"))) {
+    throw "apps/desktop/dist/index.html is missing after frontend build."
+}
+
 cargo build --release --locked -p tenon-desktop -p tenon-cli
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
-    Where-Object name -eq "tenon-desktop" | Select-Object -ExpandProperty version
+$cargoToml = [IO.File]::ReadAllText((Join-Path $root "Cargo.toml"), $utf8NoBom)
+if ($cargoToml -match '(?ms)^\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"') {
+    $version = $Matches[1]
+} else {
+    throw "Could not read workspace.package.version from Cargo.toml."
+}
 $name = "tenon-$version-windows-x64"
 $package = Join-Path $root "dist/$name"
 if (Test-Path $package) { Remove-Item $package -Recurse -Force }

@@ -14,6 +14,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "tenon-desktop"
 path = "src/main.rs"
 
+[features]
+# 默认启用 custom-protocol，确保 `cargo build --release` / `cargo run --release` 内嵌
+# `apps/desktop/dist` 而非连接 `http://localhost:5173`；使用 Vite HMR 调试时传 `--no-default-features`。
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true

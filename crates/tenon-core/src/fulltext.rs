@@ -228,36 +228,37 @@ impl FulltextIndex {
     fn rebuild_postings(&mut self) {
         self.doc_keys.clear();
         self.postings.clear();
+        let mut word = String::with_capacity(64);
+        let mut cjk = Vec::with_capacity(64);
+        let mut bigram = String::with_capacity(8);
+
         for (idx, (key, doc)) in self.docs.iter().enumerate() {
             let doc_id = idx as u32;
             self.doc_keys.push(key.clone());
-            let mut seen_tokens = HashSet::new();
-            let fields = [
+
+            let mut add = |token: &str| {
+                if let Some(list) = self.postings.get_mut(token) {
+                    if list.last().copied() != Some(doc_id) {
+                        list.push(doc_id);
+                    }
+                } else {
+                    self.postings.insert(token.to_owned(), vec![doc_id]);
+                }
+            };
+
+            for field in [
                 doc.title.as_str(),
                 doc.name.as_str(),
                 doc.relative.as_str(),
                 doc.body.as_str(),
-            ];
-            for field in fields {
-                for token in tokenize(field) {
-                    if seen_tokens.insert(token.clone()) {
-                        self.postings.entry(token).or_default().push(doc_id);
-                    }
-                }
+            ] {
+                for_each_token(field, &mut word, &mut cjk, &mut bigram, &mut add);
             }
             for h in &doc.headings {
-                for token in tokenize(h) {
-                    if seen_tokens.insert(token.clone()) {
-                        self.postings.entry(token).or_default().push(doc_id);
-                    }
-                }
+                for_each_token(h, &mut word, &mut cjk, &mut bigram, &mut add);
             }
             for t in &doc.tags {
-                for token in tokenize(t) {
-                    if seen_tokens.insert(token.clone()) {
-                        self.postings.entry(token).or_default().push(doc_id);
-                    }
-                }
+                for_each_token(t, &mut word, &mut cjk, &mut bigram, &mut add);
             }
         }
     }
@@ -425,25 +426,33 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
-fn tokenize(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut word = String::new();
-    let mut cjk = Vec::new();
+fn for_each_token(
+    text: &str,
+    word: &mut String,
+    cjk: &mut Vec<char>,
+    bigram: &mut String,
+    emit: &mut impl FnMut(&str),
+) {
+    word.clear();
+    cjk.clear();
 
-    let flush_word = |word: &mut String, out: &mut Vec<String>| {
+    let flush_word = |word: &mut String, emit: &mut dyn FnMut(&str)| {
         if !word.is_empty() {
-            out.push(std::mem::take(word));
+            emit(word.as_str());
+            word.clear();
         }
     };
-    let flush_cjk = |cjk: &mut Vec<char>, out: &mut Vec<String>| {
+    let flush_cjk = |cjk: &mut Vec<char>, bigram: &mut String, emit: &mut dyn FnMut(&str)| {
         if cjk.len() == 1 {
-            out.push(cjk[0].to_string());
+            bigram.clear();
+            bigram.push(cjk[0]);
+            emit(bigram.as_str());
         } else if cjk.len() >= 2 {
             for pair in cjk.windows(2) {
-                let mut bg = String::with_capacity(8);
-                bg.push(pair[0]);
-                bg.push(pair[1]);
-                out.push(bg);
+                bigram.clear();
+                bigram.push(pair[0]);
+                bigram.push(pair[1]);
+                emit(bigram.as_str());
             }
         }
         cjk.clear();
@@ -451,20 +460,30 @@ fn tokenize(text: &str) -> Vec<String> {
 
     for ch in text.chars() {
         if is_cjk(ch) {
-            flush_word(&mut word, &mut tokens);
+            flush_word(word, emit);
             cjk.push(ch);
         } else if ch.is_alphanumeric() {
-            flush_cjk(&mut cjk, &mut tokens);
+            flush_cjk(cjk, bigram, emit);
             for lc in ch.to_lowercase() {
                 word.push(lc);
             }
         } else {
-            flush_word(&mut word, &mut tokens);
-            flush_cjk(&mut cjk, &mut tokens);
+            flush_word(word, emit);
+            flush_cjk(cjk, bigram, emit);
         }
     }
-    flush_word(&mut word, &mut tokens);
-    flush_cjk(&mut cjk, &mut tokens);
+    flush_word(word, emit);
+    flush_cjk(cjk, bigram, emit);
+}
+
+fn tokenize(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    let mut cjk = Vec::new();
+    let mut bigram = String::with_capacity(8);
+    for_each_token(text, &mut word, &mut cjk, &mut bigram, &mut |tok| {
+        tokens.push(tok.to_owned());
+    });
     tokens
 }
 
