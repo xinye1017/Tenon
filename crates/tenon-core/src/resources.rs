@@ -4,7 +4,7 @@ use std::{
 };
 
 /// 随程序分发的全部 Skill。
-pub const SKILLS: &[&str] = &["tenon-markdown", "tenon-organize"];
+pub const SKILLS: &[&str] = &["tenon-markdown", "tenon-organize", "tenon-project"];
 
 /// Agent 会话使用的 Markdown Skill。
 pub fn skill_directory() -> Option<PathBuf> {

@@ -2,49 +2,36 @@ import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
-  Columns2,
   Copy,
-  Eye,
-  History,
+  FolderInput,
   ListTree,
   MessageSquarePlus,
-  Pencil,
-  Save,
   Search,
   X,
 } from "lucide-react";
-import type { DocumentModel, TabItem } from "../types";
+import type { TabItem } from "../types";
 import { copyToClipboard } from "../api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
-import { MarkdownEditor } from "./MarkdownEditor";
 
 export function ReaderView({
   tab,
-  previewModel,
   findOpen,
   onToggleFind,
   tocOpen,
   onToggleToc,
   onLinkClick,
-  onModeChange,
-  onDraftChange,
-  onSave,
-  onRestorePrevious,
   onQuoteSelection,
+  onRevealPath,
   onNotify,
 }: {
   tab: TabItem;
-  previewModel: DocumentModel | null;
   findOpen: boolean;
   onToggleFind: (open: boolean) => void;
   tocOpen: boolean;
   onToggleToc: () => void;
   onLinkClick: (url: string) => void;
-  onModeChange: (mode: TabItem["mode"]) => void;
-  onDraftChange: (draft: string) => void;
-  onSave: () => void;
-  onRestorePrevious: () => void;
   onQuoteSelection: (selection: string) => void;
+  onRevealPath: (path: string) => void;
   onNotify: (msg: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -59,7 +46,7 @@ export function ReaderView({
     y: number;
   } | null>(null);
 
-  const model = tab.mode === "split" && previewModel ? previewModel : tab.doc.model;
+  const model = tab.doc.model;
 
   useEffect(() => {
     if (findOpen) {
@@ -75,8 +62,7 @@ export function ReaderView({
       setMatchCount(0);
       return;
     }
-    const source = tab.mode === "read" ? model.source : tab.draft;
-    const lowerSource = source.toLowerCase();
+    const lowerSource = model.source.toLowerCase();
     const lowerQ = findQuery.toLowerCase();
     let count = 0;
     let pos = 0;
@@ -86,12 +72,12 @@ export function ReaderView({
     }
     setMatchCount(count);
     setActiveMatch(count > 0 ? 1 : 0);
-  }, [findQuery, composing, model.source, tab.draft, tab.mode]);
+  }, [findQuery, composing, model.source]);
 
   const handleMouseUp = () => {
     const sel = window.getSelection();
     const text = sel?.toString().trim();
-    if (!text || !sel || sel.rangeCount === 0 || tab.mode === "edit") {
+    if (!text || !sel || sel.rangeCount === 0) {
       setSelectionBar(null);
       return;
     }
@@ -129,7 +115,7 @@ export function ReaderView({
 
   return (
     <div className="h-full flex flex-col overflow-hidden relative">
-      {/* Compact document mode & action strip */}
+      {/* Minimal read-only document action strip (ADR 0012) */}
       <div
         className="h-9 px-4 shrink-0 border-b flex items-center justify-between gap-3"
         style={{
@@ -137,80 +123,23 @@ export function ReaderView({
           background: "var(--tenon-bg)",
         }}
       >
-        <div className="flex items-center gap-1 min-w-0">
-          {tab.doc.can_edit && (
-            <div
-              className="inline-flex items-center p-0.5 rounded-lg border"
-              style={{
-                borderColor: "var(--tenon-border-subtle)",
-                background: "var(--tenon-panel)",
-              }}
-            >
-              {(
-                [
-                  ["read", "阅读", Eye],
-                  ["split", "分栏", Columns2],
-                  ["edit", "源码", Pencil],
-                ] as const
-              ).map(([m, label, Icon]) => {
-                const active = tab.mode === m;
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => onModeChange(m)}
-                    className="inline-flex items-center gap-1 px-2 h-6 rounded-md text-[12px] font-medium transition-colors"
-                    style={{
-                      background: active ? "var(--tenon-bg)" : "transparent",
-                      color: active ? "var(--tenon-fg)" : "var(--tenon-muted)",
-                      boxShadow: active ? "var(--tenon-shadow-sm)" : "none",
-                    }}
-                  >
-                    <Icon size={12} />
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {tab.dirty && (
-            <span
-              className="ml-2 text-[11.5px] font-medium px-2 py-0.5 rounded-full"
-              style={{
-                color: "var(--tenon-warning)",
-                background: "color-mix(in oklab, var(--tenon-warning) 12%, var(--tenon-bg))",
-              }}
-            >
-              未保存
-            </span>
-          )}
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[12px] truncate" style={{ color: "var(--tenon-muted)" }}>
+            只读阅读 · 如需修改请使用外部编辑器或 Agent
+          </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {tab.mode !== "read" && (
-            <>
-              <button
-                type="button"
-                className="tenon-btn tenon-btn-outline"
-                style={{ height: 26, fontSize: 12 }}
-                onClick={onRestorePrevious}
-                title="将上一个保存版本载入草稿（不会自动覆盖磁盘）"
-              >
-                <History size={12.5} />
-                恢复上一版
-              </button>
-              <button
-                type="button"
-                className="tenon-btn tenon-btn-primary"
-                style={{ height: 26, fontSize: 12 }}
-                disabled={!tab.dirty}
-                onClick={onSave}
-              >
-                <Save size={12.5} />
-                保存
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            className="tenon-btn"
+            style={{ height: 26, fontSize: 12 }}
+            onClick={() => onRevealPath(tab.path)}
+            title="在文件管理器中定位该文件"
+          >
+            <FolderInput size={13} />
+            在文件夹中显示
+          </button>
           <button
             type="button"
             className="tenon-btn tenon-btn-icon"
@@ -261,7 +190,9 @@ export function ReaderView({
             onKeyDown={(e) => {
               if (e.key === "Escape") onToggleFind(false);
               if (e.key === "Enter" && matchCount > 0) {
-                setActiveMatch((m) => (e.shiftKey ? (m > 1 ? m - 1 : matchCount) : m < matchCount ? m + 1 : 1));
+                setActiveMatch((m) =>
+                  e.shiftKey ? (m > 1 ? m - 1 : matchCount) : m < matchCount ? m + 1 : 1,
+                );
               }
             }}
           />
@@ -304,49 +235,15 @@ export function ReaderView({
         </div>
       )}
 
-      {/* Main content area */}
+      {/* Main read-only content area */}
       <div className="flex-1 flex overflow-hidden min-h-0">
-        {tab.mode === "edit" && (
-          <div className="flex-1 min-w-0 h-full overflow-hidden">
-            <MarkdownEditor
-              value={tab.draft}
-              onChange={onDraftChange}
-              onSave={onSave}
-            />
-          </div>
-        )}
-
-        {tab.mode === "split" && (
-          <div className="flex-1 flex min-w-0 h-full overflow-hidden">
-            <div
-              className="w-1/2 h-full border-r overflow-hidden"
-              style={{ borderColor: "var(--tenon-border-subtle)" }}
-            >
-              <MarkdownEditor
-                value={tab.draft}
-                onChange={onDraftChange}
-                onSave={onSave}
-              />
-            </div>
-            <div
-              ref={scrollRef}
-              onMouseUp={handleMouseUp}
-              className="w-1/2 h-full tenon-scroll px-8 py-8"
-            >
-              <MarkdownRenderer model={model} onLinkClick={onLinkClick} />
-            </div>
-          </div>
-        )}
-
-        {tab.mode === "read" && (
-          <div
-            ref={scrollRef}
-            onMouseUp={handleMouseUp}
-            className="flex-1 min-w-0 h-full tenon-scroll px-8 md:px-12 py-9"
-          >
-            <MarkdownRenderer model={model} onLinkClick={onLinkClick} />
-          </div>
-        )}
+        <div
+          ref={scrollRef}
+          onMouseUp={handleMouseUp}
+          className="flex-1 min-w-0 h-full tenon-scroll px-8 md:px-12 py-9"
+        >
+          <MarkdownRenderer model={model} onLinkClick={onLinkClick} />
+        </div>
 
         {/* Right Outline / TOC */}
         {tocOpen && model.headings.length > 0 && (

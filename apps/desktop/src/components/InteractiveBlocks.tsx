@@ -14,7 +14,6 @@ import type {
   CompareComponent,
   ExplorerComponent,
   InteractiveComponent,
-  PanelComponent,
   QuizComponent,
   StepperComponent,
 } from "../types";
@@ -520,69 +519,6 @@ function QuizView({ data, raw }: { data: QuizComponent; raw: string }) {
   );
 }
 
-function PanelView({ data, raw }: { data: PanelComponent; raw: string }) {
-  const [mask, setMask] = useState(0);
-
-  const toggle = (i: number) => setMask((m) => m ^ (1 << i));
-
-  let summary = "";
-  const selectedRows = data.rows.filter((_, i) => (mask & (1 << i)) !== 0);
-  const selectedSum = selectedRows.reduce((acc, r) => acc + r.value, 0);
-  const totalSum = data.rows.reduce((acc, r) => acc + r.value, 0);
-  if (data.expression === "sum") {
-    summary = `已选合计 ${selectedSum}`;
-  } else if (data.expression === "remaining") {
-    summary = `剩余合计 ${totalSum - selectedSum}`;
-  } else {
-    summary = `已选 ${selectedRows.length} / ${data.rows.length}`;
-  }
-
-  return (
-    <BlockShell title={data.title} badge="数据面板" raw={raw}>
-      <div className="flex items-center justify-between mb-3 pb-2 border-b" style={{ borderColor: "var(--tenon-border-subtle)" }}>
-        <span className="text-[14px] font-semibold tabular-nums" style={{ color: "var(--tenon-accent)" }}>
-          {summary}
-        </span>
-        <button
-          type="button"
-          className="tenon-btn"
-          style={{ height: 26, fontSize: 12 }}
-          onClick={() => setMask(0)}
-          disabled={mask === 0}
-        >
-          清空勾选
-        </button>
-      </div>
-      <div
-        className="grid gap-2"
-        style={{
-          gridTemplateColumns: data.columns === 2 ? "repeat(2, minmax(0, 1fr))" : "1fr",
-        }}
-      >
-        {data.rows.map((row, i) => {
-          const checked = (mask & (1 << i)) !== 0;
-          return (
-            <label
-              key={row.label}
-              className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border cursor-pointer transition-colors"
-              style={{
-                borderColor: checked ? "var(--tenon-accent-border)" : "var(--tenon-border)",
-                background: checked ? "var(--tenon-accent-soft)" : "var(--tenon-bg)",
-              }}
-            >
-              <span className="inline-flex items-center gap-2 min-w-0 text-[13.5px]">
-                <input type="checkbox" checked={checked} onChange={() => toggle(i)} />
-                <span className="truncate">{row.label}</span>
-              </span>
-              <span className="tenon-badge tabular-nums shrink-0">{row.value}</span>
-            </label>
-          );
-        })}
-      </div>
-    </BlockShell>
-  );
-}
-
 export function InteractiveBlockView({
   raw,
   kindLabel,
@@ -631,7 +567,26 @@ export function InteractiveBlockView({
       return <StepperView data={component} raw={raw} />;
     case "quiz":
       return <QuizView data={component} raw={raw} />;
-    case "panel":
-      return <PanelView data={component} raw={raw} />;
+    default:
+      return (
+        <section
+          className="my-5 rounded-xl border p-4"
+          style={{
+            borderColor: "var(--tenon-border)",
+            background: "var(--tenon-panel)",
+          }}
+        >
+          <div className="flex items-center gap-2 text-[13px] font-semibold mb-2" style={{ color: "var(--tenon-muted)" }}>
+            <AlertTriangle size={14} />
+            当前版本不再渲染该交互块，以下保留原文源码
+          </div>
+          <pre
+            className="tenon-scroll text-[12px] rounded-lg p-3"
+            style={{ background: "var(--tenon-code-bg)", maxHeight: 220 }}
+          >
+            <code>{raw}</code>
+          </pre>
+        </section>
+      );
   }
 }

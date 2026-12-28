@@ -51,6 +51,7 @@ export function OrganizeView({
   onNotify: (msg: string) => void;
 }) {
   const [tab, setTab] = useState<OrgTab>("notes");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [learnChecked, setLearnChecked] = useState(true);
   const [learnReason, setLearnReason] = useState("");
   const [selectedCollection, setSelectedCollection] = useState<string | null>(null);
@@ -134,77 +135,113 @@ export function OrganizeView({
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Sub-header with segmented capsule navigation */}
+      {/* Sub-header: calm exception-queue default with optional advanced drawer */}
       <div
-        className="px-6 h-12 shrink-0 border-b flex flex-wrap items-center justify-between gap-3"
+        className="px-6 min-h-12 py-2 shrink-0 border-b flex flex-wrap items-center justify-between gap-3"
         style={{ borderColor: "var(--tenon-border-subtle)" }}
       >
         <div className="flex items-center gap-3 min-w-0">
           <h1 className="text-[16px] font-semibold" style={{ margin: 0 }}>
-            知识整理
+            异常队列
           </h1>
           <span className="text-[12px] hidden sm:inline truncate" style={{ color: "var(--tenon-muted)" }}>
-            确认归类只保存在本机应用数据中，不会自动移动文件
+            低置信或冲突项在此等待人工确认 · 自动归档执行器将在 M-D 阶段接入
           </span>
         </div>
 
-        <nav
-          className="inline-flex items-center p-0.5 rounded-lg border shrink-0"
-          style={{
-            borderColor: "var(--tenon-border-subtle)",
-            background: "var(--tenon-panel)",
-          }}
-          aria-label="整理功能分区"
-        >
-          {(
-            [
-              ["notes", "笔记"],
-              ["collections", "集合"],
-              ["rules", "规则"],
-              ["plan", "计划"],
-              ["scope", "范围"],
-            ] as [OrgTab, string][]
-          ).map(([id, label]) => {
-            const active = tab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className="px-3 h-7 rounded-md text-[12.5px] font-medium transition-colors"
-                style={{
-                  background: active ? "var(--tenon-bg)" : "transparent",
-                  color: active ? "var(--tenon-fg)" : "var(--tenon-muted)",
-                  boxShadow: active ? "var(--tenon-shadow-sm)" : "none",
-                }}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </nav>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {showAdvanced && (
+            <nav
+              className="inline-flex items-center p-0.5 rounded-lg border shrink-0"
+              style={{
+                borderColor: "var(--tenon-border-subtle)",
+                background: "var(--tenon-panel)",
+              }}
+              aria-label="整理高级分区"
+            >
+              {(
+                [
+                  ["notes", "队列"],
+                  ["collections", "集合"],
+                  ["rules", "规则"],
+                  ["plan", "移动计划"],
+                  ["scope", "范围"],
+                ] as [OrgTab, string][]
+              ).map(([id, label]) => {
+                const active = tab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setTab(id)}
+                    className="px-2.5 h-7 rounded-md text-[12px] font-medium transition-colors"
+                    style={{
+                      background: active ? "var(--tenon-bg)" : "transparent",
+                      color: active ? "var(--tenon-fg)" : "var(--tenon-muted)",
+                      boxShadow: active ? "var(--tenon-shadow-sm)" : "none",
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
+          <button
+            type="button"
+            className="tenon-btn tenon-btn-outline"
+            style={{ height: 28, fontSize: 12 }}
+            onClick={() => {
+              if (showAdvanced) {
+                setShowAdvanced(false);
+                setTab("notes");
+              } else {
+                setShowAdvanced(true);
+              }
+            }}
+          >
+            {showAdvanced ? "收起高级设置" : "展开规则 / 计划 / 范围"}
+          </button>
+        </div>
       </div>
 
       {/* Main scroll area */}
       <div className="flex-1 tenon-scroll px-6 py-6">
         <div className="mx-auto" style={{ maxWidth: 900 }}>
+          <div
+            className="mb-5 px-4 py-2.5 rounded-xl border text-[12.5px] flex flex-wrap items-center justify-between gap-2"
+            style={{
+              borderColor: "var(--tenon-accent-border)",
+              background: "var(--tenon-accent-soft)",
+              color: "var(--tenon-fg)",
+            }}
+          >
+            <span>
+              分级自动归档政策已获授权（ADR 0012）：后续 M-D 阶段将支持高置信度自动归类与可撤销移动；当前版本仅记录确认结果，低置信项与冲突项汇总在下方异常队列。
+            </span>
+            <span className="tenon-badge shrink-0">M-D 待实现</span>
+          </div>
+
           {!snapshot.ready && tab !== "scope" && (
             <div
               className="tenon-card p-6 mb-6 flex items-center justify-between gap-4"
               style={{ borderColor: "var(--tenon-accent-border)" }}
             >
               <div>
-                <div className="text-[15px] font-semibold">请先选择整理范围</div>
+                <div className="text-[15px] font-semibold">尚未指定整理范围</div>
                 <p className="text-[13px] mt-1 mb-0" style={{ color: "var(--tenon-muted)" }}>
-                  指定来源文件夹与候选目标后，Tenon 才会读取范围内笔记生成建议。
+                  展开高级设置并选择来源文件夹与目标类别后，异常队列将自动显示需判断的笔记。
                 </p>
               </div>
               <button
                 type="button"
                 className="tenon-btn tenon-btn-primary"
-                onClick={() => setTab("scope")}
+                onClick={() => {
+                  setShowAdvanced(true);
+                  setTab("scope");
+                }}
               >
-                去配置范围
+                配置范围
               </button>
             </div>
           )}
@@ -223,16 +260,16 @@ export function OrganizeView({
             </div>
           )}
 
-          {/* TAB: NOTES */}
+          {/* TAB: NOTES (Exception queue default) */}
           {tab === "notes" && snapshot.ready && (
             <div className="flex flex-col gap-6">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-[13px] tabular-nums" style={{ color: "var(--tenon-muted)" }}>
                   <span>共 {snapshot.notes.length} 篇</span>
                   <span>·</span>
-                  <span>有建议 {suggestedNotes.length}</span>
+                  <span>待复核建议 {suggestedNotes.length}</span>
                   <span>·</span>
-                  <span>待判断 {pendingNotes.length}</span>
+                  <span>异常待判 {pendingNotes.length}</span>
                   <span>·</span>
                   <span>已确认 {decidedNotes.length}</span>
                 </div>

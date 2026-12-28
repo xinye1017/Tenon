@@ -177,8 +177,8 @@ pub fn open_workspace(
     {
         let mut guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
         guard.allowed_images.clear();
-        guard.open_targets.clear();
         guard.finder_cache.clear();
+        guard.fulltext_index = None;
         guard.workspace = Some(workspace);
         guard.file_tree = Some(tree);
         guard.watcher = None;
@@ -263,8 +263,8 @@ pub fn close_workspace(state: State<'_, SharedState>) -> Result<(), String> {
     guard.workspace = None;
     guard.file_tree = None;
     guard.allowed_images.clear();
-    guard.open_targets.clear();
     guard.finder_cache.clear();
+    guard.fulltext_index = None;
     Ok(())
 }
 

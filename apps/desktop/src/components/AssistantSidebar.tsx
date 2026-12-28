@@ -8,6 +8,7 @@ import {
   History,
   Lock,
   Plus,
+  Search,
   Send,
   ShieldAlert,
   Sparkles,
@@ -35,6 +36,7 @@ export function AssistantSidebar({
   onToggleQuoteDoc,
   onRemoveQuote,
   onClearQuotes,
+  onAttachVaultSearch,
   onSend,
   onCancel,
   onRespondApproval,
@@ -53,6 +55,7 @@ export function AssistantSidebar({
   onToggleQuoteDoc: (id: string) => void;
   onRemoveQuote: (id: string) => void;
   onClearQuotes: () => void;
+  onAttachVaultSearch: (query: string) => Promise<void>;
   onSend: (prompt: string, workspaceAccess: boolean) => void;
   onCancel: () => void;
   onRespondApproval: (approve: boolean) => void;
@@ -63,23 +66,15 @@ export function AssistantSidebar({
   onClose: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchingVault, setSearchingVault] = useState(false);
+  const [showVaultSearch, setShowVaultSearch] = useState(false);
   const [workspaceAccess, setWorkspaceAccess] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState<HistoryEntryDto[]>([]);
-  const [confirmLarge, setConfirmLarge] = useState(false);
 
   const currentProvider =
     providers.find((p) => p.id === selectedProvider) ?? providers[0] ?? null;
-
-  const totalBytes = quotes.reduce((acc, q) => {
-    return (
-      acc +
-      (q.selection ? new Blob([q.selection]).size : 0) +
-      (q.includeDocument ? new Blob([q.documentSource]).size : 0)
-    );
-  }, 0);
-  const needsConfirm = totalBytes > 8 * 1024 && totalBytes <= 32 * 1024;
-  const exceeded = totalBytes > 32 * 1024;
 
   useEffect(() => {
     if (!showHistory || !isTauriRuntime()) return;
@@ -97,14 +92,21 @@ export function AssistantSidebar({
           : null;
 
   const handleSubmit = () => {
-    if (!prompt.trim() || exceeded || ai.status === "running") return;
-    if (needsConfirm && !confirmLarge) {
-      setConfirmLarge(true);
-      return;
-    }
+    if (!prompt.trim() || ai.status === "running") return;
     onSend(prompt.trim(), workspaceAccess && workspaceOpen);
     setPrompt("");
-    setConfirmLarge(false);
+  };
+
+  const handleAttachSearch = async () => {
+    if (!workspaceOpen || searchingVault) return;
+    setSearchingVault(true);
+    try {
+      await onAttachVaultSearch(searchQuery.trim());
+      setShowVaultSearch(false);
+      setSearchQuery("");
+    } finally {
+      setSearchingVault(false);
+    }
   };
 
   return (
@@ -302,10 +304,10 @@ export function AssistantSidebar({
               <div className="px-3 py-10 text-center flex flex-col items-center gap-2" style={{ color: "var(--tenon-muted)" }}>
                 <Sparkles size={20} style={{ opacity: 0.45 }} />
                 <div className="text-[13px] font-medium" style={{ color: "var(--tenon-fg)" }}>
-                  随时围绕当前笔记提问
+                  围绕当前笔记或全库提问
                 </div>
-                <div className="text-[12px] leading-relaxed max-w-[240px]">
-                  选中正文按 Ctrl+L 可将片段加入草稿，核对后才会发送。首次提问时才启动本地 Agent 进程。
+                <div className="text-[12px] leading-relaxed max-w-[235px]">
+                  选中正文按 Ctrl+L 引用片段，或点击下方「检索库内相关笔记」附带摘要。
                 </div>
               </div>
             )}
@@ -449,7 +451,7 @@ export function AssistantSidebar({
             )}
           </div>
 
-          {/* Quote drafts + Composer */}
+          {/* Quote drafts + Vault search context + Composer */}
           <div
             className="p-3 border-t shrink-0 flex flex-col gap-2"
             style={{
@@ -460,9 +462,7 @@ export function AssistantSidebar({
             {quotes.length > 0 && (
               <div className="flex flex-col gap-1.5 max-h-36 tenon-scroll">
                 <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--tenon-muted)" }}>
-                  <span className="tabular-nums">
-                    待发送引用（{(totalBytes / 1024).toFixed(1)} KiB / 32 KiB）
-                  </span>
+                  <span>待发送上下文（{quotes.length} 项）</span>
                   <button type="button" className="hover:underline" onClick={onClearQuotes}>
                     清空
                   </button>
@@ -474,7 +474,7 @@ export function AssistantSidebar({
                       key={q.id}
                       className="rounded-lg border px-2.5 py-1.5 text-[11.5px] flex flex-col gap-1"
                       style={{
-                        borderColor: exceeded ? "var(--tenon-danger)" : "var(--tenon-border-subtle)",
+                        borderColor: "var(--tenon-border-subtle)",
                         background: "var(--tenon-panel)",
                       }}
                     >
@@ -495,24 +495,76 @@ export function AssistantSidebar({
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate" style={{ color: "var(--tenon-muted)" }}>
-                          {q.selection ? `选区 ${q.selection.length} 字` : "仅路径"}
+                          {q.selection ? `片段 ${q.selection.length} 字` : "仅路径"}
                         </span>
-                        <label className="inline-flex items-center gap-1 shrink-0 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={q.includeDocument}
-                            onChange={() => onToggleQuoteDoc(q.id)}
-                          />
-                          附带全文
-                        </label>
+                        {q.documentSource && (
+                          <label className="inline-flex items-center gap-1 shrink-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={q.includeDocument}
+                              onChange={() => onToggleQuoteDoc(q.id)}
+                            />
+                            附带全文
+                          </label>
+                        )}
                       </div>
                     </div>
                   );
                 })}
-                {exceeded && (
-                  <div className="text-[11px]" style={{ color: "var(--tenon-danger)" }}>
-                    超出 32 KiB 上限，请取消附带全文或移除部分引用。
-                  </div>
+              </div>
+            )}
+
+            {/* One-click vault full-text context retriever (M-C) */}
+            {showVaultSearch ? (
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleAttachSearch();
+                }}
+              >
+                <input
+                  className="tenon-input flex-1"
+                  style={{ height: 28, fontSize: 12 }}
+                  placeholder="话题关键词（留空带入最近更新）"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="tenon-btn tenon-btn-primary"
+                  style={{ height: 28, fontSize: 12, paddingInline: 9 }}
+                  disabled={searchingVault}
+                >
+                  带入
+                </button>
+                <button
+                  type="button"
+                  className="tenon-btn tenon-btn-icon"
+                  style={{ width: 26, height: 26 }}
+                  onClick={() => setShowVaultSearch(false)}
+                  aria-label="取消检索"
+                >
+                  <X size={12} />
+                </button>
+              </form>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  className="tenon-btn tenon-btn-outline"
+                  style={{ height: 26, fontSize: 11.5, paddingInline: 8 }}
+                  disabled={!workspaceOpen}
+                  onClick={() => setShowVaultSearch(true)}
+                  title="通过纯 Rust CJK 全文索引检索相关笔记并附带为上下文"
+                >
+                  <Search size={12} />
+                  检索库内相关笔记
+                </button>
+                {ai.usage && (
+                  <span className="text-[11px] tabular-nums" style={{ color: "var(--tenon-muted)" }}>
+                    {ai.usage.total_tokens} tokens
+                  </span>
                 )}
               </div>
             )}
@@ -527,28 +579,8 @@ export function AssistantSidebar({
                 checked={workspaceAccess && workspaceOpen}
                 onChange={(e) => setWorkspaceAccess(e.target.checked)}
               />
-              允许读取当前工作区（默认关闭；不包含写盘能力）
+              允许读取当前工作区（默认关闭；无写盘能力）
             </label>
-
-            {confirmLarge && (
-              <div
-                className="text-[11.5px] px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2"
-                style={{
-                  borderColor: "color-mix(in oklab, var(--tenon-warning) 45%, var(--tenon-border))",
-                  background: "color-mix(in oklab, var(--tenon-warning) 8%, var(--tenon-bg))",
-                }}
-              >
-                <span>引用超过 8 KiB，确认发送？</span>
-                <button
-                  type="button"
-                  className="tenon-btn tenon-btn-primary"
-                  style={{ height: 24, fontSize: 11.5 }}
-                  onClick={handleSubmit}
-                >
-                  确认发送
-                </button>
-              </div>
-            )}
 
             <div className="flex items-end gap-2">
               <textarea
@@ -561,10 +593,7 @@ export function AssistantSidebar({
                 }}
                 placeholder="输入问题…（Ctrl+Enter 发送）"
                 value={prompt}
-                onChange={(e) => {
-                  setPrompt(e.target.value);
-                  setConfirmLarge(false);
-                }}
+                onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => {
                   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                     e.preventDefault();
@@ -588,19 +617,13 @@ export function AssistantSidebar({
                   type="button"
                   className="tenon-btn tenon-btn-primary tenon-btn-icon"
                   style={{ width: 34, height: 34 }}
-                  disabled={!prompt.trim() || exceeded}
+                  disabled={!prompt.trim()}
                   onClick={handleSubmit}
                   title="发送 (Ctrl+Enter)"
                   aria-label="发送"
                 >
                   <Send size={14} />
                 </button>
-              )}
-            </div>
-            <div className="flex items-center justify-between text-[11px]" style={{ color: "var(--tenon-muted)" }}>
-              <span>{quotes.some((q) => q.includeDocument) ? "将附带全文" : "不会自动发送全文"}</span>
-              {ai.usage && (
-                <span className="tabular-nums">{ai.usage.total_tokens} tokens</span>
               )}
             </div>
           </div>

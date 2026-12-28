@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   FileText,
+  FolderGit2,
   FolderOpen,
   Home,
   LayoutGrid,
@@ -25,8 +26,10 @@ import type {
   DocumentModel,
   LoadedDocument,
   OrganizeSnapshotDto,
+  ProjectSummary,
   ProviderDto,
   QuoteDraft,
+  SearchHit,
   Settings,
   TabItem,
   Theme,
@@ -49,10 +52,11 @@ import { QuickOpenDialog } from "./components/QuickOpen";
 import { HomeView } from "./components/HomeView";
 import { ReaderView } from "./components/ReaderView";
 import { OrganizeView } from "./components/OrganizeView";
+import { ProjectsView } from "./components/ProjectsView";
 import { AssistantSidebar } from "./components/AssistantSidebar";
 import { CaptureWindow } from "./components/CaptureWindow";
 
-type CenterView = "home" | "reader" | "organize";
+type CenterView = "home" | "reader" | "organize" | "projects";
 
 const MAX_TABS = 12;
 
@@ -87,7 +91,6 @@ function MainShell() {
   const [historyPos, setHistoryPos] = useState(-1);
   const [focusMode, setFocusMode] = useState(false);
 
-  const [previewModel, setPreviewModel] = useState<DocumentModel | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(true);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -95,12 +98,16 @@ function MainShell() {
 
   const [captures, setCaptures] = useState<CaptureStateDto>({
     inbox: null,
+    effective_inbox: "",
+    using_default_inbox: true,
     jobs: [],
     suggestions: [],
   });
   const [missingPaths, setMissingPaths] = useState<Set<string>>(new Set());
   const [homeNote, setHomeNote] = useState<DocumentModel | null>(null);
 
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [demoSearchHits, setDemoSearchHits] = useState<SearchHit[]>([]);
   const [organize, setOrganize] = useState<OrganizeSnapshotDto | null>(null);
   const [providers, setProviders] = useState<ProviderDto[]>([]);
   const [ai, setAi] = useState<AiStateDto>({
@@ -122,7 +129,6 @@ function MainShell() {
   const [ambiguousLinks, setAmbiguousLinks] = useState<string[] | null>(null);
   const ambiguousDialogRef = useRef<HTMLDialogElement>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
-  const previewTimerRef = useRef<number | null>(null);
   const resizeRef = useRef<{ side: "left" | "right"; startX: number; startW: number } | null>(
     null,
   );
@@ -139,12 +145,10 @@ function MainShell() {
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
 
-  // Apply theme CSS custom properties whenever theme changes
   useEffect(() => {
     applyThemeToDom(theme);
   }, [theme]);
 
-  // Close theme menu on outside click
   useEffect(() => {
     if (!themeMenuOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -156,7 +160,6 @@ function MainShell() {
     return () => window.removeEventListener("mousedown", onDown);
   }, [themeMenuOpen]);
 
-  // Drag-resize left/right sidebars
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       const r = resizeRef.current;
@@ -192,6 +195,15 @@ function MainShell() {
     };
   }, [settings]);
 
+  const refreshProjects = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      setProjects(await api.projectList());
+    } catch (e) {
+      showNotice(String(e));
+    }
+  }, [showNotice]);
+
   // Bootstrap application
   useEffect(() => {
     const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
@@ -208,6 +220,8 @@ function MainShell() {
       setOrganize(demo.organize);
       setProviders(demo.providers);
       setAi(demo.ai);
+      setProjects(demo.projects);
+      setDemoSearchHits(demo.searchHits);
       setTabs([
         {
           id: demo.doc.path,
@@ -215,9 +229,6 @@ function MainShell() {
           relative: demo.doc.relative,
           name: demo.doc.name,
           doc: demo.doc,
-          mode: "read",
-          draft: demo.doc.model.source,
-          dirty: false,
           scrollTop: 0,
         },
       ]);
@@ -238,25 +249,32 @@ function MainShell() {
         setThemeError(boot.theme_error);
         if (boot.workspace) setWorkspace(boot.workspace);
 
-        const [cap, prov, aiState, recentCheck, note] = await Promise.all([
-          api.captureList().catch(() => ({ inbox: null, jobs: [], suggestions: [] })),
+        const [cap, prov, aiState, recentCheck, note, projList] = await Promise.all([
+          api.captureList().catch(() => ({
+            inbox: null,
+            effective_inbox: "",
+            using_default_inbox: true,
+            jobs: [],
+            suggestions: [],
+          })),
           api.aiListProviders().catch(() => []),
           api.aiGetState().catch(() => null),
           api.checkRecentPaths().catch(() => ({ missing: [] })),
           api.loadHomeNote().catch(() => null),
+          api.projectList().catch(() => []),
         ]);
         setCaptures(cap);
         setProviders(prov);
         if (aiState) setAi(aiState);
         setMissingPaths(new Set(recentCheck.missing));
         setHomeNote(note);
+        setProjects(projList);
 
         if (boot.startup_path) {
           try {
             const ws = await api.openWorkspace(boot.startup_path);
             setWorkspace(ws);
           } catch {
-            // Startup arg might be a single file
             try {
               const ws = await api.openFolderContaining(boot.startup_path);
               setWorkspace(ws);
@@ -314,13 +332,8 @@ function MainShell() {
       if (!payload.paths || payload.paths.length === 0) return;
       try {
         const intake = await api.captureSubmitPaths(payload.paths);
-        if (intake.needs_inbox) {
-          showNotice("请先在主页选择收件箱，再拖入文件进行收藏。");
-          setView("home");
-          return;
-        }
         if (intake.accepted > 0) {
-          showNotice(`已加入 ${intake.accepted} 项收藏任务`);
+          showNotice(`已加入 ${intake.accepted} 项收藏任务 → ${intake.inbox_used}`);
         }
         for (const folder of intake.folders) {
           if (
@@ -351,7 +364,6 @@ function MainShell() {
     };
   }, [showNotice]);
 
-  // System dark-mode listener when theme = "system"
   useEffect(() => {
     if (themeSetting !== "system") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -366,17 +378,20 @@ function MainShell() {
     return () => mq.removeEventListener("change", handler);
   }, [themeSetting]);
 
-  const updateSettings = useCallback(async (patch: Partial<Settings>) => {
-    setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
-    if (isTauriRuntime()) {
-      try {
-        const next = await api.updateSettings(patch);
-        setSettings(next);
-      } catch (e) {
-        showNotice(String(e));
+  const updateSettings = useCallback(
+    async (patch: Partial<Settings>) => {
+      setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+      if (isTauriRuntime()) {
+        try {
+          const next = await api.updateSettings(patch);
+          setSettings(next);
+        } catch (e) {
+          showNotice(String(e));
+        }
       }
-    }
-  }, [showNotice]);
+    },
+    [showNotice],
+  );
 
   const openDocument = useCallback(
     async (path: string, pushHistory = true, wsRoot?: string) => {
@@ -397,9 +412,6 @@ function MainShell() {
             relative: loaded.relative,
             name: loaded.name,
             doc: loaded,
-            mode: "read",
-            draft: loaded.model.source,
-            dirty: false,
             scrollTop: 0,
           };
           setTabs((prev) => {
@@ -416,7 +428,6 @@ function MainShell() {
               .catch(() => {});
           }
         }
-        setPreviewModel(null);
         if (pushHistory) {
           setHistoryStack((stack) => {
             const trimmed = stack.slice(0, historyPos + 1);
@@ -435,7 +446,10 @@ function MainShell() {
 
   const openWorkspaceByPath = useCallback(
     async (path: string) => {
-      if (!isTauriRuntime()) return;
+      if (!isTauriRuntime()) {
+        showNotice(`浏览器预览模式：切换工作区 ${path}`);
+        return;
+      }
       try {
         const ws = await api.openWorkspace(path);
         setWorkspace(ws);
@@ -446,8 +460,12 @@ function MainShell() {
         setHistoryPos(-1);
         setView("home");
         api.quickOpenScan().catch(() => {});
-        const boot = await api.getBootstrap();
+        const [boot, cap] = await Promise.all([
+          api.getBootstrap(),
+          api.captureList().catch(() => null),
+        ]);
         setSettings(boot.settings);
+        if (cap) setCaptures(cap);
         showNotice(`已打开工作区「${ws.name}」`);
       } catch (e) {
         showNotice(String(e));
@@ -460,86 +478,6 @@ function MainShell() {
     const path = await pickFolder("选择工作区或 Obsidian 笔记库");
     if (path) await openWorkspaceByPath(path);
   }, [openWorkspaceByPath]);
-
-  const handleModeChange = useCallback(
-    async (mode: TabItem["mode"]) => {
-      if (!activeTab) return;
-      if (mode !== "read" && isTauriRuntime()) {
-        try {
-          const text = await api.openForEdit(activeTab.path);
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === activeTab.id ? { ...t, mode, draft: text, dirty: false } : t,
-            ),
-          );
-          if (mode === "split") {
-            api
-              .previewMarkdown(text, activeTab.path)
-              .then(setPreviewModel)
-              .catch(() => {});
-          }
-          return;
-        } catch (e) {
-          showNotice(String(e));
-          return;
-        }
-      }
-      setTabs((prev) =>
-        prev.map((t) => (t.id === activeTab.id ? { ...t, mode } : t)),
-      );
-    },
-    [activeTab, showNotice],
-  );
-
-  const handleDraftChange = useCallback(
-    (draft: string) => {
-      if (!activeTab) return;
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTab.id
-            ? { ...t, draft, dirty: draft !== t.doc.model.source }
-            : t,
-        ),
-      );
-      if (activeTab.mode === "split" && isTauriRuntime()) {
-        if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
-        previewTimerRef.current = window.setTimeout(() => {
-          api
-            .previewMarkdown(draft, activeTab.path)
-            .then(setPreviewModel)
-            .catch(() => {});
-        }, 120);
-      }
-    },
-    [activeTab],
-  );
-
-  const handleSave = useCallback(async () => {
-    if (!activeTab || !activeTab.dirty) return;
-    if (!isTauriRuntime()) {
-      showNotice("浏览器预览模式不支持写盘保存");
-      return;
-    }
-    try {
-      const saved = await api.saveDocument(activeTab.path, activeTab.draft);
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTab.id
-            ? {
-                ...t,
-                doc: { ...t.doc, model: saved.model },
-                draft: saved.model.source,
-                dirty: false,
-              }
-            : t,
-        ),
-      );
-      setPreviewModel(saved.model);
-      showNotice("已保存文档");
-    } catch (e) {
-      showNotice(String(e));
-    }
-  }, [activeTab, showNotice]);
 
   const handleLinkClick = useCallback(
     async (url: string) => {
@@ -589,16 +527,92 @@ function MainShell() {
     [activeTab, updateSettings, showNotice],
   );
 
-  const handleQuickOpenSearch = useCallback(async (query: string) => {
-    if (!isTauriRuntime()) {
-      const q = query.trim().toLowerCase();
-      return (workspace?.rows ?? [])
-        .filter((r) => r.kind !== "directory")
-        .filter((r) => !q || r.relative.toLowerCase().includes(q))
-        .map((r) => ({ path: r.path, relative: r.relative, name: r.name }));
-    }
-    return api.quickOpenQuery(query, 40);
-  }, [workspace?.rows]);
+  const handleAttachVaultSearch = useCallback(
+    async (query: string) => {
+      if (!isTauriRuntime()) {
+        const q = query.trim().toLowerCase();
+        const matches = demoSearchHits.filter(
+          (h) =>
+            !q ||
+            h.title.toLowerCase().includes(q) ||
+            h.snippet.toLowerCase().includes(q) ||
+            h.tags.some((t) => t.toLowerCase().includes(q)),
+        );
+        if (matches.length === 0) {
+          showNotice("未检索到匹配笔记");
+          return;
+        }
+        const ctx = matches
+          .map((h, i) => `${i + 1}. ${h.title} (${h.relative})\n   摘要：${h.snippet}`)
+          .join("\n");
+        setQuotes((prev) => [
+          ...prev,
+          {
+            id: `search-${Date.now()}`,
+            path: query ? `库内检索：${query}` : "最近更新笔记",
+            selection: ctx,
+            includeDocument: false,
+            documentSource: "",
+          },
+        ]);
+        showNotice(`已附带 ${matches.length} 篇相关笔记摘要`);
+        return;
+      }
+      try {
+        const res = await api.searchContextForAi(query, 6);
+        if (res.hits.length === 0 || !res.context_text) {
+          showNotice("未检索到匹配笔记");
+          return;
+        }
+        setQuotes((prev) => [
+          ...prev,
+          {
+            id: `search-${Date.now()}`,
+            path: query ? `库内检索：${query}` : "最近更新笔记",
+            selection: res.context_text,
+            includeDocument: false,
+            documentSource: "",
+          },
+        ]);
+        showNotice(`已附带 ${res.hits.length} 篇相关笔记摘要`);
+      } catch (e) {
+        showNotice(String(e));
+      }
+    },
+    [demoSearchHits, showNotice],
+  );
+
+  const handleQuickOpenFiles = useCallback(
+    async (query: string) => {
+      if (!isTauriRuntime()) {
+        const q = query.trim().toLowerCase();
+        return (workspace?.rows ?? [])
+          .filter((r) => r.kind !== "directory")
+          .filter((r) => !q || r.relative.toLowerCase().includes(q))
+          .map((r) => ({ path: r.path, relative: r.relative, name: r.name }));
+      }
+      return api.quickOpenQuery(query, 40);
+    },
+    [workspace?.rows],
+  );
+
+  const handleQuickOpenFulltext = useCallback(
+    async (query: string) => {
+      if (!isTauriRuntime()) {
+        const q = query.trim().toLowerCase();
+        return demoSearchHits.filter(
+          (h) =>
+            !q ||
+            h.title.toLowerCase().includes(q) ||
+            h.snippet.toLowerCase().includes(q) ||
+            h.relative.toLowerCase().includes(q) ||
+            h.tags.some((t) => t.toLowerCase().includes(q)),
+        );
+      }
+      return api.searchVault(query, 30);
+    },
+    [demoSearchHits],
+  );
 
   const handleSelectTheme = async (id: string) => {
     setThemeMenuOpen(false);
@@ -650,9 +664,6 @@ function MainShell() {
           e.preventDefault();
           handleQuoteSelection(text);
         }
-      } else if (mod && e.key.toLowerCase() === "s" && view === "reader") {
-        e.preventDefault();
-        handleSave();
       } else if (e.altKey && e.key === "ArrowLeft" && historyPos > 0) {
         e.preventDefault();
         const prevPath = historyStack[historyPos - 1];
@@ -672,11 +683,7 @@ function MainShell() {
         if (isTauriRuntime()) {
           api
             .captureClipboard()
-            .then((res) =>
-              showNotice(
-                res.needs_inbox ? "请先选择收件箱" : `已从剪贴板收藏 ${res.accepted} 项`,
-              ),
-            )
+            .then((res) => showNotice(`已从剪贴板收藏 ${res.accepted} 项 → ${res.inbox_used}`))
             .catch((err) => showNotice(String(err)));
         }
       }
@@ -693,7 +700,6 @@ function MainShell() {
     handleOpenFolderDialog,
     updateSettings,
     handleQuoteSelection,
-    handleSave,
     openDocument,
     showNotice,
   ]);
@@ -709,6 +715,11 @@ function MainShell() {
         showNotice(String(e));
       }
     }
+  };
+
+  const openProjectsView = async () => {
+    setView("projects");
+    await refreshProjects();
   };
 
   if (!ready || !settings) {
@@ -749,9 +760,10 @@ function MainShell() {
               else {
                 setView("home");
                 if (isTauriRuntime()) {
-                  api.captureSuggestions().then((s) =>
-                    setCaptures((prev) => ({ ...prev, suggestions: s })),
-                  ).catch(() => {});
+                  api
+                    .captureSuggestions()
+                    .then((s) => setCaptures((prev) => ({ ...prev, suggestions: s })))
+                    .catch(() => {});
                 }
               }
             }}
@@ -838,11 +850,11 @@ function MainShell() {
           )}
         </div>
 
-        {/* Center Quick Open trigger */}
+        {/* Center Quick Open + Fulltext Search trigger */}
         {workspace && (
           <button
             type="button"
-            className="hidden md:flex items-center justify-between gap-4 px-3 h-7 rounded-lg border text-[12px] min-w-[200px] transition-colors hover:border-[var(--tenon-accent-border)]"
+            className="hidden md:flex items-center justify-between gap-4 px-3 h-7 rounded-lg border text-[12px] min-w-[215px] transition-colors hover:border-[var(--tenon-accent-border)]"
             style={{
               borderColor: "var(--tenon-border)",
               background: "var(--tenon-bg)",
@@ -855,7 +867,7 @@ function MainShell() {
           >
             <span className="inline-flex items-center gap-1.5">
               <Search size={12.5} />
-              快速跳转文件…
+              跳转 / 全文检索…
             </span>
             <kbd className="text-[10.5px] opacity-75">Ctrl+P</kbd>
           </button>
@@ -863,6 +875,21 @@ function MainShell() {
 
         {/* Right cluster */}
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            className="tenon-btn"
+            style={{
+              height: 28,
+              fontSize: 12.5,
+              background: view === "projects" ? "var(--tenon-surface-active)" : undefined,
+              color: view === "projects" ? "var(--tenon-accent)" : undefined,
+            }}
+            onClick={openProjectsView}
+          >
+            <FolderGit2 size={13.5} />
+            项目
+          </button>
+
           {workspace && (
             <>
               <button
@@ -877,7 +904,7 @@ function MainShell() {
                 onClick={openOrganizeView}
               >
                 <LayoutGrid size={13.5} />
-                整理
+                异常队列
               </button>
               <button
                 type="button"
@@ -1100,7 +1127,6 @@ function MainShell() {
 
         {/* Center workspace stage */}
         <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
-          {/* Multi-tab bar (shown when 2+ tabs exist in reader view) */}
           {view === "reader" && tabs.length >= 2 && (
             <div
               className="h-[34px] shrink-0 border-b flex items-center overflow-x-auto px-1 gap-0.5 select-none"
@@ -1124,19 +1150,10 @@ function MainShell() {
                       fontWeight: active ? 550 : 400,
                       maxWidth: 190,
                     }}
-                    onClick={() => {
-                      setActiveTabId(t.id);
-                      setPreviewModel(null);
-                    }}
+                    onClick={() => setActiveTabId(t.id)}
                   >
                     <FileText size={12.5} className="shrink-0" />
                     <span className="truncate">{t.name}</span>
-                    {t.dirty && (
-                      <span
-                        className="w-1.5 h-1.5 rounded-full shrink-0"
-                        style={{ background: "var(--tenon-warning)" }}
-                      />
-                    )}
                     <button
                       type="button"
                       className="ml-1 p-0.5 rounded opacity-50 hover:opacity-100 hover:bg-[var(--tenon-surface-hover)]"
@@ -1212,9 +1229,7 @@ function MainShell() {
                   if (!isTauriRuntime()) return showNotice("浏览器预览模式不执行写盘收藏");
                   try {
                     const res = await api.captureClipboard();
-                    showNotice(
-                      res.needs_inbox ? "请先选择收件箱" : `已从剪贴板收藏 ${res.accepted} 项`,
-                    );
+                    showNotice(`已从剪贴板收藏 ${res.accepted} 项 → ${res.inbox_used}`);
                   } catch (e) {
                     showNotice(String(e));
                   }
@@ -1223,9 +1238,7 @@ function MainShell() {
                   if (!isTauriRuntime()) return showNotice("浏览器预览模式不执行写盘收藏");
                   try {
                     const res = await api.captureSubmitText(text);
-                    showNotice(
-                      res.needs_inbox ? "请先选择收件箱" : `已加入收藏队列（${res.accepted} 项）`,
-                    );
+                    showNotice(`已加入收藏队列（${res.accepted} 项）→ ${res.inbox_used}`);
                   } catch (e) {
                     showNotice(String(e));
                   }
@@ -1261,26 +1274,17 @@ function MainShell() {
             {view === "reader" && activeTab && (
               <ReaderView
                 tab={activeTab}
-                previewModel={previewModel}
                 findOpen={findOpen}
                 onToggleFind={setFindOpen}
                 tocOpen={tocOpen}
                 onToggleToc={() => setTocOpen((v) => !v)}
                 onLinkClick={handleLinkClick}
-                onModeChange={handleModeChange}
-                onDraftChange={handleDraftChange}
-                onSave={handleSave}
-                onRestorePrevious={async () => {
-                  if (!isTauriRuntime()) return;
-                  try {
-                    const prev = await api.restorePreviousVersion(activeTab.path);
-                    handleDraftChange(prev);
-                    showNotice("已载入上一保存版本到草稿，保存后才落盘");
-                  } catch (e) {
-                    showNotice(String(e));
-                  }
-                }}
                 onQuoteSelection={handleQuoteSelection}
+                onRevealPath={(path) =>
+                  isTauriRuntime()
+                    ? api.revealPath(path).catch(() => {})
+                    : showNotice(`浏览器预览模式：定位 ${path}`)
+                }
                 onNotify={showNotice}
               />
             )}
@@ -1288,8 +1292,116 @@ function MainShell() {
             {view === "reader" && !activeTab && (
               <div className="h-full flex flex-col items-center justify-center gap-3" style={{ color: "var(--tenon-muted)" }}>
                 <Sparkles size={24} style={{ opacity: 0.4 }} />
-                <div className="text-[14px]">从左侧文件树选择一篇笔记，或按 Ctrl+P 快速跳转</div>
+                <div className="text-[14px]">从左侧文件树选择一篇笔记，或按 Ctrl+P 快速跳转与全文检索</div>
               </div>
+            )}
+
+            {view === "projects" && (
+              <ProjectsView
+                projects={projects}
+                onRefresh={refreshProjects}
+                onInitProject={async (name, goal) => {
+                  if (!isTauriRuntime()) return showNotice("浏览器预览模式不创建项目目录");
+                  const dir = await pickFolder("选择要初始化为项目空间的目录");
+                  if (!dir) return;
+                  try {
+                    await api.projectInit(dir, name, goal);
+                    await refreshProjects();
+                    showNotice("已初始化项目空间并生成 PROGRESS.md");
+                  } catch (e) {
+                    showNotice(String(e));
+                  }
+                }}
+                onRegisterProject={async () => {
+                  if (!isTauriRuntime()) return showNotice("浏览器预览模式不修改项目注册表");
+                  const dir = await pickFolder("选择已有 .tenon/project.json 的目录");
+                  if (!dir) return;
+                  try {
+                    await api.projectRegister(dir);
+                    await refreshProjects();
+                    showNotice("已登记项目空间");
+                  } catch (e) {
+                    showNotice(String(e));
+                  }
+                }}
+                onRemoveProject={async (root) => {
+                  if (!isTauriRuntime()) {
+                    setProjects((prev) => prev.filter((p) => p.root !== root));
+                    return;
+                  }
+                  await api.projectRemove(root);
+                  await refreshProjects();
+                  showNotice("已从注册表移除（磁盘文件未改动）");
+                }}
+                onOpenWorkspace={openWorkspaceByPath}
+                onUpdateProgress={async (root, payload) => {
+                  if (!isTauriRuntime()) {
+                    setProjects((prev) =>
+                      prev.map((p) =>
+                        p.root === root && p.meta
+                          ? {
+                              ...p,
+                              meta: {
+                                ...p.meta,
+                                status: payload.status ?? p.meta.status,
+                                updated_at: Math.floor(Date.now() / 1000),
+                                logs: [
+                                  {
+                                    timestamp: Math.floor(Date.now() / 1000),
+                                    agent: payload.agent,
+                                    summary: payload.summary,
+                                    next_step: payload.next_step,
+                                  },
+                                  ...p.meta.logs,
+                                ],
+                              },
+                            }
+                          : p,
+                      ),
+                    );
+                    showNotice("浏览器预览模式：已模拟同步进度");
+                    return;
+                  }
+                  try {
+                    await api.projectUpdate(root, payload);
+                    await refreshProjects();
+                    showNotice("已更新进度并同步 PROGRESS.md");
+                  } catch (e) {
+                    showNotice(String(e));
+                  }
+                }}
+                onSetMilestone={async (root, payload) => {
+                  if (!isTauriRuntime()) {
+                    setProjects((prev) =>
+                      prev.map((p) => {
+                        if (p.root !== root || !p.meta) return p;
+                        const exists = p.meta.milestones.some((m) => m.id === payload.id);
+                        const milestones = exists
+                          ? p.meta.milestones.map((m) =>
+                              m.id === payload.id ? { ...m, state: payload.state } : m,
+                            )
+                          : [
+                              ...p.meta.milestones,
+                              {
+                                id: `m${p.meta.milestones.length + 1}`,
+                                title: payload.title,
+                                state: payload.state,
+                                note: payload.note ?? "",
+                              },
+                            ];
+                        return { ...p, meta: { ...p.meta, milestones } };
+                      }),
+                    );
+                    return;
+                  }
+                  try {
+                    await api.projectSetMilestone(root, payload);
+                    await refreshProjects();
+                  } catch (e) {
+                    showNotice(String(e));
+                  }
+                }}
+              />
             )}
 
             {view === "organize" && (
@@ -1341,6 +1453,7 @@ function MainShell() {
                 }
                 onRemoveQuote={(id) => setQuotes((prev) => prev.filter((q) => q.id !== id))}
                 onClearQuotes={() => setQuotes([])}
+                onAttachVaultSearch={handleAttachVaultSearch}
                 onSend={async (prompt, wsAccess) => {
                   if (!isTauriRuntime()) {
                     return showNotice("浏览器预览模式不启动本地 AI Agent 进程");
@@ -1381,11 +1494,12 @@ function MainShell() {
         )}
       </div>
 
-      {/* Quick Open Palette */}
+      {/* Quick Open + Full-Text Search Palette */}
       <QuickOpenDialog
         open={quickOpen}
         onClose={() => setQuickOpen(false)}
-        onSearch={handleQuickOpenSearch}
+        onSearchFiles={handleQuickOpenFiles}
+        onSearchFulltext={handleQuickOpenFulltext}
         onSelect={(path) => openDocument(path)}
       />
 

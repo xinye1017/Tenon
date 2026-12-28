@@ -7,7 +7,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use tauri::State;
 use tenon_core::{
-    editor,
+    document::read_document as read_text_file,
     interactive::{self, Component, Problem},
     links::{self, LinkTarget},
     markdown::Document,
@@ -23,7 +23,6 @@ pub struct LoadedDocumentDto {
     pub relative: String,
     pub name: String,
     pub model: DocumentModel,
-    pub can_edit: bool,
     pub is_image: bool,
     pub image_data_url: Option<String>,
 }
@@ -56,13 +55,6 @@ pub enum ResolvedLinkDto {
 pub struct SearchMatchDto {
     pub start: usize,
     pub end: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SaveResultDto {
-    pub path: String,
-    pub revision: String,
-    pub model: DocumentModel,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,7 +124,6 @@ pub fn read_document(
             relative,
             name,
             model: empty,
-            can_edit: false,
             is_image: true,
             image_data_url: Some(data_url),
         });
@@ -147,41 +138,14 @@ pub fn read_document(
         }
     }
 
-    let can_edit = tenon_core::workspace::is_markdown(&target) && !document.plain;
     Ok(LoadedDocumentDto {
         path: path_str(&target),
         relative,
         name,
         model,
-        can_edit,
         is_image: false,
         image_data_url: None,
     })
-}
-
-#[tauri::command]
-pub fn preview_markdown(
-    state: State<'_, SharedState>,
-    source: String,
-    document_path: Option<String>,
-) -> Result<DocumentModel, String> {
-    let (ws, interactive_enabled) = {
-        let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        (guard.workspace.clone(), guard.settings.interactive_blocks)
-    };
-    let doc = match (ws, document_path) {
-        (Some(ws), Some(p)) => {
-            let abs = PathBuf::from(p);
-            Document::prepare(source, |url| links::resolve_image(&ws, &abs, url))
-        }
-        _ => Document::prepare(source, |_| Err("预览中不加载未授权图片")),
-    };
-    if let Ok(mut guard) = state.0.lock() {
-        for (url, local_path) in &doc.images {
-            guard.allowed_images.insert(url.clone(), local_path.clone());
-        }
-    }
-    Ok(DocumentModel::from_document(&doc, interactive_enabled))
 }
 
 #[tauri::command]
@@ -249,108 +213,6 @@ pub fn resolve_link(
 }
 
 #[tauri::command]
-pub fn open_for_edit(state: State<'_, SharedState>, path: String) -> Result<String, String> {
-    let target_path = PathBuf::from(&path);
-    let ws = {
-        let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        guard.workspace.clone().ok_or("尚未打开工作区")?
-    };
-    ws.ensure_inside(&target_path).map_err(|e| e.to_string())?;
-    let (target, text) = editor::Target::open(target_path.clone())?;
-    let mut guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-    guard.open_targets.insert(target_path, target);
-    Ok(text)
-}
-
-#[tauri::command]
-pub fn save_document(
-    state: State<'_, SharedState>,
-    path: String,
-    text: String,
-) -> Result<SaveResultDto, String> {
-    let target_path = PathBuf::from(&path);
-    let (ws, data_dir, target, interactive_enabled) = {
-        let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        let ws = guard.workspace.clone().ok_or("尚未打开工作区")?;
-        let target = guard
-            .open_targets
-            .get(&target_path)
-            .cloned()
-            .ok_or("请先进入编辑模式以取得文件快照")?;
-        (
-            ws,
-            guard.data_dir.clone(),
-            target,
-            guard.settings.interactive_blocks,
-        )
-    };
-    ws.ensure_inside(&target_path).map_err(|e| e.to_string())?;
-    let updated = target.save(&text, &data_dir)?;
-    let doc = Document::load(&ws, &target_path).map_err(|e| e.to_string())?;
-    let model = DocumentModel::from_document(&doc, interactive_enabled);
-    let revision = model.revision.clone();
-    let mut guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-    guard.open_targets.insert(target_path, updated);
-    for (url, local_path) in &doc.images {
-        guard.allowed_images.insert(url.clone(), local_path.clone());
-    }
-    Ok(SaveResultDto {
-        path,
-        revision,
-        model,
-    })
-}
-
-#[tauri::command]
-pub fn save_document_as(
-    state: State<'_, SharedState>,
-    path: String,
-    text: String,
-) -> Result<SaveResultDto, String> {
-    let target_path = PathBuf::from(&path);
-    let (ws, data_dir, interactive_enabled) = {
-        let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        let ws = guard.workspace.clone().ok_or("尚未打开工作区")?;
-        (
-            ws,
-            guard.data_dir.clone(),
-            guard.settings.interactive_blocks,
-        )
-    };
-    ws.ensure_inside(&target_path).map_err(|e| e.to_string())?;
-    let new_target = editor::Target::new_file(target_path.clone())?;
-    let saved = new_target.save(&text, &data_dir)?;
-    let doc = Document::load(&ws, &target_path).map_err(|e| e.to_string())?;
-    let model = DocumentModel::from_document(&doc, interactive_enabled);
-    let revision = model.revision.clone();
-    let mut guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-    guard.open_targets.insert(target_path, saved);
-    Ok(SaveResultDto {
-        path,
-        revision,
-        model,
-    })
-}
-
-#[tauri::command]
-pub fn restore_previous_version(
-    state: State<'_, SharedState>,
-    path: String,
-) -> Result<String, String> {
-    let target_path = PathBuf::from(&path);
-    let (data_dir, target) = {
-        let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        let target = guard
-            .open_targets
-            .get(&target_path)
-            .cloned()
-            .ok_or("尚未打开编辑快照")?;
-        (guard.data_dir.clone(), target)
-    };
-    target.previous(&data_dir)
-}
-
-#[tauri::command]
 pub fn parse_interactive_block(code: String) -> InteractiveParseDto {
     match interactive::parse(&code) {
         Ok(component) => InteractiveParseDto {
@@ -381,7 +243,7 @@ pub fn load_home_note(state: State<'_, SharedState>) -> Result<Option<DocumentMo
     let Some(path) = path else {
         return Ok(None);
     };
-    let (_, source) = editor::Target::open(path)?;
+    let source = read_text_file(&path).map_err(|e| e.to_string())?;
     let doc = Document::prepare(source, |_| Err("主页笔记不加载未授权本地图片"));
     Ok(Some(DocumentModel::from_document(
         &doc,

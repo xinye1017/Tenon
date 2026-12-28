@@ -1,30 +1,19 @@
 import { useRef, useState } from "react";
 import {
-  ArrowUp,
   Check,
   Clock,
   ClipboardPaste,
-  Eye,
-  EyeOff,
   FileText,
   FolderInput,
   FolderOpen,
   Inbox,
-  RefreshCw,
   RotateCcw,
   Search,
   Settings2,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
-import type {
-  CaptureJob,
-  CaptureStateDto,
-  DocumentModel,
-  HomeModule,
-  Settings,
-} from "../types";
+import type { CaptureJob, CaptureStateDto, DocumentModel, Settings } from "../types";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 function formatRelative(unixSec: number): string {
@@ -112,36 +101,142 @@ export function HomeView({
   onDragOverHint?: boolean;
 }) {
   const [quickInput, setQuickInput] = useState("");
-  const [showCustomize, setShowCustomize] = useState(false);
   const bgDialogRef = useRef<HTMLDialogElement>(null);
+  const suggestionByJob = new Map(captures.suggestions.map((s) => [s.job_id, s]));
 
-  const visibleModules = settings.home_modules;
-  const allModules: { id: HomeModule; label: string }[] = [
-    { id: "captures", label: "收藏队列" },
-    { id: "workspaces", label: "最近工作区" },
-    { id: "files", label: "最近阅读" },
-  ];
+  const inboxLabel = captures.effective_inbox || captures.inbox || "Inbox/";
 
-  const toggleModule = (id: HomeModule) => {
-    const next = visibleModules.includes(id)
-      ? visibleModules.filter((m) => m !== id)
-      : [...visibleModules, id];
-    onUpdateSettings({ home_modules: next });
-  };
+  return (
+    <div className="h-full tenon-scroll relative">
+      <div className="mx-auto px-6 py-9" style={{ maxWidth: 860 }}>
+        {/* Compact Hero */}
+        <header className="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div className="flex items-center gap-3">
+            <img
+              src="/tenon-icon.svg"
+              alt="Tenon"
+              width={40}
+              height={40}
+              className="rounded-xl shrink-0"
+              style={{ boxShadow: "var(--tenon-shadow-sm)" }}
+            />
+            <div>
+              <h1
+                className="text-[22px] font-bold tracking-tight"
+                style={{ margin: 0, lineHeight: 1.2 }}
+              >
+                Tenon · 榫
+              </h1>
+              <p className="text-[12.5px] mt-0.5 mb-0" style={{ color: "var(--tenon-muted)" }}>
+                本地优先 · 只读阅读、项目同步与全文检索
+              </p>
+            </div>
+          </div>
 
-  const moveModuleUp = (id: HomeModule) => {
-    const idx = visibleModules.indexOf(id);
-    if (idx <= 0) return;
-    const next = [...visibleModules];
-    [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-    onUpdateSettings({ home_modules: next });
-  };
+          <div className="flex items-center gap-1.5">
+            {canReturnToDoc && activeDocName && (
+              <button type="button" className="tenon-btn tenon-btn-primary" onClick={onReturnToDoc}>
+                <FileText size={13.5} />
+                返回 {activeDocName}
+              </button>
+            )}
+            <button
+              type="button"
+              className="tenon-btn tenon-btn-outline"
+              onClick={() => bgDialogRef.current?.showModal()}
+            >
+              <Settings2 size={14} />
+              后台与快捷键
+            </button>
+          </div>
+        </header>
 
-  const renderModule = (id: HomeModule) => {
-    if (id === "captures") {
-      const suggestionByJob = new Map(captures.suggestions.map((s) => [s.job_id, s]));
-      return (
-        <section key="captures" className="mb-7">
+        {/* Streamlined quick-capture bar (no mandatory inbox gate, ADR 0012) */}
+        <section
+          className="tenon-card p-3.5 mb-7 transition-colors"
+          style={{
+            borderColor: onDragOverHint ? "var(--tenon-accent)" : "var(--tenon-border)",
+            background: onDragOverHint ? "var(--tenon-accent-soft)" : "var(--tenon-bg)",
+          }}
+        >
+          <form
+            className="flex flex-wrap sm:flex-nowrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!quickInput.trim()) return;
+              onSubmitText(quickInput.trim());
+              setQuickInput("");
+            }}
+          >
+            <input
+              className="tenon-input flex-1"
+              style={{ minWidth: 200 }}
+              value={quickInput}
+              onChange={(e) => setQuickInput(e.target.value)}
+              placeholder="粘贴网址或输入文本…（也可直接拖入文件或按 Ctrl+V）"
+              aria-label="快速收藏输入"
+            />
+            <button
+              type="submit"
+              className="tenon-btn tenon-btn-primary"
+              disabled={!quickInput.trim()}
+            >
+              收藏
+            </button>
+            <button
+              type="button"
+              className="tenon-btn tenon-btn-outline"
+              onClick={onCaptureClipboard}
+            >
+              <ClipboardPaste size={14} />
+              剪贴板
+            </button>
+          </form>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 text-[11.5px]" style={{ color: "var(--tenon-muted)" }}>
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={onPickInbox}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border hover:border-[var(--tenon-accent-border)] hover:text-[var(--tenon-fg)] transition-colors max-w-full"
+                style={{
+                  borderColor: "var(--tenon-border-subtle)",
+                  background: "var(--tenon-panel)",
+                }}
+                title="点击更换收件箱目录"
+              >
+                <Inbox size={12} className="shrink-0" />
+                <span className="truncate max-w-[360px]">
+                  {captures.using_default_inbox ? `默认收件箱：${inboxLabel}` : `收件箱：${inboxLabel}`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenFolder}
+                className="hover:underline inline-flex items-center gap-1"
+              >
+                <FolderOpen size={12} />
+                打开工作区
+              </button>
+              <button
+                type="button"
+                onClick={onOpenQuickOpen}
+                className="hover:underline inline-flex items-center gap-1"
+              >
+                <Search size={12} />
+                检索 (Ctrl+P)
+              </button>
+            </div>
+            {onDragOverHint && (
+              <span className="font-medium" style={{ color: "var(--tenon-accent)" }}>
+                松开即可导入收件箱副本
+              </span>
+            )}
+          </div>
+        </section>
+
+        {/* Capture queue */}
+        <section className="mb-7">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[13px] font-semibold" style={{ margin: 0, color: "var(--tenon-muted)" }}>
               收藏队列
@@ -162,8 +257,8 @@ export function HomeView({
           </div>
           {captures.jobs.length === 0 ? (
             <div
-              className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px]"
-              style={{ borderColor: "var(--tenon-border)", color: "var(--tenon-muted)" }}
+              className="rounded-xl border px-4 py-5 text-[13px]"
+              style={{ borderColor: "var(--tenon-border-subtle)", color: "var(--tenon-muted)" }}
             >
               暂无收藏记录。拖入文件、粘贴文本或网址即可在此跟踪进度。
             </div>
@@ -268,12 +363,9 @@ export function HomeView({
             </div>
           )}
         </section>
-      );
-    }
 
-    if (id === "workspaces") {
-      return (
-        <section key="workspaces" className="mb-7">
+        {/* Recent workspaces */}
+        <section className="mb-7">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[13px] font-semibold" style={{ margin: 0, color: "var(--tenon-muted)" }}>
               最近工作区
@@ -346,289 +438,88 @@ export function HomeView({
             </div>
           )}
         </section>
-      );
-    }
 
-    return (
-      <section key="files" className="mb-7">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-[13px] font-semibold" style={{ margin: 0, color: "var(--tenon-muted)" }}>
-            最近阅读
-          </h2>
-          {settings.recent_files.length > 0 && (
-            <button
-              type="button"
-              className="tenon-btn"
-              style={{ height: 26, fontSize: 12, color: "var(--tenon-muted)" }}
-              onClick={onClearRecentFiles}
-            >
-              清空记录
-            </button>
-          )}
-        </div>
-        {settings.recent_files.length === 0 ? (
-          <div
-            className="rounded-xl border px-4 py-5 text-[13px]"
-            style={{ borderColor: "var(--tenon-border-subtle)", color: "var(--tenon-muted)" }}
-          >
-            打开任意 Markdown 笔记后将显示在此处。
-          </div>
-        ) : (
-          <div className="tenon-card overflow-hidden">
-            {settings.recent_files.map((file, i) => {
-              const sep = file.workspace.includes("\\") ? "\\" : "/";
-              const abs = `${file.workspace}${sep}${file.path}`;
-              const fileName = file.path.split(/[\\/]/).pop() || file.path;
-              const wsName = file.workspace.split(/[\\/]/).filter(Boolean).pop() || file.workspace;
-              const missing = missingPaths.has(abs);
-              return (
-                <div
-                  key={abs}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--tenon-surface-hover)]"
-                  style={{
-                    borderTop: i > 0 ? "1px solid var(--tenon-border-subtle)" : undefined,
-                    opacity: missing ? 0.55 : 1,
-                  }}
-                >
-                  <button
-                    type="button"
-                    disabled={missing}
-                    onClick={() => onOpenRecentFile(file.workspace, file.path)}
-                    className="flex-1 min-w-0 flex items-center gap-3 text-left"
-                  >
-                    <FileText size={14} style={{ color: "var(--tenon-muted)" }} />
-                    <span className="text-[13.5px] font-medium truncate">{fileName}</span>
-                    <span className="text-[12px] truncate hidden sm:inline" style={{ color: "var(--tenon-muted)" }}>
-                      {wsName}
-                    </span>
-                  </button>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums" style={{ color: "var(--tenon-muted)" }}>
-                      <Clock size={11} />
-                      {formatRelative(file.opened)}
-                    </span>
-                    <button
-                      type="button"
-                      className="tenon-btn tenon-btn-icon"
-                      style={{ width: 24, height: 24 }}
-                      aria-label={`移除 ${fileName}`}
-                      onClick={() => onRemoveRecentFile(abs)}
-                    >
-                      <X size={12.5} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-    );
-  };
-
-  return (
-    <div className="h-full tenon-scroll relative">
-      <div className="mx-auto px-6 py-10" style={{ maxWidth: 860 }}>
-        {/* Hero */}
-        <header className="flex flex-wrap items-start justify-between gap-4 mb-7">
-          <div className="flex items-center gap-3.5">
-            <img
-              src="/tenon-icon.svg"
-              alt="Tenon"
-              width={44}
-              height={44}
-              className="rounded-xl shrink-0"
-              style={{ boxShadow: "var(--tenon-shadow-sm)" }}
-            />
-            <div>
-              <h1
-                className="text-[24px] font-bold tracking-tight"
-                style={{ margin: 0, lineHeight: 1.2 }}
-              >
-                Tenon · 榫
-              </h1>
-              <p className="text-[13px] mt-1 mb-0" style={{ color: "var(--tenon-muted)" }}>
-                本地优先的 Markdown 知识工作台 · 未授权操作不会改动你的笔记库
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              className="tenon-btn tenon-btn-outline"
-              onClick={() => bgDialogRef.current?.showModal()}
-            >
-              <Settings2 size={14} />
-              后台与快捷键
-            </button>
-            <button
-              type="button"
-              className="tenon-btn tenon-btn-outline"
-              onClick={() => setShowCustomize((v) => !v)}
-            >
-              调整主页
-            </button>
-          </div>
-        </header>
-
-        {/* Modular customization bar */}
-        {showCustomize && (
-          <div className="tenon-card p-3.5 mb-6 flex flex-wrap items-center gap-2">
-            <span className="text-[12px] font-medium mr-1" style={{ color: "var(--tenon-muted)" }}>
-              模块显示与排序：
-            </span>
-            {allModules.map((m) => {
-              const active = visibleModules.includes(m.id);
-              const idx = visibleModules.indexOf(m.id);
-              return (
-                <div
-                  key={m.id}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[12.5px]"
-                  style={{
-                    borderColor: active ? "var(--tenon-accent-border)" : "var(--tenon-border)",
-                    background: active ? "var(--tenon-accent-soft)" : "var(--tenon-bg)",
-                  }}
-                >
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1.5"
-                    onClick={() => toggleModule(m.id)}
-                  >
-                    {active ? <Eye size={13} /> : <EyeOff size={13} />}
-                    {m.label}
-                  </button>
-                  {active && idx > 0 && (
-                    <button
-                      type="button"
-                      className="p-0.5 rounded hover:bg-[var(--tenon-surface-hover)]"
-                      title="上移"
-                      aria-label={`上移${m.label}`}
-                      onClick={() => moveModuleUp(m.id)}
-                    >
-                      <ArrowUp size={12} />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Quick actions row */}
-        <div className="flex flex-wrap items-center gap-2 mb-6">
-          {canReturnToDoc && activeDocName && (
-            <button type="button" className="tenon-btn tenon-btn-primary" onClick={onReturnToDoc}>
-              <FileText size={14} />
-              返回 {activeDocName}
-            </button>
-          )}
-          <button type="button" className="tenon-btn tenon-btn-outline" onClick={onOpenFolder}>
-            <FolderOpen size={14} />
-            打开文件夹
-          </button>
-          <button type="button" className="tenon-btn tenon-btn-outline" onClick={onOpenQuickOpen}>
-            <Search size={14} />
-            快速跳转
-            <kbd className="text-[11px] ml-1" style={{ color: "var(--tenon-muted)" }}>
-              Ctrl+P
-            </kbd>
-          </button>
-        </div>
-
-        {/* Inbox status card */}
-        <div className="tenon-card px-5 py-4 mb-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3 min-w-0 flex-1">
-            <div
-              className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-              style={{ background: "var(--tenon-accent-soft)", color: "var(--tenon-accent)" }}
-            >
-              <Inbox size={18} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[14px] font-semibold">收件箱</div>
-              <div className="text-[12.5px] truncate mt-0.5" style={{ color: "var(--tenon-muted)" }}>
-                {captures.inbox
-                  ? captures.inbox
-                  : "收藏的内容会作为普通文件新建在收件箱中。选定之前，Tenon 不写入任何位置。"}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {captures.inbox && (
+        {/* Recent reading */}
+        <section className="mb-7">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-[13px] font-semibold" style={{ margin: 0, color: "var(--tenon-muted)" }}>
+              最近阅读
+            </h2>
+            {settings.recent_files.length > 0 && (
               <button
                 type="button"
-                className="tenon-btn tenon-btn-icon"
-                title="打开收件箱位置"
-                aria-label="打开收件箱位置"
-                onClick={() => onRevealPath(captures.inbox!)}
+                className="tenon-btn"
+                style={{ height: 26, fontSize: 12, color: "var(--tenon-muted)" }}
+                onClick={onClearRecentFiles}
               >
-                <RefreshCw size={14} />
+                清空记录
               </button>
             )}
-            <button
-              type="button"
-              className={captures.inbox ? "tenon-btn tenon-btn-outline" : "tenon-btn tenon-btn-primary"}
-              onClick={onPickInbox}
-            >
-              {captures.inbox ? "更换收件箱…" : "选择收件箱…"}
-            </button>
           </div>
-        </div>
-
-        {/* Unified capture drop / paste canvas */}
-        <div
-          className="rounded-xl border border-dashed px-5 py-6 mb-8 text-center transition-colors"
-          style={{
-            borderColor: onDragOverHint ? "var(--tenon-accent)" : "var(--tenon-border)",
-            background: onDragOverHint ? "var(--tenon-accent-soft)" : "var(--tenon-panel)",
-          }}
-        >
-          <div className="flex flex-col items-center gap-2">
-            <Upload size={20} style={{ color: "var(--tenon-muted)" }} />
-            <div className="text-[13.5px] font-medium">
-              把文件、文件夹、文字或网址拖到窗口中的任意位置
-            </div>
-            <div className="text-[12px]" style={{ color: "var(--tenon-muted)" }}>
-              保存的是副本，原文件不变；也可以直接按 Ctrl+V 或输入网址/文本收藏。
-            </div>
-            <form
-              className="w-full max-w-lg flex items-center gap-2 mt-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!quickInput.trim()) return;
-                onSubmitText(quickInput.trim());
-                setQuickInput("");
-              }}
+          {settings.recent_files.length === 0 ? (
+            <div
+              className="rounded-xl border px-4 py-5 text-[13px]"
+              style={{ borderColor: "var(--tenon-border-subtle)", color: "var(--tenon-muted)" }}
             >
-              <input
-                className="tenon-input flex-1"
-                value={quickInput}
-                onChange={(e) => setQuickInput(e.target.value)}
-                placeholder="粘贴网址或输入文本…"
-                aria-label="快速收藏输入"
-              />
-              <button
-                type="submit"
-                className="tenon-btn tenon-btn-primary"
-                disabled={!quickInput.trim()}
-              >
-                收藏
-              </button>
-              <button
-                type="button"
-                className="tenon-btn tenon-btn-outline"
-                onClick={onCaptureClipboard}
-              >
-                <ClipboardPaste size={14} />
-                剪贴板
-              </button>
-            </form>
-          </div>
-        </div>
-
-        {/* Modular Home sections */}
-        {visibleModules.map(renderModule)}
+              打开任意 Markdown 笔记后将显示在此处。
+            </div>
+          ) : (
+            <div className="tenon-card overflow-hidden">
+              {settings.recent_files.map((file, i) => {
+                const sep = file.workspace.includes("\\") ? "\\" : "/";
+                const abs = `${file.workspace}${sep}${file.path}`;
+                const fileName = file.path.split(/[\\/]/).pop() || file.path;
+                const wsName =
+                  file.workspace.split(/[\\/]/).filter(Boolean).pop() || file.workspace;
+                const missing = missingPaths.has(abs);
+                return (
+                  <div
+                    key={abs}
+                    className="flex items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--tenon-surface-hover)]"
+                    style={{
+                      borderTop: i > 0 ? "1px solid var(--tenon-border-subtle)" : undefined,
+                      opacity: missing ? 0.55 : 1,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      disabled={missing}
+                      onClick={() => onOpenRecentFile(file.workspace, file.path)}
+                      className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                    >
+                      <FileText size={14} style={{ color: "var(--tenon-muted)" }} />
+                      <span className="text-[13.5px] font-medium truncate">{fileName}</span>
+                      <span
+                        className="text-[12px] truncate hidden sm:inline"
+                        style={{ color: "var(--tenon-muted)" }}
+                      >
+                        {wsName}
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className="inline-flex items-center gap-1 text-[11.5px] tabular-nums"
+                        style={{ color: "var(--tenon-muted)" }}
+                      >
+                        <Clock size={11} />
+                        {formatRelative(file.opened)}
+                      </span>
+                      <button
+                        type="button"
+                        className="tenon-btn tenon-btn-icon"
+                        style={{ width: 24, height: 24 }}
+                        aria-label={`移除 ${fileName}`}
+                        onClick={() => onRemoveRecentFile(abs)}
+                      >
+                        <X size={12.5} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {/* Optional pinned Markdown home note */}
         {homeNote && (

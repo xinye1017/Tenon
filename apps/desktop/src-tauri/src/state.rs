@@ -12,9 +12,9 @@ use tenon_ai::{
     conversation::{Conversation, Transcript},
 };
 use tenon_core::{
-    editor,
     file_tree::FileTree,
     finder,
+    fulltext::FulltextIndex,
     jobs::{self, Job},
     organize::{
         InboxSuggestion, Index, Judgments, Plan, Policy, Records, Scope, Store as OrganizeStore,
@@ -68,8 +68,8 @@ impl SharedState {
             current_theme_id,
             current_theme,
             allowed_images: HashMap::new(),
-            open_targets: HashMap::new(),
             finder_cache: Vec::new(),
+            fulltext_index: None,
             capture_store,
             capture_jobs,
             capture_cancels: HashMap::new(),
@@ -95,9 +95,8 @@ pub struct AppState {
     pub current_theme: Theme,
     /// 仅保存已打开文档经 `tenon-core` 校验通过的本地图片路径，防止前端越界读文件。
     pub allowed_images: HashMap<String, PathBuf>,
-    /// 已打开用于编辑的文件快照（包含 FileIdentity 与 Revision）。
-    pub open_targets: HashMap<PathBuf, editor::Target>,
     pub finder_cache: Vec<finder::File>,
+    pub fulltext_index: Option<FulltextIndex>,
     pub capture_store: Option<Arc<jobs::Store>>,
     pub capture_jobs: Vec<Job>,
     pub capture_cancels: HashMap<String, Arc<AtomicBool>>,

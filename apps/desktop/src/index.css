@@ -480,36 +480,6 @@ dialog.tenon-dialog::backdrop {
   left: 1.5px;
 }
 
-/* CodeMirror 6 integration */
-.tenon-cm .cm-editor {
-  height: 100%;
-  background: var(--tenon-bg);
-  color: var(--tenon-fg);
-  font-family: var(--tenon-code-font);
-  font-size: var(--tenon-code-size);
-  line-height: 1.72;
-}
-
-.tenon-cm .cm-gutters {
-  background: var(--tenon-panel);
-  color: var(--tenon-muted);
-  border-right: 1px solid var(--tenon-border-subtle);
-}
-
-.tenon-cm .cm-activeLine,
-.tenon-cm .cm-activeLineGutter {
-  background: color-mix(in oklab, var(--tenon-accent) 6%, transparent);
-}
-
-.tenon-cm .cm-selectionBackground,
-.tenon-cm .cm-content ::selection {
-  background: var(--tenon-selection) !important;
-}
-
-.tenon-cm .cm-cursor {
-  border-left-color: var(--tenon-accent);
-}
-
 /* Custom range slider for Explorer block */
 input[type="range"].tenon-range {
   -webkit-appearance: none;

@@ -79,18 +79,25 @@ pub fn run() {
             commands::workspace::open_external_url,
             commands::workspace::open_folder_containing,
             commands::workspace::check_path_exists,
-            // Document & Editor
+            // Document (strictly read-only reader, ADR 0012)
             commands::document::read_document,
-            commands::document::preview_markdown,
             commands::document::read_local_image,
             commands::document::search_in_document,
             commands::document::resolve_link,
-            commands::document::open_for_edit,
-            commands::document::save_document,
-            commands::document::save_document_as,
-            commands::document::restore_previous_version,
             commands::document::parse_interactive_block,
             commands::document::load_home_note,
+            // Full-text search
+            commands::search::search_vault,
+            commands::search::search_recent,
+            commands::search::search_context_for_ai,
+            // Projects & multi-Agent progress sync
+            commands::project::project_list,
+            commands::project::project_init,
+            commands::project::project_register,
+            commands::project::project_remove,
+            commands::project::project_status,
+            commands::project::project_update,
+            commands::project::project_set_milestone,
             // Themes
             commands::theme::list_themes,
             commands::theme::get_active_theme,

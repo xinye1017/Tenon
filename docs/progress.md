@@ -80,6 +80,48 @@
 | V10 | Phase 07 三套主题（Light / Dark / Paper）与 100%/150%/200% DPI 视觉核对 | `docs/manual-checklist.md` J 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
+## 回归初衷重构（M-A / M-B / M-C，2026-12-28）
+
+依据：[ADR 0012](adr/0012-intent-realignment.md) 及用户确认（执行 M-A → M-B → M-C，**暂缓 M-D**；授权分级自动归档政策；彻底移除桌面端编辑器写盘；移除收件箱首次选定门槛）。直接提交至 `feat/tauri-migration` 分支（更新 PR #69）。
+
+- **已完成项与关键改动**：
+  - **治理与文档**：新增 `docs/adr/0012-intent-realignment.md`；更新 `AGENTS.md`（红线 #1/#2、当前阶段、范围边界）与 `README.md`（严格只读阅读器、项目空间、纯 Rust CJK 全文检索、默认收件箱与 M-D 暂缓说明）。
+  - **M-A（瘦身与严格只读）**：
+    - 移除 `apps/desktop/package.json` 全部 6 个 `@codemirror/*` 依赖并更新 `package-lock.json`（移除 23 个包），删除 `apps/desktop/src/components/MarkdownEditor.tsx` 及 `index.css` 中的 `.tenon-cm` 样式；
+    - `apps/desktop/src-tauri/src/{state,lib}.rs` 与 `commands/{workspace,document}.rs`：移除 `open_targets`、`open_for_edit`、`save_document`、`save_document_as`、`restore_previous_version`、`preview_markdown` 及 `can_edit` 字段；
+    - `apps/desktop/src-tauri/src/commands/capture.rs`：新增 `resolve_effective_inbox`（未手动指定时默认工作区 `Inbox/`，无工作区时兜底 `<data_dir>/inbox/`），移除 `needs_inbox: true` 阻断；同步更新 `CaptureWindow.tsx`、`HomeView.tsx` 与 `App.tsx`；
+    - `ReaderView.tsx` 回归严格只读阅读器并新增「在文件夹中显示」；`InteractiveBlocks.tsx` 移除 `PanelView`（保留源码回退）；`HomeView.tsx` 移除前置收件箱门禁卡、大面积拖放画布与「调整主页」模块管理；`AssistantSidebar.tsx` 移除 `8/32 KiB` 字节预算条与二次确认仪式；`OrganizeView.tsx` 默认展示「异常队列」并将 5 分区高级设置折叠至「展开规则 / 计划 / 范围」，标注 M-D 待实现。
+    - `crates/tenon-core/src/editor.rs` 暂保留以兼容 `tenon-cli`（`markdown import --output`）与核心历史单测，桌面壳与前端不再调用。
+  - **M-B（项目空间与多 Agent 进度同步）**：
+    - 新增 `crates/tenon-core/src/project.rs`（Files-First：`<project_root>/.tenon/project.json` + 自动同步 `PROGRESS.md` + `<data_dir>/projects.json` 轻量路径注册表，防符号链接写入，日志上限 100 条，纯 Rust UTC 时间格式化），含 3 项单元测试；
+    - `apps/cli/src/main.rs` 新增 `tenon project {list, init, register, status, update, milestone}`（均支持 `--json`）；
+    - 新增 `skills/tenon-project/SKILL.md` 并在 `crates/tenon-core/src/resources.rs` 注册到 `SKILLS`；
+    - 新增 `apps/desktop/src-tauri/src/commands/project.rs`（7 个 command）并在 `lib.rs` 注册；新增 `apps/desktop/src/components/ProjectsView.tsx` 并接入顶栏「项目」视图。
+  - **M-C（纯 Rust CJK 全文检索）**：
+    - 新增 `crates/tenon-core/src/fulltext.rs`（CJK bigram + Unicode 词元增量倒排索引，缓存存于 `<data_dir>/search/<hash>.json`，可丢弃重建，不改动库内文件，零 SQLite/C 依赖），支持二字中文查询（如「滑窗」「网络」「算法」）、英文前缀匹配、标题/文件名/标签加权、UTF-8 安全摘要提取、`recent()` 与 AI 上下文格式化，含 3 项单元测试；
+    - 新增 `apps/desktop/src-tauri/src/commands/search.rs`（`search_vault`、`search_recent`、`search_context_for_ai`），在 `AppState` 维护按工作区重置的 `fulltext_index`；
+    - 升级 `QuickOpen.tsx` 支持「文件 / 全文」双模式（`Tab` 切换）与摘要/标签预览；`AssistantSidebar.tsx` 新增「检索库内相关笔记」一键带入上下文。
+- **实际验证命令与真实结果（Linux x86_64，Rust 1.100.0，Node 22）**：
+  - `cargo fmt --all -- --check`：**PASS**
+  - `cargo clippy -p tenon-desktop --no-deps --all-targets -- -D warnings`：**PASS**（0 警告）
+  - `cargo clippy -p tenon-cli --no-deps --all-targets -- -D warnings`：**PASS**（0 警告）
+  - `cargo clippy -p tenon-ai --no-deps --all-targets -- -D warnings`：**PASS**（0 警告）
+  - `cargo clippy --workspace --all-targets -- -D warnings`：**NOT RUN（本轮未重跑；既有 Linux `moves.rs:411` `drop_non_drop` 见下方迁移记录）**
+  - `npm --prefix apps/desktop run build`（`tsc --noEmit && vite build`）：**PASS**（CSS `30.19 kB` / JS **`404.37 kB`**，较移除 CodeMirror 前 `930.15 kB` 缩减 **56.5%**）
+  - `cargo test -p tenon-core --lib -- project fulltext markdown_model`：**PASS**（8 passed / 0 failed）
+  - `cargo test --workspace --no-fail-fast`：**无回归，仅既有 Linux 平台差异**：`tenon-ai` 29 passed / 0 failed / 8 ignored；`tenon-core --lib` **151 passed**（+6 新增）/ 16 failed / 3 ignored（13 项 Windows-only NTFS 移动 + 3 项 Linux `..` 路径拒绝）；`tenon-core --test organize_samples` 3 passed / 0 failed；`tenon-core --test fixtures` 1 passed / 2 failed（`..` 路径拒绝）；`tenon-cli --test cli` 6 passed / 2 failed（`..` 路径拒绝）
+  - `tenon project` CLI 端到端冒烟（临时目录 `init` → `update` → `milestone` → `list --json` → `PROGRESS.md` → `skills path tenon-project`）：**PASS**
+  - `browser` 子代理目视验收（`http://127.0.0.1:5173`，1280×800，浏览器预览模式）：**PASS**（已修复首次检查发现的 `ProjectsView` 1280×800 双侧栏下顶栏按钮换行遮挡问题，并确认 `/tenon-icon.svg` 正常加载、Light/Paper/Dark 切换正常、0 控制台错误、0 水平溢出）
+  - `cargo build --release --locked`、Windows CI、真实 Codex/Claude 端到端、WebView2 真机性能：**NOT RUN**
+- **已知限制 / 踩坑记录**：
+  - 首次 `browser` 子代理检查 `HomeView` 时 `/tenon-icon.svg` 出现一次 403 资源报错（`curl` 校验 Vite 实为 `200 OK`），重载复检后图标正常渲染且 0 报错。
+  - `tenon-core::fulltext` 当前采用整库增量扫描 `mtime + size`，尚未监听 `tenon:fs-changed` 主动在后台增量刷新（在每次查询时自动增量同步）。
+  - **M-D**（高置信自动归档执行器 + 可撤销日志/链接检查、AI 要点提取流水线、自定义 Agent/API Provider）按用户指示暂缓，尚未开始实现。
+- **下一阶段接手入口**：
+  - 推送更新后的 PR #69（`feat/tauri-migration`），关注 Windows CI（`windows-2022`）完整构建与 `scripts/package.ps1`；
+  - 若需推进 M-D，按 [ADR 0012](adr/0012-intent-realignment.md) 第 4 节授权边界直接接入高置信自动归档执行器、要点提取与自定义 Provider；
+  - PR #68（GPUI 组件属性编辑）仍保持挂起未改动。
+
 ## Tauri v2 迁移（2026-12-28）
 
 依据：[ADR 0011](adr/0011-tauri-stack.md)（取代 [ADR 0001](adr/0001-native-stack.md)）及《Tenon Tauri 迁移评估（2026-12-28）》。直接替换并移除 GPUI 层，删除试验区（`playground`）与桌面端 Agent 写盘 UI 入口（`playground/writer.rs`），其余能力全量迁移至 Tauri v2 + React/TypeScript/Tailwind/CodeMirror 6。PR #68（`feat/07b-4-acceptance`，GPUI 组件属性编辑）挂起待用户决定。

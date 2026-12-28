@@ -1,4 +1,5 @@
 use std::{
+    fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -27,6 +28,7 @@ pub struct CaptureIntakeDto {
     pub accepted: usize,
     pub skipped: Vec<String>,
     pub folders: Vec<FolderPreviewDto>,
+    pub inbox_used: String,
     pub needs_inbox: bool,
 }
 
@@ -51,8 +53,31 @@ pub struct InboxSuggestionDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct CaptureStateDto {
     pub inbox: Option<String>,
+    pub effective_inbox: String,
+    pub using_default_inbox: bool,
     pub jobs: Vec<Job>,
     pub suggestions: Vec<InboxSuggestionDto>,
+}
+
+/// 解析当前生效的收件箱：优先使用用户设置；否则默认兜底为当前工作区 `Inbox/`，
+/// 若未打开工作区则兜底到 `<data_dir>/inbox/`（ADR 0012）。
+pub fn resolve_effective_inbox(
+    explicit: Option<&Path>,
+    workspace_root: Option<&Path>,
+    data_dir: &Path,
+) -> (PathBuf, bool) {
+    if let Some(dir) = explicit {
+        return (dir.to_owned(), false);
+    }
+    if let Some(root) = workspace_root {
+        return (root.join("Inbox"), true);
+    }
+    (data_dir.join("inbox"), true)
+}
+
+fn ensure_inbox_ready(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|e| format!("无法准备收件箱目录：{e}"))?;
+    inbox::check(path).map_err(|e| e.to_string())
 }
 
 fn suggestion_dto(job_id: &str, s: &InboxSuggestion) -> InboxSuggestionDto {
@@ -68,6 +93,11 @@ fn suggestion_dto(job_id: &str, s: &InboxSuggestion) -> InboxSuggestionDto {
 
 fn build_state_dto(shared: &SharedState) -> Result<CaptureStateDto, String> {
     let guard = shared.0.lock().map_err(|_| "状态锁已损坏")?;
+    let (effective, using_default) = resolve_effective_inbox(
+        guard.settings.inbox.as_deref(),
+        guard.workspace.as_ref().map(|w| w.root()),
+        &guard.data_dir,
+    );
     let suggestions = guard
         .capture_suggestions
         .iter()
@@ -75,6 +105,8 @@ fn build_state_dto(shared: &SharedState) -> Result<CaptureStateDto, String> {
         .collect();
     Ok(CaptureStateDto {
         inbox: guard.settings.inbox.as_deref().map(path_str),
+        effective_inbox: path_str(&effective),
+        using_default_inbox: using_default,
         jobs: guard.capture_jobs.clone(),
         suggestions,
     })
@@ -190,19 +222,14 @@ pub fn capture_submit_paths(
 ) -> Result<CaptureIntakeDto, String> {
     let (inbox_path, excluded) = {
         let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        (
-            guard.settings.inbox.clone(),
-            guard.settings.excluded_names.clone(),
-        )
+        let (eff, _) = resolve_effective_inbox(
+            guard.settings.inbox.as_deref(),
+            guard.workspace.as_ref().map(|w| w.root()),
+            &guard.data_dir,
+        );
+        (eff, guard.settings.excluded_names.clone())
     };
-    let Some(inbox_path) = inbox_path else {
-        return Ok(CaptureIntakeDto {
-            accepted: 0,
-            skipped: Vec::new(),
-            folders: Vec::new(),
-            needs_inbox: true,
-        });
-    };
+    ensure_inbox_ready(&inbox_path)?;
     let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let intake =
         capture::inspect(Payload::Files(path_bufs), &inbox_path).map_err(|e| e.to_string())?;
@@ -231,6 +258,7 @@ pub fn capture_submit_paths(
         accepted,
         skipped: intake.skipped,
         folders,
+        inbox_used: path_str(&inbox_path),
         needs_inbox: false,
     })
 }
@@ -243,11 +271,14 @@ pub fn capture_confirm_folder_import(
 ) -> Result<usize, String> {
     let (inbox_path, excluded) = {
         let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        (
-            guard.settings.inbox.clone().ok_or("请先选择收件箱")?,
-            guard.settings.excluded_names.clone(),
-        )
+        let (eff, _) = resolve_effective_inbox(
+            guard.settings.inbox.as_deref(),
+            guard.workspace.as_ref().map(|w| w.root()),
+            &guard.data_dir,
+        );
+        (eff, guard.settings.excluded_names.clone())
     };
+    ensure_inbox_ready(&inbox_path)?;
     let folder = PathBuf::from(&folder_path);
     let scanned =
         capture::scan_folder(&folder, &inbox_path, excluded).map_err(|e| e.to_string())?;
@@ -281,16 +312,14 @@ pub fn capture_submit_text(
 ) -> Result<CaptureIntakeDto, String> {
     let inbox_path = {
         let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        guard.settings.inbox.clone()
+        let (eff, _) = resolve_effective_inbox(
+            guard.settings.inbox.as_deref(),
+            guard.workspace.as_ref().map(|w| w.root()),
+            &guard.data_dir,
+        );
+        eff
     };
-    let Some(inbox_path) = inbox_path else {
-        return Ok(CaptureIntakeDto {
-            accepted: 0,
-            skipped: Vec::new(),
-            folders: Vec::new(),
-            needs_inbox: true,
-        });
-    };
+    ensure_inbox_ready(&inbox_path)?;
     let payload = Payload::text(text, html.map(|h| (h, origin)));
     let intake = capture::inspect(payload, &inbox_path).map_err(|e| e.to_string())?;
     let accepted = enqueue_items(&app, state.inner(), &inbox_path, None, intake.items)?;
@@ -298,6 +327,7 @@ pub fn capture_submit_text(
         accepted,
         skipped: intake.skipped,
         folders: Vec::new(),
+        inbox_used: path_str(&inbox_path),
         needs_inbox: false,
     })
 }
@@ -390,9 +420,11 @@ pub fn capture_suggestions(
 ) -> Result<Vec<InboxSuggestionDto>, String> {
     let (data_dir, inbox_path, root, excluded, jobs) = {
         let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
-        let Some(inbox_path) = guard.settings.inbox.clone() else {
-            return Ok(Vec::new());
-        };
+        let (inbox_path, _) = resolve_effective_inbox(
+            guard.settings.inbox.as_deref(),
+            guard.workspace.as_ref().map(|w| w.root()),
+            &guard.data_dir,
+        );
         let root = guard
             .workspace
             .as_ref()
@@ -464,7 +496,11 @@ pub fn capture_confirm_suggestion(
             .get(&job_id)
             .cloned()
             .ok_or("建议已失效")?;
-        let inbox_path = guard.settings.inbox.clone().ok_or("未选择收件箱")?;
+        let (inbox_path, _) = resolve_effective_inbox(
+            guard.settings.inbox.as_deref(),
+            guard.workspace.as_ref().map(|w| w.root()),
+            &guard.data_dir,
+        );
         let root = guard
             .workspace
             .as_ref()
@@ -507,7 +543,7 @@ pub fn capture_confirm_suggestion(
         }
     }
     Ok(if ok {
-        "已确认归类，文件仍在收件箱。可在“整理 → 计划”中核对移动。".into()
+        "已确认归类，文件仍在收件箱。可在“整理”中核对移动。".into()
     } else {
         "笔记或规则已变化，未确认。请重新核对建议。".into()
     })

@@ -183,20 +183,11 @@ export interface QuizComponent {
   answer: number;
 }
 
-export interface PanelComponent {
-  type: "panel";
-  title: string;
-  columns: number;
-  expression: "sum" | "count" | "remaining";
-  rows: { label: string; value: number }[];
-}
-
 export type InteractiveComponent =
   | CompareComponent
   | ExplorerComponent
   | StepperComponent
-  | QuizComponent
-  | PanelComponent;
+  | QuizComponent;
 
 export type Inline =
   | { type: "text"; value: string }
@@ -274,7 +265,6 @@ export interface LoadedDocument {
   relative: string;
   name: string;
   model: DocumentModel;
-  can_edit: boolean;
   is_image: boolean;
   image_data_url: string | null;
 }
@@ -293,9 +283,6 @@ export interface TabItem {
   relative: string;
   name: string;
   doc: LoadedDocument;
-  mode: "read" | "edit" | "split";
-  draft: string;
-  dirty: boolean;
   scrollTop: number;
 }
 
@@ -377,6 +364,8 @@ export interface InboxSuggestionDto {
 
 export interface CaptureStateDto {
   inbox: string | null;
+  effective_inbox: string;
+  using_default_inbox: boolean;
   jobs: CaptureJob[];
   suggestions: InboxSuggestionDto[];
 }
@@ -385,7 +374,61 @@ export interface CaptureIntakeDto {
   accepted: number;
   skipped: string[];
   folders: { path: string; name: string; files: string[]; links: number }[];
+  inbox_used: string;
   needs_inbox: boolean;
+}
+
+export type ProjectStatus = "active" | "paused" | "done" | "archived";
+export type MilestoneState = "todo" | "doing" | "done";
+
+export interface Milestone {
+  id: string;
+  title: string;
+  state: MilestoneState;
+  note: string;
+}
+
+export interface ProgressLog {
+  timestamp: number;
+  agent: string;
+  summary: string;
+  next_step?: string | null;
+}
+
+export interface ProjectMeta {
+  version: number;
+  id: string;
+  name: string;
+  goal: string;
+  status: ProjectStatus;
+  updated_at: number;
+  tags: string[];
+  agents: string[];
+  milestones: Milestone[];
+  logs: ProgressLog[];
+}
+
+export interface ProjectSummary {
+  root: string;
+  exists: boolean;
+  meta: ProjectMeta | null;
+  error: string | null;
+}
+
+export interface SearchHit {
+  path: string;
+  relative: string;
+  name: string;
+  title: string;
+  snippet: string;
+  score: number;
+  modified_secs: number;
+  tags: string[];
+}
+
+export interface AiSearchContextDto {
+  hits: SearchHit[];
+  context_text: string;
 }
 
 export interface EvidenceDto {

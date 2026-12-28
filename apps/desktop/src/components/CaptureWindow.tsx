@@ -10,12 +10,8 @@ export function CaptureWindow() {
     if (!text.trim()) return;
     try {
       const res = await api.captureSubmitText(text.trim());
-      if (res.needs_inbox) {
-        setStatus("请先在主窗口选择收件箱。");
-        return;
-      }
       setText("");
-      setStatus(`已加入收藏队列（${res.accepted} 项）。`);
+      setStatus(`已加入收藏队列（${res.accepted} 项）→ ${res.inbox_used}`);
     } catch (e) {
       setStatus(String(e));
     }
@@ -66,9 +62,7 @@ export function CaptureWindow() {
             onClick={async () => {
               try {
                 const res = await api.captureClipboard();
-                setStatus(
-                  res.needs_inbox ? "请先在主窗口选择收件箱。" : `已收藏剪贴板（${res.accepted}）`,
-                );
+                setStatus(`已收藏剪贴板（${res.accepted}）→ ${res.inbox_used}`);
               } catch (e) {
                 setStatus(String(e));
               }

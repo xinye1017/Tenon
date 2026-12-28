@@ -4,6 +4,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import type {
   ActiveThemeDto,
+  AiSearchContextDto,
   AiStateDto,
   BootstrapDto,
   CaptureIntakeDto,
@@ -13,15 +14,20 @@ import type {
   HistoryEntryDto,
   LoadedDocument,
   MetricsDto,
+  MilestoneState,
   ModelPreviewDto,
   OrganizeSnapshotDto,
   PlanDto,
+  ProjectMeta,
+  ProjectStatus,
+  ProjectSummary,
   ProviderDto,
   QuickOpenResult,
   QuoteDraft,
   ResolvedLink,
   ReviewDto,
   Rule,
+  SearchHit,
   Settings,
   TreeRow,
   WorkspaceDto,
@@ -124,29 +130,61 @@ export const api = {
   openFolderContaining: (filePath: string) =>
     invoke<WorkspaceDto>("open_folder_containing", { filePath }),
 
-  // Documents & Editor
+  // Documents (strictly read-only reader, ADR 0012)
   readDocument: (path: string) => invoke<LoadedDocument>("read_document", { path }),
-  previewMarkdown: (source: string, documentPath: string | null) =>
-    invoke<DocumentModel>("preview_markdown", { source, documentPath }),
   readLocalImage: (url: string) => invoke<string>("read_local_image", { url }),
   searchInDocument: (text: string, query: string) =>
     invoke<{ start: number; end: number }[]>("search_in_document", { text, query }),
   resolveLink: (documentPath: string, url: string) =>
     invoke<ResolvedLink>("resolve_link", { documentPath, url }),
-  openForEdit: (path: string) => invoke<string>("open_for_edit", { path }),
-  saveDocument: (path: string, text: string) =>
-    invoke<{ path: string; revision: string; model: DocumentModel }>(
-      "save_document",
-      { path, text },
-    ),
-  saveDocumentAs: (path: string, text: string) =>
-    invoke<{ path: string; revision: string; model: DocumentModel }>(
-      "save_document_as",
-      { path, text },
-    ),
-  restorePreviousVersion: (path: string) =>
-    invoke<string>("restore_previous_version", { path }),
   loadHomeNote: () => invoke<DocumentModel | null>("load_home_note"),
+
+  // Full-text search
+  searchVault: (query: string, limit = 30) =>
+    invoke<SearchHit[]>("search_vault", { query, limit }),
+  searchRecent: (limit = 20) =>
+    invoke<SearchHit[]>("search_recent", { limit }),
+  searchContextForAi: (query: string, limit = 6) =>
+    invoke<AiSearchContextDto>("search_context_for_ai", { query, limit }),
+
+  // Projects & multi-Agent progress sync
+  projectList: () => invoke<ProjectSummary[]>("project_list"),
+  projectInit: (path: string, name: string, goal: string, tags?: string[]) =>
+    invoke<ProjectMeta>("project_init", { path, name, goal, tags }),
+  projectRegister: (path: string) => invoke<string>("project_register", { path }),
+  projectRemove: (path: string) => invoke<void>("project_remove", { path }),
+  projectStatus: (path: string) => invoke<ProjectMeta>("project_status", { path }),
+  projectUpdate: (
+    path: string,
+    payload: {
+      agent: string;
+      summary: string;
+      next_step?: string;
+      status?: ProjectStatus;
+      goal?: string;
+      tags?: string[];
+    },
+  ) =>
+    invoke<ProjectMeta>("project_update", {
+      path,
+      agent: payload.agent,
+      summary: payload.summary,
+      nextStep: payload.next_step ?? null,
+      status: payload.status ?? null,
+      goal: payload.goal ?? null,
+      tags: payload.tags ?? null,
+    }),
+  projectSetMilestone: (
+    path: string,
+    payload: { id?: string; title: string; state: MilestoneState; note?: string },
+  ) =>
+    invoke<ProjectMeta>("project_set_milestone", {
+      path,
+      id: payload.id ?? null,
+      title: payload.title,
+      state: payload.state,
+      note: payload.note ?? null,
+    }),
 
   // Themes
   listThemes: () => invoke<ActiveThemeDto["themes"]>("list_themes"),
@@ -275,12 +313,13 @@ export function createBrowserPreviewData(): {
   organize: OrganizeSnapshotDto;
   providers: ProviderDto[];
   ai: AiStateDto;
+  projects: ProjectSummary[];
+  searchHits: SearchHit[];
 } {
   const sampleDoc: LoadedDocument = {
     path: "/demo/Notebook/两条规则.md",
     relative: "两条规则.md",
     name: "两条规则.md",
-    can_edit: true,
     is_image: false,
     image_data_url: null,
     model: {
@@ -501,6 +540,8 @@ export function createBrowserPreviewData(): {
     doc: sampleDoc,
     captures: {
       inbox: "/demo/Notebook/收件箱",
+      effective_inbox: "/demo/Notebook/收件箱",
+      using_default_inbox: false,
       jobs: [
         {
           id: "j1",
@@ -671,5 +712,64 @@ export function createBrowserPreviewData(): {
       workspace_access: false,
       status_label: "就绪",
     },
+    projects: [
+      {
+        root: "/demo/Notebook",
+        exists: true,
+        error: null,
+        meta: {
+          version: 1,
+          id: "tenon-workbench",
+          name: "Tenon 回归初衷重构",
+          goal: "完成严格只读阅读器、项目空间同步与纯 Rust CJK 全文检索（M-A ~ M-C）",
+          status: "active",
+          updated_at: Math.floor(Date.now() / 1000) - 90,
+          tags: ["Rust", "Tauri", "AI"],
+          agents: ["antigravity", "codex"],
+          milestones: [
+            { id: "m-a", title: "M-A 减法清理（只读阅读器）", state: "done", note: "移除 CodeMirror 6 与编辑写盘" },
+            { id: "m-b", title: "M-B 项目空间与 CLI 同步", state: "done", note: ".tenon/project.json + PROGRESS.md" },
+            { id: "m-c", title: "M-C CJK 全文检索", state: "doing", note: "接入 Quick Open 与 AI 上下文" },
+            { id: "m-d", title: "M-D 分级自动归档与自定义 Provider", state: "todo", note: "后续阶段实现" },
+          ],
+          logs: [
+            {
+              timestamp: Math.floor(Date.now() / 1000) - 90,
+              agent: "antigravity",
+              summary: "完成纯 Rust CJK bigram 增量索引与 tenon project CLI",
+              next_step: "完成前端联调与浏览器视觉验收",
+            },
+            {
+              timestamp: Math.floor(Date.now() / 1000) - 2400,
+              agent: "codex",
+              summary: "完成 ADR 0012 与只读阅读边界审查",
+              next_step: "移除桌面端 CodeMirror 依赖",
+            },
+          ],
+        },
+      },
+    ],
+    searchHits: [
+      {
+        path: "/demo/Notebook/算法/滑动窗口.md",
+        relative: "算法/滑动窗口.md",
+        name: "滑动窗口.md",
+        title: "滑动窗口模板",
+        snippet: "…用滑窗维护最长无重复子串，右指针扩张、左指针在频次超限时收缩，时间复杂度 O(n)…",
+        score: 26,
+        modified_secs: Math.floor(Date.now() / 1000) - 600,
+        tags: ["算法", "双指针"],
+      },
+      {
+        path: "/demo/Notebook/计算机网络/拥塞控制.md",
+        relative: "计算机网络/拥塞控制.md",
+        name: "拥塞控制.md",
+        title: "TCP 接收窗口与拥塞控制",
+        snippet: "…流量控制通过接收窗口通知发送端剩余缓冲区空间，滑动窗口协议避免队头阻塞…",
+        score: 18,
+        modified_secs: Math.floor(Date.now() / 1000) - 3600,
+        tags: ["网络", "TCP"],
+      },
+    ],
   };
 }
