@@ -80,6 +80,44 @@
 | V10 | Phase 07 三套主题（Light / Dark / Paper）与 100%/150%/200% DPI 视觉核对 | `docs/manual-checklist.md` J 节 |
 | V2 | 真机输入法、DPI、GPU 与帧率 | `docs/manual-checklist.md` B 节 |
 
+## Tauri v2 迁移（2026-12-28）
+
+依据：[ADR 0011](adr/0011-tauri-stack.md)（取代 [ADR 0001](adr/0001-native-stack.md)）及《Tenon Tauri 迁移评估（2026-12-28）》。直接替换并移除 GPUI 层，删除试验区（`playground`）与桌面端 Agent 写盘 UI 入口（`playground/writer.rs`），其余能力全量迁移至 Tauri v2 + React/TypeScript/Tailwind/CodeMirror 6。PR #68（`feat/07b-4-acceptance`，GPUI 组件属性编辑）挂起待用户决定。
+
+- **已完成项与关键改动**：
+  - 治理与文档：新增 `docs/adr/0011-tauri-stack.md`，将 `docs/adr/0001-native-stack.md` 标为已取代；更新 `AGENTS.md`（重写红线 #2 为受控 WebView 边界）、`README.md`、`.gitignore`、`.github/workflows/ci.yml` 与 `scripts/package.ps1`。
+  - 移除 GPUI：删除 `crates/tenon-ui` 与原 GPUI `apps/desktop`；根 `Cargo.toml` 移除 `gpui-kit`、`windows`、`windows-core`、`raw-window-handle`，工作区成员改为 `["apps/cli", "apps/desktop/src-tauri", "crates/*"]`（`Cargo.lock` 体积从 228 KB 降至 137 KB）。
+  - 核心与 AI 层（增量 DTO 导出）：
+    - `crates/tenon-core/src/markdown_model.rs`：新增 `DocumentModel` 语义 AST（复用 `tenon-core::markdown::parse`、双链、提示块及折叠 hint、图片白名单与 `tenon-ui` 围栏校验），含 2 项单元测试；
+    - 为 `theme`、`anchor::DocumentId`、`interactive` 五类组件及 `tenon-ai` 的 `Detection` / `Availability` / `Capabilities` / `Approval` / `Usage` / `Status` 补充 `Serialize` 派生。
+  - Tauri v2 Rust 壳与 IPC 桥（`apps/desktop/src-tauri/`）：
+    - 最小权限 `capabilities/default.json`（无直接 fs/shell/http 插件）与严格 CSP；
+    - 6 个 command 模块（`workspace`、`document`、`theme`、`capture`、`assistant`、`organize`）覆盖工作区/文件树/监听/Quick Open、文档语义阅读/分栏预览/受限本地图片/编辑冲突保护与上一版恢复、TOML 主题热重载/导入导出、收藏队列/收件箱规则建议、AI 助手（33 ms 节流事件转发 + 字节预算检查 + 审批 + 历史记录 + 退出清理进程树）、知识整理全套件（范围/索引/提问与学习示例/集合/规则回归审查与回退/回测指标/整理计划/单篇与整批移动及撤销/模型预览）；
+    - `tray.rs` 实现系统托盘、快速收藏小窗与全局快捷键 `Ctrl+Alt+Space`。
+  - React/TypeScript/Tailwind v4/CodeMirror 6 前端（`apps/desktop/src/`）：
+    - `theme.ts` 与 `index.css`：将 TOML 主题 1:1 映射为 CSS 变量与 `color-scheme`；
+    - 组件：`FileTree`、`QuickOpen`（原生 `<dialog>`）、`HomeView`（模块化主页 + 收件箱卡片 + 收藏队列 + 建议确认 + 后台设置弹窗）、`ReaderView`（阅读/分栏/CodeMirror 6 源码 + IME 安全查找栏 + 目录 + 划词浮条）、`MarkdownRenderer`（零 `dangerouslySetInnerHTML`）、`InteractiveBlocks`（Compare / Explorer / Stepper / Quiz 提交前答案保护 / Panel）、`OrganizeView`（5 分区）、`AssistantSidebar`、`CaptureWindow`。
+- **实际验证命令与结果（Linux x86_64，Rust 1.100.0，Node 22）**：
+  - `cargo fmt --all -- --check`：**PASS**
+  - `cargo clippy -p tenon-desktop --no-deps --all-targets -- -D warnings`：**PASS**（0 警告）
+  - `cargo clippy -p tenon-ai --no-deps --all-targets -- -D warnings`：**PASS**（0 警告）
+  - `cargo clippy -p tenon-cli --no-deps --all-targets -- -D warnings`：**PASS**（0 警告）
+  - `cargo clippy --workspace --all-targets -- -D warnings`：**FAIL（既有平台警告）**，仅 `crates/tenon-core/src/organize/moves.rs:411` 的 Linux `clippy::drop_non_drop`
+  - `npm --prefix apps/desktop run build`（`tsc --noEmit && vite build`）：**PASS**（输出 CSS 30.59 kB / JS 930.15 kB）
+  - `cargo test -p tenon-ai`：**PASS**（29 passed / 0 failed / 8 ignored）
+  - `cargo test -p tenon-core markdown_model`：**PASS**（2 passed / 0 failed）
+  - `cargo test --workspace --no-fail-fast`：**部分 FAIL（既有 Linux 环境差异）**：`tenon-core --lib` 145 passed / 16 failed / 3 ignored（13 项 Windows-only NTFS 移动/重命名 + 3 项 Linux `..` 路径拒绝）；`tenon-core --test fixtures` 1 passed / 2 failed（`OutsideWorkspace` 含 `..`）；`tenon-core --test organize_samples` 3 passed / 0 failed；`tenon-cli --test cli` 6 passed / 2 failed（同上 `..` 路径拒绝）
+  - `browser` 子代理目视验收（`http://127.0.0.1:5173`，1280×800，浏览器预览模式）：**PASS**（Light / Paper / Dark 主题、5 类交互块、Quiz 答案保护、主页、整理页全部无 JS 错误与水平溢出；已修复 `/favicon.ico` 404 与窄屏占位符截断）
+  - `cargo build --release --locked`：**NOT RUN**（Linux 下仅校验 debug check/clippy/test；release 与打包待 Windows CI）
+  - Windows CI、真实 Codex/Claude 端到端、WebView2 内存/启动/空闲 CPU 实测、真机托盘/快捷键/拖放：**NOT RUN**
+- **已知限制 / 注意事项**：
+  - 浏览器预览模式（非 Tauri 容器）仅使用内置只读示例数据验证前端渲染与交互，真实文件读写/AI 进程/托盘须在 Tauri 桌面运行时验证。
+  - `tenon-desktop` 目前未编写前端自动化 E2E 测试，阅读器目录高亮暂未接入 scroll-spy。
+  - PR #68（`feat/07b-4-acceptance`）未合并且未改动，挂起待用户决定是否关闭或后续在 React 前端重做属性编辑。
+- **下一阶段接手入口**：
+  - 推送 `feat/tauri-migration` 并观察 Windows CI（`windows-2022`）完整构建、`clippy -D warnings`、全量测试与 `scripts/package.ps1` 产出；
+  - 在 Windows 真机实测 WebView2 冷启动首帧、空工作区内存、空闲 CPU、大文档/万级文件树滚动、中文 IME、拖放、托盘与 `Ctrl+Alt+Space`，并将新基线回填 `docs/performance.md`。
+
 ## Phase 07（2026-12-26 · 纯原生 UI 精雕）
 
 任务书：`docs/phase-07-intelligent-documents.md`（v2.0）。严格维持默认只读、零 WebView、不修改 `Cargo.toml`/`Cargo.lock` 与零硬编码色值（全部颜色源自 `cx.theme()` / `ReadingStyle`）。

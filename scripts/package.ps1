@@ -3,6 +3,11 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot
 Set-Location $root
 
+npm --prefix apps/desktop ci
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+npm --prefix apps/desktop run build
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 cargo build --release --locked -p tenon-desktop -p tenon-cli
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

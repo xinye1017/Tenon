@@ -52,7 +52,7 @@ impl TryFrom<String> for Revision {
 }
 
 /// 文档来源。内容相同的两个文件不是同一来源。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DocumentId {
     pub workspace: PathBuf,
     /// 相对工作区根目录。

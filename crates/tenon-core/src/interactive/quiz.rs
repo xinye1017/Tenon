@@ -1,9 +1,9 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Fault, Object, check_count, check_length, check_name, check_title};
 
 /// 单选自测。`answer` 与各项的 `feedback` 只能在提交后显示。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Quiz {
     pub title: String,
     pub question: String,
@@ -12,7 +12,7 @@ pub struct Quiz {
     pub answer: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Choice {
     pub text: String,
     pub feedback: String,

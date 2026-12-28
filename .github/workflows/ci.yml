@@ -18,6 +18,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
       - uses: actions/cache@v4
         with:
           path: |
@@ -26,10 +31,11 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - run: rustup toolchain install
+      - run: npm --prefix apps/desktop ci
+      - run: npm --prefix apps/desktop run build
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy -p tenon-desktop --features bench --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
       - run: ./scripts/package.ps1
       - uses: actions/upload-artifact@v4
         with:

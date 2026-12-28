@@ -1,6 +1,6 @@
 use std::{fmt, ops::Range};
 
-use serde::{Deserialize, Deserializer, de::Visitor};
+use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
 
 use super::{
     Fault, Object, check_count, check_length, check_name, check_range, check_title, present,
@@ -8,7 +8,7 @@ use super::{
 };
 
 /// 参数图解：在给定样本之间切换参数，查看指标与说明。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Explorer {
     pub title: String,
     pub parameter: String,
@@ -21,7 +21,7 @@ pub struct Explorer {
     pub samples: Vec<Sample>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Sample {
     pub at: Position,
     /// 非负有限值。
@@ -30,7 +30,8 @@ pub struct Sample {
     pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum Position {
     Number(f64),
     Label(String),

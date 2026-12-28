@@ -15,6 +15,7 @@ pub mod interactive;
 pub mod jobs;
 pub mod links;
 pub mod markdown;
+pub mod markdown_model;
 pub mod organize;
 pub mod resources;
 pub mod search;
