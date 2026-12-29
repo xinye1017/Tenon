@@ -12,6 +12,7 @@ import type {
   Collection,
   DocumentModel,
   HistoryEntryDto,
+  HomeActivity,
   LoadedDocument,
   MetricsDto,
   MilestoneState,
@@ -199,6 +200,9 @@ export const api = {
     invoke<void>("export_theme", { id, targetPath }),
   openThemeFile: (id: string) => invoke<void>("open_theme_file", { id }),
 
+  homeActivity: (midnights: number[]) => invoke<HomeActivity>("home_activity", { midnights }),
+  homePending: () => invoke<number | null>("home_pending"),
+
   // Captures
   captureList: () => invoke<CaptureStateDto>("capture_list"),
   captureSetInbox: (path: string) => invoke<CaptureStateDto>("capture_set_inbox", { path }),
@@ -213,8 +217,14 @@ export const api = {
   captureRetry: (id: string) => invoke<void>("capture_retry", { id }),
   captureClearFinished: () => invoke<CaptureStateDto>("capture_clear_finished"),
   captureSuggestions: () => invoke<CaptureStateDto["suggestions"]>("capture_suggestions"),
-  captureConfirmSuggestion: (jobId: string) =>
-    invoke<string>("capture_confirm_suggestion", { jobId }),
+  captureAiReview: (jobId: string, approved?: [string, string]) =>
+    invoke<{ prompt: string; provider: string; suggestion: CaptureStateDto["suggestions"][number] | null }>(
+      "capture_ai_review", { jobId, approved },
+    ),
+  captureConfirmSuggestion: (item: CaptureStateDto["suggestions"][number]) =>
+    invoke<string>("capture_confirm_suggestion", {
+      jobId: item.job_id, notePath: item.note_path, targetId: item.target_id, targetPath: item.target_path,
+    }),
   captureHideQuickWindow: () => invoke<void>("capture_hide_quick_window"),
 
   // AI Assistant
@@ -492,8 +502,8 @@ export function createBrowserPreviewData(): {
   return {
     bootstrap: {
       version: "0.2.0-alpha",
-      theme_id: "light",
-      theme: BUILTIN_THEMES.light,
+      theme_id: "dark",
+      theme: BUILTIN_THEMES.dark,
       theme_error: null,
       themes: [
         { id: "light", name: "Light", custom: false },
@@ -503,15 +513,15 @@ export function createBrowserPreviewData(): {
       startup_path: null,
       data_dir: "/demo/.config/Tenon",
       settings: {
-        recent_workspaces: ["/demo/Notebook"],
+        recent_workspaces: ["/demo/Notebook", "/demo/算法笔记", "/demo/设计资料"],
         inbox: "/demo/Notebook/收件箱",
         home_note: null,
         home_modules: ["captures", "workspaces", "files"],
         excluded_names: ["node_modules"],
-        theme: "light",
+        theme: "dark",
         tree_visible: true,
-        tree_width: 256,
-        assistant_visible: true,
+        tree_width: 224,
+        assistant_visible: false,
         assistant_width: 340,
         interactive_blocks: true,
         provider: "codex",
@@ -520,6 +530,7 @@ export function createBrowserPreviewData(): {
           { workspace: "/demo/Notebook", path: "两条规则.md", opened: Math.floor(Date.now() / 1000) - 60 },
           { workspace: "/demo/Notebook", path: "算法/滑动窗口.md", opened: Math.floor(Date.now() / 1000) - 3600 },
           { workspace: "/demo/Notebook", path: "计算机网络/拥塞控制.md", opened: Math.floor(Date.now() / 1000) - 7200 },
+          { workspace: "/demo/Notebook", path: "双指针.md", opened: Math.floor(Date.now() / 1000) - 90000 },
         ],
         background: false,
         hotkey: false,
@@ -705,6 +716,7 @@ export function createBrowserPreviewData(): {
       status: "idle",
       model: null,
       usage: null,
+      quotas: [],
       items: [],
       pending_approval: null,
       read_only_history: false,
@@ -720,7 +732,7 @@ export function createBrowserPreviewData(): {
         meta: {
           version: 1,
           id: "tenon-workbench",
-          name: "Tenon 回归初衷重构",
+          name: "Tenon 工作台",
           goal: "完成严格只读阅读器、项目空间同步与纯 Rust CJK 全文检索（M-A ~ M-C）",
           status: "active",
           updated_at: Math.floor(Date.now() / 1000) - 90,

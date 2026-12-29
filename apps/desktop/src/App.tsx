@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
-  ChevronDown,
   FileText,
   FolderGit2,
   FolderOpen,
@@ -49,7 +48,11 @@ import {
 import { applyThemeToDom, BUILTIN_THEMES } from "./theme";
 import { FileTree } from "./components/FileTree";
 import { QuickOpenDialog } from "./components/QuickOpen";
-import { HomeView } from "./components/HomeView";
+import { HomeView } from "./components/home/HomeView";
+import { HomeNav } from "./components/home/HomeNav";
+import { QuickDrop } from "./components/home/QuickDrop";
+import { absolute, saveProgress } from "./components/home/reading";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ReaderView } from "./components/ReaderView";
 import { OrganizeView } from "./components/OrganizeView";
 import { ProjectsView } from "./components/ProjectsView";
@@ -98,6 +101,9 @@ function MainShell() {
   const [tocOpen, setTocOpen] = useState(true);
   const [quickOpen, setQuickOpen] = useState(false);
   const [dragHover, setDragHover] = useState(false);
+  const [drop, setDrop] = useState<"capture" | "settings" | null>(null);
+  const [paths, setPaths] = useState<string[]>([]);
+  const [homeAssistant, setHomeAssistant] = useState(false);
 
   const [captures, setCaptures] = useState<CaptureStateDto>({
     inbox: null,
@@ -119,6 +125,7 @@ function MainShell() {
     status: "idle",
     model: null,
     usage: null,
+    quotas: [],
     items: [],
     pending_approval: null,
     read_only_history: false,
@@ -236,7 +243,7 @@ function MainShell() {
         },
       ]);
       setActiveTabId(demo.doc.path);
-      setView("reader");
+      setView("home");
       setReady(true);
       return;
     }
@@ -299,13 +306,18 @@ function MainShell() {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const unlisteners: (() => void)[] = [];
+    let alive = true;
+    const add = (unlisten: () => void) => {
+      if (alive) unlisteners.push(unlisten);
+      else unlisten();
+    };
     onEvent<ActiveThemeDto>("tenon:theme-changed", (dto) => {
       setThemeId(dto.id);
       setThemeSetting(dto.setting);
       setTheme(dto.theme);
       setThemes(dto.themes);
       setThemeError(dto.error);
-    }).then((u) => unlisteners.push(u));
+    }).then(add);
 
     onEvent<CaptureStateDto>("tenon:captures-changed", (dto) => {
       setCaptures(dto);
@@ -313,56 +325,31 @@ function MainShell() {
         .captureSuggestions()
         .then((s) => setCaptures((prev) => ({ ...prev, suggestions: s })))
         .catch(() => {});
-    }).then((u) => unlisteners.push(u));
+    }).then(add);
 
-    onEvent<AiStateDto>("tenon:ai-updated", (dto) => setAi(dto)).then((u) =>
-      unlisteners.push(u),
-    );
+    onEvent<AiStateDto>("tenon:ai-updated", (dto) => setAi(dto)).then(add);
 
-    onEvent<OrganizeSnapshotDto>("tenon:organize-updated", (dto) => setOrganize(dto)).then(
-      (u) => unlisteners.push(u),
-    );
+    onEvent<OrganizeSnapshotDto>("tenon:organize-updated", (dto) => setOrganize(dto)).then(add);
 
     onEvent("tenon:fs-changed", () => {
       api
         .listTree()
         .then((rows) => setWorkspace((w) => (w ? { ...w, rows } : w)))
         .catch(() => {});
-    }).then((u) => unlisteners.push(u));
+    }).then(add);
 
-    onEvent<{ paths?: string[] }>("tauri://drag-drop", async (payload) => {
-      setDragHover(false);
-      if (!payload.paths || payload.paths.length === 0) return;
-      try {
-        const intake = await api.captureSubmitPaths(payload.paths);
-        if (intake.accepted > 0) {
-          showNotice(`已加入 ${intake.accepted} 项收藏任务 → ${intake.inbox_used}`);
-        }
-        for (const folder of intake.folders) {
-          if (
-            window.confirm(
-              `检测到文件夹「${folder.name}」（含 ${folder.files.length} 个文件）。点击确定导入收件箱副本，取消跳过。`,
-            )
-          ) {
-            await api.captureConfirmFolderImport(folder.path);
-          }
-        }
-        if (intake.skipped.length > 0) {
-          showNotice(`跳过 ${intake.skipped.length} 项：${intake.skipped[0]}`);
-        }
-      } catch (e) {
-        showNotice(String(e));
+    getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (!alive || payload.type === "over") return;
+      setDragHover(payload.type === "enter");
+      if (payload.type === "drop" && payload.paths.length) {
+        setPaths(prev => [...new Set([...prev, ...payload.paths])]);
+        setDrop("capture");
       }
-    }).then((u) => unlisteners.push(u));
-
-    onEvent("tauri://drag-enter", () => setDragHover(true)).then((u) =>
-      unlisteners.push(u),
-    );
-    onEvent("tauri://drag-leave", () => setDragHover(false)).then((u) =>
-      unlisteners.push(u),
-    );
+    }).then(add)
+      .catch(e => showNotice(String(e)));
 
     return () => {
+      alive = false;
       unlisteners.forEach((fn) => fn());
     };
   }, [showNotice]);
@@ -403,7 +390,7 @@ function MainShell() {
         return;
       }
       try {
-        const existing = tabs.find((t) => t.path === path);
+        const existing = (!wsRoot || wsRoot === workspace?.root) && tabs.find((t) => t.path === path);
         if (existing) {
           setActiveTabId(existing.id);
           setView("reader");
@@ -423,14 +410,9 @@ function MainShell() {
           });
           setActiveTabId(item.id);
           setView("reader");
-          const root = wsRoot ?? workspace?.root;
-          if (root) {
-            api
-              .recordRecentFile(root, loaded.path)
-              .then(setSettings)
-              .catch(() => {});
-          }
         }
+        const root = wsRoot ?? workspace?.root;
+        if (root) api.recordRecentFile(root, path).then(setSettings).catch(() => {});
         if (pushHistory) {
           setHistoryStack((stack) => {
             const trimmed = stack.slice(0, historyPos + 1);
@@ -451,7 +433,7 @@ function MainShell() {
     async (path: string) => {
       if (!isTauriRuntime()) {
         showNotice(`浏览器预览模式：切换工作区 ${path}`);
-        return;
+        return true;
       }
       try {
         const ws = await api.openWorkspace(path);
@@ -470,14 +452,17 @@ function MainShell() {
         setSettings(boot.settings);
         if (cap) setCaptures(cap);
         showNotice(`已打开工作区「${ws.name}」`);
+        return true;
       } catch (e) {
         showNotice(String(e));
+        return false;
       }
     },
     [showNotice],
   );
 
   const handleOpenFolderDialog = useCallback(async () => {
+    if (!isTauriRuntime()) return showNotice("浏览器预览不读取本地文件夹。");
     const path = await pickFolder("选择工作区或 Obsidian 笔记库");
     if (path) await openWorkspaceByPath(path);
   }, [openWorkspaceByPath]);
@@ -641,14 +626,34 @@ function MainShell() {
     }
   };
 
+  const launchSearch = useCallback(() => {
+    if (!workspace) { void handleOpenFolderDialog(); return; }
+    if (isTauriRuntime()) api.quickOpenScan().catch(() => {});
+    setQuickOpen(true);
+  }, [workspace, handleOpenFolderDialog]);
+
+  const toggleAssistant = useCallback(() => {
+    if (view === "home") setHomeAssistant(v => !v);
+    else if (settings) updateSettings({assistant_visible: !settings.assistant_visible});
+  }, [settings, updateSettings, view]);
+
+  useEffect(() => {
+    if (view !== "home" || !isTauriRuntime() || !ready) return;
+    let current = true;
+    api.captureSuggestions().then(suggestions => {
+      if (current) setCaptures(prev => ({ ...prev, suggestions }));
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [view, ready, workspace?.root]);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "p") {
+      if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (workspace && isTauriRuntime()) api.quickOpenScan().catch(() => {});
-        setQuickOpen(true);
+        launchSearch();
       } else if (mod && e.key.toLowerCase() === "o" && !e.shiftKey) {
         e.preventDefault();
         handleOpenFolderDialog();
@@ -657,7 +662,7 @@ function MainShell() {
         if (settings) updateSettings({ tree_visible: !settings.tree_visible });
       } else if (mod && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        if (settings) updateSettings({ assistant_visible: !settings.assistant_visible });
+        toggleAssistant();
       } else if (mod && e.key.toLowerCase() === "f" && view === "reader") {
         e.preventDefault();
         setFindOpen(true);
@@ -679,16 +684,6 @@ function MainShell() {
         openDocument(nextPath, false);
       } else if (e.key === "Escape" && view === "home" && activeTab) {
         setView("reader");
-      } else if (mod && e.key.toLowerCase() === "v" && view === "home") {
-        const target = e.target as HTMLElement | null;
-        if (target && ["INPUT", "TEXTAREA"].includes(target.tagName)) return;
-        e.preventDefault();
-        if (isTauriRuntime()) {
-          api
-            .captureClipboard()
-            .then((res) => showNotice(`已从剪贴板收藏 ${res.accepted} 项 → ${res.inbox_used}`))
-            .catch((err) => showNotice(String(err)));
-        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -701,6 +696,8 @@ function MainShell() {
     historyStack,
     activeTab,
     handleOpenFolderDialog,
+    launchSearch,
+    toggleAssistant,
     updateSettings,
     handleQuoteSelection,
     openDocument,
@@ -708,8 +705,8 @@ function MainShell() {
   ]);
 
   const openOrganizeView = async () => {
+    if (!workspace) return handleOpenFolderDialog();
     setView("organize");
-    if (!workspace) return;
     if (isTauriRuntime()) {
       try {
         const snap = await api.orgLoad();
@@ -733,247 +730,88 @@ function MainShell() {
     );
   }
 
-  const showTree = Boolean(workspace) && settings.tree_visible && !focusMode;
-  const showAssistant = settings.assistant_visible && !focusMode;
+  const home = view === "home";
+  const showTree = (home || Boolean(workspace)) && settings.tree_visible && (!focusMode || home);
+  const showAssistant = home ? homeAssistant : settings.assistant_visible && !focusMode;
+  const showDrop = () => setDrop("capture");
+
+  const tree = workspace && (
+    <FileTree
+      workspaceName={workspace.name}
+      rows={workspace.rows}
+      activePath={home ? null : activeTab?.path ?? null}
+      onToggleDir={async (row: TreeRow) => {
+        if (!isTauriRuntime()) return;
+        const rows = row.expanded
+          ? await api.collapseDirectory(row.path)
+          : await api.expandDirectory(row.path);
+        setWorkspace((w) => (w ? { ...w, rows } : w));
+      }}
+      onOpenFile={(row: TreeRow) => openDocument(row.path)}
+      onOpenQuickOpen={launchSearch}
+      onRefresh={() => {
+        if (isTauriRuntime()) {
+          api
+            .listTree()
+            .then((rows) => setWorkspace((w) => (w ? { ...w, rows } : w)))
+            .catch(() => {});
+        }
+      }}
+    />
+  );
 
   return (
     <div
-      className="h-full w-full flex flex-col overflow-hidden select-text"
-      style={{ background: "var(--tenon-bg)", color: "var(--tenon-fg)" }}
+      className="h-full w-full flex flex-col overflow-hidden select-text tabular-nums"
+      style={{ background: home ? "var(--hub-bg)" : "var(--tenon-bg)", color: "var(--tenon-fg)" }}
     >
       {/* Top Toolbar / Integrated Titlebar (Windows frameless via tauri.windows.conf.json) */}
       <header
         data-tauri-drag-region
         data-window-focused={windowFocused ? "true" : "false"}
-        className={`h-[44px] shrink-0 border-b flex items-center gap-2 select-none ${
-          showWindowControls ? "pl-2.5 pr-0" : "px-2.5"
-        }`}
+        className="hub-chrome relative flex h-[44px] shrink-0 select-none items-center justify-between border-b pl-3"
         style={{
-          borderColor: "var(--tenon-border-subtle)",
-          background: "var(--tenon-panel)",
+          borderColor: home ? "var(--hub-edge)" : "var(--tenon-border-subtle)",
+          background: home ? "var(--hub-bg)" : "var(--tenon-panel)",
+          color: home ? "var(--hub-secondary)" : "var(--tenon-fg)",
         }}
       >
-        {/* Left cluster */}
-        <div className="flex items-center gap-1 min-w-0 shrink tenon-header-dim" data-tauri-drag-region>
-          <button
-            type="button"
-            className="tenon-btn tenon-btn-icon"
-            style={{
-              background: view === "home" ? "var(--tenon-surface-active)" : undefined,
-              color: view === "home" ? "var(--tenon-accent)" : undefined,
-            }}
-            onClick={() => {
-              if (view === "home" && activeTab) setView("reader");
-              else {
-                setView("home");
-                if (isTauriRuntime()) {
-                  api
-                    .captureSuggestions()
-                    .then((s) => setCaptures((prev) => ({ ...prev, suggestions: s })))
-                    .catch(() => {});
-                }
-              }
-            }}
-            title="主页"
-            aria-label="主页"
-          >
-            <Home size={15} />
-          </button>
-
-          {workspace && (
-            <>
-              <button
-                type="button"
-                className="tenon-btn tenon-btn-icon"
-                style={{
-                  background: showTree ? "var(--tenon-surface-active)" : undefined,
-                }}
-                onClick={() => updateSettings({ tree_visible: !settings.tree_visible })}
-                title="切换文件树 (Ctrl+B)"
-                aria-label="切换文件树"
-              >
-                <PanelLeft size={15} />
-              </button>
-              <button
-                type="button"
-                className="tenon-btn tenon-btn-icon"
-                disabled={historyPos <= 0}
-                onClick={() => {
-                  const p = historyStack[historyPos - 1];
-                  setHistoryPos(historyPos - 1);
-                  openDocument(p, false);
-                }}
-                title="后退 (Alt+←)"
-                aria-label="后退"
-              >
-                <ArrowLeft size={14} />
-              </button>
-              <button
-                type="button"
-                className="tenon-btn tenon-btn-icon"
-                disabled={historyPos >= historyStack.length - 1}
-                onClick={() => {
-                  const p = historyStack[historyPos + 1];
-                  setHistoryPos(historyPos + 1);
-                  openDocument(p, false);
-                }}
-                title="前进 (Alt+→)"
-                aria-label="前进"
-              >
-                <ArrowRight size={14} />
-              </button>
-
-              <div
-                className="flex items-center gap-1.5 ml-1 min-w-0 text-[13px]"
-                data-tauri-drag-region
-              >
-                <span
-                  className="font-semibold truncate max-w-[120px] xl:max-w-[160px]"
-                  data-tauri-drag-region
-                >
-                  {workspace.name}
-                </span>
-                {activeTab && view === "reader" && (
-                  <>
-                    <span
-                      className="hidden sm:inline"
-                      style={{ color: "var(--tenon-muted)" }}
-                      data-tauri-drag-region
-                    >
-                      /
-                    </span>
-                    <span
-                      className="hidden sm:inline truncate max-w-[160px] xl:max-w-[240px]"
-                      style={{ color: "var(--tenon-muted)" }}
-                      data-tauri-drag-region
-                    >
-                      {activeTab.relative}
-                    </span>
-                  </>
-                )}
-              </div>
-            </>
+        <div className="tenon-header-dim flex items-center gap-1" data-tauri-drag-region>
+          {(home || workspace) && (
+            <button type="button" className="hub-action" aria-label="切换侧栏" title="切换侧栏 (Ctrl+B)"
+              aria-expanded={showTree} onClick={() => updateSettings({ tree_visible: !settings.tree_visible })}>
+              <PanelLeft size={16} />
+            </button>
           )}
-
-          {!workspace && (
-            <div className="flex items-center gap-2 ml-1" data-tauri-drag-region>
-              <span className="text-[13.5px] font-semibold" data-tauri-drag-region>
-                Tenon · 榫
-              </span>
-            </div>
-          )}
-
-          {browserDemo && (
-            <span
-              className="tenon-badge ml-2 shrink-0"
-              style={{
-                color: "var(--tenon-accent)",
-                borderColor: "var(--tenon-accent-border)",
-                background: "var(--tenon-accent-soft)",
-              }}
-            >
-              浏览器预览模式
-            </span>
-          )}
+          {!home && <button type="button" className="hub-action" aria-label="首页" title="首页" onClick={() => setView("home")}><Home size={16}/></button>}
+          {view === "reader" && <>
+            <button type="button" className="hub-action" title="后退 (Alt+←)" aria-label="后退" disabled={historyPos <= 0}
+              onClick={() => { setHistoryPos(historyPos - 1); openDocument(historyStack[historyPos - 1], false); }}><ArrowLeft size={15}/></button>
+            <button type="button" className="hub-action" title="前进 (Alt+→)" aria-label="前进" disabled={historyPos >= historyStack.length-1}
+              onClick={() => { setHistoryPos(historyPos + 1); openDocument(historyStack[historyPos + 1], false); }}><ArrowRight size={15}/></button>
+            <span className="hidden max-w-[16vw] truncate px-2 text-[12px] xl:block" data-tauri-drag-region>{activeTab?.relative}</span>
+          </>}
         </div>
 
-        {/* Left drag spacer guarantees draggable blank area in all window states */}
-        <div className="flex-1 min-w-2 self-stretch" data-tauri-drag-region aria-hidden="true" />
+        <button type="button" className="hub-search tenon-header-dim absolute left-1/2 flex h-7 w-[min(32vw,364px)] -translate-x-1/2 items-center gap-2 rounded-lg border border-edge bg-panel px-3 text-[12px] text-muted hover:text-ink"
+          aria-label="快速搜索" title="快速搜索 (Ctrl+K)" onClick={launchSearch}>
+          <Search size={14}/><span className="flex-1 truncate text-left">{workspace ? "搜索文件和内容" : "打开工作区以搜索"}</span>
+          <kbd className="text-[11px]">Ctrl+K</kbd>
+        </button>
 
-        {/* Center Quick Open + Fulltext Search trigger (hidden below lg so 800x600 stays clean) */}
-        {workspace && (
-          <>
-            <button
-              type="button"
-              className="hidden lg:flex items-center justify-between gap-3 px-3 h-7 rounded-lg border text-[12px] min-w-[180px] xl:min-w-[215px] shrink-0 transition-colors hover:border-[var(--tenon-accent-border)] tenon-header-dim"
-              style={{
-                borderColor: "var(--tenon-border)",
-                background: "var(--tenon-bg)",
-                color: "var(--tenon-muted)",
-              }}
-              onClick={() => {
-                if (isTauriRuntime()) api.quickOpenScan().catch(() => {});
-                setQuickOpen(true);
-              }}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Search size={12.5} />
-                跳转 / 全文检索…
-              </span>
-              <kbd className="text-[10.5px] opacity-75">Ctrl+P</kbd>
-            </button>
-            <div
-              className="hidden lg:block flex-1 min-w-2 self-stretch"
-              data-tauri-drag-region
-              aria-hidden="true"
-            />
-          </>
-        )}
-
-        {/* Right cluster */}
-        <div className="flex items-center gap-1 shrink-0 tenon-header-dim">
-          <button
-            type="button"
-            className="tenon-btn"
-            style={{
-              height: 28,
-              fontSize: 12.5,
-              paddingInline: 8,
-              background: view === "projects" ? "var(--tenon-surface-active)" : undefined,
-              color: view === "projects" ? "var(--tenon-accent)" : undefined,
-            }}
-            onClick={openProjectsView}
-            title="项目"
-            aria-label="项目"
-          >
-            <FolderGit2 size={13.5} />
-            <span className="hidden lg:inline">项目</span>
-          </button>
-
-          {workspace && (
-            <>
-              <button
-                type="button"
-                className="tenon-btn"
-                style={{
-                  height: 28,
-                  fontSize: 12.5,
-                  paddingInline: 8,
-                  background: view === "organize" ? "var(--tenon-surface-active)" : undefined,
-                  color: view === "organize" ? "var(--tenon-accent)" : undefined,
-                }}
-                onClick={openOrganizeView}
-                title="异常队列"
-                aria-label="异常队列"
-              >
-                <LayoutGrid size={13.5} />
-                <span className="hidden lg:inline">异常队列</span>
-              </button>
-              <button
-                type="button"
-                className="tenon-btn tenon-btn-icon"
-                title={focusMode ? "退出专注模式" : "专注阅读"}
-                aria-label="切换专注模式"
-                onClick={() => setFocusMode((v) => !v)}
-              >
-                {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-              </button>
-            </>
-          )}
-
-          {/* Theme dropdown */}
+        <div className="flex h-full items-center gap-1">
+          {!home && <>
+            <button type="button" className="hub-action hub-secondary-nav" onClick={openProjectsView} aria-label="项目" title="项目"><FolderGit2 size={15}/></button>
+            {workspace && <button type="button" className="hub-action hub-secondary-nav" onClick={openOrganizeView} aria-label="知识整理" title="知识整理"><LayoutGrid size={15}/></button>}
+            {view === "reader" && <button type="button" className="hub-action" onClick={() => setFocusMode(v => !v)}
+              title={focusMode ? "退出专注" : "专注阅读"} aria-label="切换专注模式">
+              {focusMode ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
+            </button>}
+          </>}
           <div className="relative" ref={themeMenuRef}>
-            <button
-              type="button"
-              className="tenon-btn"
-              style={{ height: 28, paddingInline: 8 }}
-              onClick={() => setThemeMenuOpen((v) => !v)}
-              title="切换主题"
-              aria-label="切换主题"
-              aria-expanded={themeMenuOpen}
-            >
-              <Palette size={14} />
-              <ChevronDown size={11} />
+            <button type="button" className="hub-action" aria-label="切换主题" title="切换主题"
+              aria-expanded={themeMenuOpen} onClick={() => setThemeMenuOpen(v => !v)}>
+              <Palette size={16} />
             </button>
             {themeMenuOpen && (
               <div
@@ -1070,35 +908,11 @@ function MainShell() {
             )}
           </div>
 
-          <button
-            type="button"
-            className="tenon-btn"
-            style={{ height: 28, fontSize: 12.5, paddingInline: 8 }}
-            onClick={handleOpenFolderDialog}
-            title="打开文件夹"
-            aria-label="打开文件夹"
-          >
-            <FolderOpen size={14} />
-            <span className="hidden lg:inline">打开文件夹</span>
-          </button>
-
-          <button
-            type="button"
-            className="tenon-btn tenon-btn-icon"
-            style={{
-              background: showAssistant ? "var(--tenon-surface-active)" : undefined,
-              color: showAssistant ? "var(--tenon-accent)" : undefined,
-            }}
-            onClick={() => updateSettings({ assistant_visible: !settings.assistant_visible })}
-            title="AI 助手 (Ctrl+J)"
-            aria-label="切换 AI 助手"
-          >
-            <PanelRight size={15} />
-          </button>
+          {!home && <button className="hub-action" onClick={handleOpenFolderDialog} title="打开文件夹" aria-label="打开文件夹"><FolderOpen size={15} /></button>}
+          <button type="button" className="hub-action mr-1" title="AI 助手 (Ctrl+J)" aria-label="切换 AI 助手"
+            aria-expanded={showAssistant} onClick={toggleAssistant}><PanelRight size={16}/></button>
+          {showWindowControls && <WindowControls onFocusChange={setWindowFocused} />}
         </div>
-
-        {/* Flush top-right Windows caption controls (renders null outside Windows Tauri) */}
-        <WindowControls onFocusChange={setWindowFocused} />
       </header>
 
       {/* Theme error banner */}
@@ -1132,34 +946,13 @@ function MainShell() {
 
       {/* Main 3-pane body */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {showTree && workspace && (
+        {showTree && (
           <>
-            <div style={{ width: settings.tree_width }} className="shrink-0 h-full overflow-hidden">
-              <FileTree
-                workspaceName={workspace.name}
-                rows={workspace.rows}
-                activePath={activeTab?.path ?? null}
-                onToggleDir={async (row: TreeRow) => {
-                  if (!isTauriRuntime()) return;
-                  const rows = row.expanded
-                    ? await api.collapseDirectory(row.path)
-                    : await api.expandDirectory(row.path);
-                  setWorkspace((w) => (w ? { ...w, rows } : w));
-                }}
-                onOpenFile={(row: TreeRow) => openDocument(row.path)}
-                onOpenQuickOpen={() => {
-                  if (isTauriRuntime()) api.quickOpenScan().catch(() => {});
-                  setQuickOpen(true);
-                }}
-                onRefresh={() => {
-                  if (isTauriRuntime()) {
-                    api
-                      .listTree()
-                      .then((rows) => setWorkspace((w) => (w ? { ...w, rows } : w)))
-                      .catch(() => {});
-                  }
-                }}
-              />
+            <div style={{width: settings.tree_width, maxWidth: home ? "min(25vw, 280px)" : undefined}} className="shrink-0 h-full overflow-hidden">
+              {home ? <HomeNav demo={browserDemo} onFolder={handleOpenFolderDialog} onProjects={openProjectsView}
+                onOrganize={openOrganizeView} onDrop={showDrop} onSettings={() => setDrop("settings")}>
+                {tree}
+              </HomeNav> : tree}
             </div>
             <div
               className="tenon-resize-handle"
@@ -1235,93 +1028,36 @@ function MainShell() {
           )}
 
           <div className="flex-1 min-h-0 overflow-hidden">
-            {view === "home" && (
-              <HomeView
-                settings={settings}
-                captures={captures}
-                missingPaths={missingPaths}
-                homeNote={homeNote}
-                canReturnToDoc={Boolean(activeTab)}
-                activeDocName={activeTab?.name ?? null}
-                onReturnToDoc={() => setView("reader")}
-                onOpenFolder={handleOpenFolderDialog}
-                onOpenWorkspace={openWorkspaceByPath}
-                onOpenRecentFile={async (wsRoot, rel) => {
-                  const sep = wsRoot.includes("\\") ? "\\" : "/";
-                  await openWorkspaceByPath(wsRoot);
-                  await openDocument(`${wsRoot}${sep}${rel}`, true, wsRoot);
+            {home && (
+              <HomeView settings={settings} workspace={workspace} ai={ai} projects={projects} organize={organize}
+                missingPaths={missingPaths} homeNote={homeNote} activeDocName={activeTab?.name}
+                onReturn={() => setView("reader")} onFolder={handleOpenFolderDialog}
+                onWorkspace={openWorkspaceByPath} onProjects={openProjectsView} onOrganize={openOrganizeView}
+                onSearch={launchSearch} onDrop={showDrop}
+                onUnpin={() => { setHomeNote(null); updateSettings({home_note:null}); }}
+                onFile={async file => {
+                  if (file.workspace !== workspace?.root && !await openWorkspaceByPath(file.workspace)) return;
+                  await openDocument(absolute(file), true, file.workspace);
                 }}
-                onRemoveRecentWorkspace={async (path) => {
-                  if (isTauriRuntime()) setSettings(await api.removeRecentWorkspace(path));
-                }}
-                onRemoveRecentFile={async (path) => {
-                  if (isTauriRuntime()) setSettings(await api.removeRecentFile(path));
-                }}
-                onClearRecentWorkspaces={async () => {
-                  if (isTauriRuntime()) setSettings(await api.clearRecentWorkspaces());
-                }}
-                onClearRecentFiles={async () => {
-                  if (isTauriRuntime()) setSettings(await api.clearRecentFiles());
-                }}
-                onPickInbox={async () => {
-                  const folder = await pickFolder("选择收件箱文件夹");
-                  if (folder && isTauriRuntime()) {
-                    try {
-                      setCaptures(await api.captureSetInbox(folder));
-                      showNotice("已设置收件箱");
-                    } catch (e) {
-                      showNotice(String(e));
+                onRemove={async (kind, path) => {
+                  try {
+                    if (isTauriRuntime()) {
+                      setSettings(kind === "files"
+                        ? await (path ? api.removeRecentFile(path) : api.clearRecentFiles())
+                        : await (path ? api.removeRecentWorkspace(path) : api.clearRecentWorkspaces()));
+                    } else if (kind === "files") {
+                      updateSettings({recent_files: settings.recent_files.filter(f => !!path && absolute(f) !== path)});
+                    } else {
+                      updateSettings({recent_workspaces: settings.recent_workspaces.filter(w => !!path && w !== path)});
                     }
-                  }
+                    if (kind === "files") saveProgress(path);
+                  } catch(e) { showNotice(String(e)); }
                 }}
-                onCaptureClipboard={async () => {
-                  if (!isTauriRuntime()) return showNotice("浏览器预览模式不执行写盘收藏");
-                  try {
-                    const res = await api.captureClipboard();
-                    showNotice(`已从剪贴板收藏 ${res.accepted} 项 → ${res.inbox_used}`);
-                  } catch (e) {
-                    showNotice(String(e));
-                  }
-                }}
-                onSubmitText={async (text) => {
-                  if (!isTauriRuntime()) return showNotice("浏览器预览模式不执行写盘收藏");
-                  try {
-                    const res = await api.captureSubmitText(text);
-                    showNotice(`已加入收藏队列（${res.accepted} 项）→ ${res.inbox_used}`);
-                  } catch (e) {
-                    showNotice(String(e));
-                  }
-                }}
-                onCancelJob={(id) => api.captureCancel(id).catch(() => {})}
-                onRetryJob={(id) => api.captureRetry(id).catch(() => {})}
-                onClearFinishedJobs={() =>
-                  api.captureClearFinished().then(setCaptures).catch(() => {})
-                }
-                onConfirmSuggestion={async (jobId) => {
-                  const msg = await api.captureConfirmSuggestion(jobId);
-                  showNotice(msg);
-                  const s = await api.captureSuggestions().catch(() => []);
-                  setCaptures((prev) => ({ ...prev, suggestions: s }));
-                }}
-                onRevealPath={(path) => api.revealPath(path).catch(() => {})}
-                onOpenPathInWorkspace={async (path) => {
-                  if (!isTauriRuntime()) return;
-                  if (workspace && path.startsWith(workspace.root)) {
-                    await openDocument(path);
-                  } else {
-                    const ws = await api.openFolderContaining(path);
-                    setWorkspace(ws);
-                    await openDocument(path, true, ws.root);
-                  }
-                }}
-                onUpdateSettings={updateSettings}
-                onOpenQuickOpen={() => setQuickOpen(true)}
-                onDragOverHint={dragHover}
               />
             )}
 
             {view === "reader" && activeTab && (
-              <ReaderView
+              <ReaderView key={activeTab.path}
                 tab={activeTab}
                 findOpen={findOpen}
                 onToggleFind={setFindOpen}
@@ -1341,7 +1077,7 @@ function MainShell() {
             {view === "reader" && !activeTab && (
               <div className="h-full flex flex-col items-center justify-center gap-3" style={{ color: "var(--tenon-muted)" }}>
                 <Sparkles size={24} style={{ opacity: 0.4 }} />
-                <div className="text-[14px]">从左侧文件树选择一篇笔记，或按 Ctrl+P 快速跳转与全文检索</div>
+                <div className="text-[14px]">从左侧文件树选择一篇笔记，或按 Ctrl+K 快速跳转与全文检索</div>
               </div>
             )}
 
@@ -1483,7 +1219,7 @@ function MainShell() {
               }}
             />
             <div
-              style={{ width: settings.assistant_width }}
+              style={{ width: settings.assistant_width, maxWidth: home ? "min(38vw, 100vw - 560px)" : undefined }}
               className="shrink-0 h-full overflow-hidden"
             >
               <AssistantSidebar
@@ -1542,6 +1278,20 @@ function MainShell() {
           </>
         )}
       </div>
+
+      <QuickDrop open={drop !== null} showSettings={drop === "settings"} dragging={dragHover} paths={paths}
+        setPaths={setPaths} onClose={() => setDrop(null)} captures={captures} setCaptures={setCaptures}
+        settings={settings} onSettings={updateSettings}
+        onOpen={async path => {
+          try {
+            if (isTauriRuntime() && (!workspace || !path.startsWith(workspace.root + (workspace.root.includes("\\") ? "\\" : "/")))) {
+              const ws = await api.openFolderContaining(path);
+              setWorkspace(ws);
+              await openDocument(path, true, ws.root);
+            } else await openDocument(path);
+          } catch(e) { showNotice(String(e)); }
+        }}
+      />
 
       {/* Quick Open + Full-Text Search Palette */}
       <QuickOpenDialog

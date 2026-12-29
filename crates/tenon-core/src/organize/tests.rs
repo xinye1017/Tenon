@@ -2079,3 +2079,40 @@ fn inbox_decisions_enter_the_plan_only_after_confirmation() {
     assert_eq!(planned(&pending, "T1").to, Path::new("算法/T1.md"));
     assert_eq!(before, vault.snapshot());
 }
+
+#[test]
+fn inbox_agent_proposal_requires_current_scoped_content_and_confirmation() {
+    let vault = Vault::new();
+    let policy = Policy::default();
+    let rules = InboxRules::new(&vault.scope, &policy);
+    let folder = vault.path("收件箱");
+    let file = folder.join("U1.md");
+    let before = vault.snapshot();
+    let (path, index) = rules.read_one(&vault.workspace, &folder, &file).unwrap();
+    let req = classify::Request::new(
+        &index,
+        &vault.scope,
+        &Recall::new(&vault.scope, policy.rules.current(), &vault.records),
+        "",
+        [path.as_path()],
+    );
+    req.check().unwrap();
+    assert!(!req.prompt().contains("收件箱"));
+    let answer = |target: &str| {
+        let data = serde_json::json!([{
+            "item":"u1", "decision":"suggest", "evidence":["h2"], "target": target,
+            "reason":"接收窗口"
+        }]);
+        let candidate = req.parse(&data.to_string()).unwrap().remove(&path).unwrap();
+        rules.from_candidate(path.clone(), index.clone(), candidate)
+    };
+    assert!(answer("../私人").is_none());
+    let net = Scope::default().add_target(Path::new("计算机网络"));
+    let proposal = answer(&net).unwrap();
+    assert!(proposal.still_matches(&rules, &vault.workspace, &folder, &file));
+    assert_eq!(proposal.target.name, "计算机网络");
+    assert!(vault.records.outcome(&path).is_none());
+    assert_eq!(before, vault.snapshot());
+    std::fs::write(&file, "# changed").unwrap();
+    assert!(!proposal.still_matches(&rules, &vault.workspace, &folder, &file));
+}

@@ -111,6 +111,7 @@ pub enum Event {
     },
     ApprovalRequested(Approval),
     UsageUpdated(Usage),
+    QuotaUpdated(Vec<crate::quota::Quota>),
     TurnCompleted,
     Cancelled,
     /// 本轮失败，会话仍可继续。

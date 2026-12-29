@@ -320,7 +320,25 @@ export type ConversationItem =
   | { type: "approval"; title: string; decision: "Approve" | "Deny" }
   | { type: "notice"; text: string };
 
+export interface Quota {
+  label: string;
+  remaining: number;
+  resets_at: number | null;
+}
+
+export interface UsageDay {
+  tokens: number;
+  cache: number;
+  calls: number;
+}
+
+export interface HomeActivity {
+  days: UsageDay[] | null;
+  quotas: Record<string, Quota[]>;
+}
+
 export interface AiStateDto {
+  quotas: Quota[];
   provider_id: string;
   provider_name: string;
   status: "connecting" | "idle" | "running" | "disconnected";

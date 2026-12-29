@@ -60,6 +60,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             // Workspace & Shell
+            commands::home::home_activity,
+            commands::home::home_pending,
             commands::workspace::get_bootstrap,
             commands::workspace::open_workspace,
             commands::workspace::close_workspace,
@@ -118,6 +120,7 @@ pub fn run() {
             commands::capture::capture_retry,
             commands::capture::capture_clear_finished,
             commands::capture::capture_suggestions,
+            commands::capture::capture_ai_review,
             commands::capture::capture_confirm_suggestion,
             commands::capture::capture_hide_quick_window,
             // AI Assistant

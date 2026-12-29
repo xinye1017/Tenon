@@ -1491,3 +1491,16 @@ P6-5 #56、P6-6 #57 的 Windows CI 均已通过。按 Drive 第 9 节确定 G13�
 ### Phase 07B-3 · Agent 受限写盘、离线导入与 CLI
 
 试验区支持显式授权本次 Agent 写入、新建或更新当前 Markdown、静态保留和标注重建。CLI 增加导入、预览、组件交互、Skill 注册。首次 Clippy PASS，补充数据隔离和用例后进入统一验收。未安装到个人 Agent，未发起真实请求。下一入口 P7B-4。
+
+### Home Hub · Tauri 工作树（2026-12-29）
+
+基于 `feat/integrated-titlebar` 的 `f7f3283`，仅提交 Home Hub 改动。
+
+- `apps/desktop/src/components/home/` 替换旧 HomeView。双主题令牌、4 列声明式布局、最近项目与阅读位置、53 周本地日历、账户剩余额度、待判断项和 SVG 小猫。窄主区缩为 2 或 1 列。布局入口是 `HomeView.tsx` 的 `layout` 和组件表，未开放脚本或外部面板执行。
+- `App.tsx` 沿用 44px 顶栏和 3 × 46px 窗控。Ctrl+K 居中搜索，Ctrl+B 折叠侧栏。阅读器按滚动比例续读。投递由用户提交，文件保留原格式，链接和文本进入原 Markdown 流程。AI 对所选收件箱内的已授权 Markdown 先预览再发送，校验候选和片段，确认时复核笔记、任务和目标，只记录决定。
+- `src-tauri/src/commands/home.rs` 在后台合并 Magpie 本机 usage.jsonl，各天采用本机午夜边界，排除探测、拒绝和转交重复计次。相同文件和区间复用结果。未进入账本的调用不统计。整理数用上次整理索引。额度取 Codex 通知、支持 quota 能力的 ACP 快照和未过期的 Magpie 额度，不用上下文占用估算。复用已锁定的 time 0.3.55，锁文件仅增加 tenon-ai 的依赖边。
+- PASS · `npm --prefix apps/desktop run build`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked --quiet`（仅测试进程移除继承的 Anthropic 环境覆盖，226 通过，11 忽略）。
+- PASS · 无头 Playwright 预览 15 项断言和 800–1920px 共 7 档宽度。另以 Tauri 测试接口验证三键尺寸、文件进入/移出不写入、点击仅提交一次、额度过期与警示色、减少动效，测试文档从 3747px 恢复至 3747px。用临时 Rust 程序读取本机账本，与独立 Python 计算逐日对照，20 个 Agent 标签、366 天的总量/缓存读取/调用次数一致。临时程序已删除。源码补丁在独立索引对 `f7f3283` 做 `git apply --check --cached` 通过。
+- PASS · `cargo build --release --locked -j 5` 及随后 `cargo build --release --locked`。产物 `target/release/tenon-desktop.exe` 为 17,332,736 字节。未启动实窗、未发布。
+- NOT RUN · 登录后的真实 Agent 额度和分类、原生窗口的系统拖放及多 DPI。浏览器截图使用示例数据，测试接口结果不作为 Provider 验收。
+- 接手入口为 `docs/user-guide.md` 的主页和收藏小节。先在隔离收件箱验证系统拖放和用户确认，再用支持额度上报的真实 Agent 核对到期刷新。

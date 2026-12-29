@@ -32,6 +32,7 @@ pub struct AiStateDto {
     pub status: Status,
     pub model: Option<String>,
     pub usage: Option<Usage>,
+    pub quotas: Vec<tenon_ai::quota::Quota>,
     pub items: Vec<Item>,
     pub pending_approval: Option<Approval>,
     pub read_only_history: bool,
@@ -74,6 +75,7 @@ fn snapshot_state(shared: &SharedState) -> Result<AiStateDto, String> {
             .and_then(|c| c.model.clone())
             .or_else(|| guard.ai.active_model.clone()),
         usage: conv.and_then(|c| c.usage),
+        quotas: conv.map(|c| c.quotas.clone()).unwrap_or_default(),
         items: conv.map_or_else(Vec::new, |c| c.items.clone()),
         pending_approval: conv.and_then(|c| c.pending_approval().cloned()),
         read_only_history: guard.ai.history_read_only,
