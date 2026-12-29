@@ -15,6 +15,7 @@ use tenon_core::{
         RuleSet,
         evaluate::{Cases, Evaluation},
     },
+    project::{self, MilestoneState, ProgressUpdate, ProjectMeta, ProjectStatus, ProjectSummary},
     resources::{SKILLS, skill, skill_directory},
     settings::{Settings, data_directory},
     theme::Theme,
@@ -48,6 +49,9 @@ enum Command {
     /// 整理规则
     #[command(subcommand)]
     Rules(Rules),
+    /// 项目空间与多 Agent 进度同步
+    #[command(subcommand)]
+    Project(ProjectCmd),
     /// 随程序分发的 Skill
     #[command(subcommand)]
     Skills(Skills),
@@ -137,6 +141,123 @@ enum Rules {
         #[command(flatten)]
         output: Output,
     },
+}
+
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// 列出已注册的项目空间
+    List(Output),
+    /// 初始化目录为项目空间（创建 .tenon/project.json 与 PROGRESS.md）
+    Init {
+        dir: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "")]
+        goal: String,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// 将已有 .tenon/project.json 的目录加入全局注册表
+    Register {
+        dir: PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// 查看项目目标、里程碑与最近进度日志
+    Status {
+        dir: PathBuf,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// 追加一条 Agent 进度日志并同步更新 PROGRESS.md
+    Update {
+        dir: PathBuf,
+        #[arg(long, default_value = "agent")]
+        agent: String,
+        #[arg(long)]
+        summary: String,
+        #[arg(long)]
+        next: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        goal: Option<String>,
+        #[arg(long = "tag")]
+        tags: Option<Vec<String>>,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// 新增或更新项目里程碑并同步更新 PROGRESS.md
+    Milestone {
+        dir: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long, default_value = "")]
+        title: String,
+        #[arg(long)]
+        state: String,
+        #[arg(long)]
+        note: Option<String>,
+        #[command(flatten)]
+        output: Output,
+    },
+}
+
+#[derive(Serialize)]
+struct ProjectListReport {
+    projects: Vec<ProjectSummary>,
+}
+
+impl fmt::Display for ProjectListReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.projects.is_empty() {
+            return write!(formatter, "尚未注册任何项目空间。");
+        }
+        for (i, item) in self.projects.iter().enumerate() {
+            if i > 0 {
+                writeln!(formatter)?;
+            }
+            if let Some(meta) = &item.meta {
+                write!(
+                    formatter,
+                    "{} [{}] — {}",
+                    meta.name,
+                    meta.status.label(),
+                    item.root.display()
+                )?;
+                if !meta.goal.is_empty() {
+                    write!(formatter, "（{}）", meta.goal)?;
+                }
+            } else {
+                write!(
+                    formatter,
+                    "{} — {}",
+                    item.root.display(),
+                    item.error.as_deref().unwrap_or("无法读取")
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct ProjectMetaReport {
+    root: PathBuf,
+    #[serde(flatten)]
+    meta: ProjectMeta,
+}
+
+impl fmt::Display for ProjectMetaReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}",
+            project::render_progress_md(&self.meta).trim_end()
+        )
+    }
 }
 
 #[derive(Args)]
@@ -598,6 +719,94 @@ fn run(command: Command) -> Result<bool, String> {
             };
             output.print(&report)?;
             Ok(report.passed)
+        }
+        Command::Project(ProjectCmd::List(output)) => {
+            let report = ProjectListReport {
+                projects: project::list(&data_directory()),
+            };
+            output.print(&report)?;
+            Ok(true)
+        }
+        Command::Project(ProjectCmd::Init {
+            dir,
+            name,
+            goal,
+            tags,
+            output,
+        }) => {
+            let abs = std::path::absolute(&dir).map_err(|e| e.to_string())?;
+            let meta = project::init(
+                &data_directory(),
+                &abs,
+                name.as_deref().unwrap_or(""),
+                &goal,
+                tags,
+            )?;
+            let report = ProjectMetaReport { root: abs, meta };
+            output.print(&report)?;
+            Ok(true)
+        }
+        Command::Project(ProjectCmd::Register { dir, output }) => {
+            let abs = project::register(&data_directory(), &dir)?;
+            let report = ProjectMetaReport {
+                meta: project::load(&abs)?,
+                root: abs,
+            };
+            output.print(&report)?;
+            Ok(true)
+        }
+        Command::Project(ProjectCmd::Status { dir, output }) => {
+            let abs = std::path::absolute(&dir).map_err(|e| e.to_string())?;
+            let meta = project::load(&abs)?;
+            let report = ProjectMetaReport { root: abs, meta };
+            output.print(&report)?;
+            Ok(true)
+        }
+        Command::Project(ProjectCmd::Update {
+            dir,
+            agent,
+            summary,
+            next,
+            status,
+            goal,
+            tags,
+            output,
+        }) => {
+            let abs = std::path::absolute(&dir).map_err(|e| e.to_string())?;
+            let parsed_status = status
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(ProjectStatus::parse)
+                .transpose()?;
+            let meta = project::update_progress(
+                &abs,
+                ProgressUpdate {
+                    agent,
+                    summary,
+                    next_step: next,
+                    status: parsed_status,
+                    goal,
+                    tags,
+                },
+            )?;
+            let report = ProjectMetaReport { root: abs, meta };
+            output.print(&report)?;
+            Ok(true)
+        }
+        Command::Project(ProjectCmd::Milestone {
+            dir,
+            id,
+            title,
+            state,
+            note,
+            output,
+        }) => {
+            let abs = std::path::absolute(&dir).map_err(|e| e.to_string())?;
+            let parsed = MilestoneState::parse(&state)?;
+            let meta = project::set_milestone(&abs, id.as_deref(), &title, parsed, note)?;
+            let report = ProjectMetaReport { root: abs, meta };
+            output.print(&report)?;
+            Ok(true)
         }
         Command::Skills(Skills::Path { name }) => {
             let path = skill(&name).ok_or("找不到随程序分发的 Skill，请重新安装")?;

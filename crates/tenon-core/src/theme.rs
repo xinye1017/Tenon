@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{Error, Result, document::read_document, settings::write_atomically};
 
@@ -20,7 +20,7 @@ const BUILT_IN: &[(&str, &str)] = &[
 ];
 
 /// 一份主题文件。省略的字段取 Light 或 Dark 的值，由 `dark` 决定。
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
     #[serde(deserialize_with = "schema_version")]
@@ -31,7 +31,7 @@ pub struct Theme {
     pub markdown: Markdown,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct App {
     pub font_family: String,
@@ -45,7 +45,7 @@ pub struct App {
     pub selection: Color,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Markdown {
     pub body: Body,
@@ -55,7 +55,7 @@ pub struct Markdown {
     pub code: Code,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Body {
     pub font_family: String,
@@ -66,7 +66,7 @@ pub struct Body {
     pub paragraph_spacing: Spacing,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Headings {
     h1: Heading,
@@ -90,7 +90,7 @@ impl Headings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Heading {
     pub font_size: FontSize,
@@ -99,21 +99,21 @@ pub struct Heading {
     pub spacing_after: Spacing,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Quote {
     pub foreground: Color,
     pub border: Color,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Table {
     pub border: Color,
     pub header_background: Color,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Code {
     pub font_family: String,
@@ -128,9 +128,25 @@ pub struct Color {
     pub rgba: u32,
 }
 
+impl Color {
+    pub fn to_css(self) -> String {
+        if self.rgba & 0xFF == 0xFF {
+            format!("#{:06X}", self.rgba >> 8)
+        } else {
+            format!("#{:08X}", self.rgba)
+        }
+    }
+}
+
 impl fmt::Display for Color {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "#{:08X}", self.rgba)
+    }
+}
+
+impl Serialize for Color {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_css())
     }
 }
 
@@ -154,7 +170,7 @@ impl<'de> Deserialize<'de> for Color {
 
 macro_rules! bounded {
     ($($name:ident: $minimum:literal..=$maximum:literal;)*) => {$(
-        #[derive(Debug, Clone, Copy, Default, PartialEq)]
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
         pub struct $name(pub f32);
 
         impl<'de> Deserialize<'de> for $name {
@@ -235,7 +251,7 @@ fn built_in(id: &str) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ThemeEntry {
     pub id: String,
     pub name: String,

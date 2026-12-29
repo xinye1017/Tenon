@@ -11,7 +11,7 @@ use std::{fmt, marker::PhantomData, ops::Range, ops::RangeInclusive};
 
 use markdown::mdast::Node;
 use serde::{
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize,
     de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
 
@@ -78,7 +78,8 @@ pub struct Kind {
     read: fn(&str) -> Result<Component, Problem>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
 pub enum Component {
     Stepper(Stepper),
     Compare(Compare),
@@ -132,7 +133,8 @@ fn joined<'a>(title: &'a str, lines: impl Iterator<Item = &'a str>) -> String {
         .join("\n")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "lowercase")]
 pub enum Problem {
     /// 本版本不认识的类型或版本，内容不一定有误。
     Unsupported(String),
@@ -140,7 +142,7 @@ pub enum Problem {
 }
 
 /// 一处不符合约束的内容。`reason` 不包含用户写入的文字。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Fault {
     /// 出错的字段，例如 `steps[0].range`；JSON 语法错误没有字段。
     pub path: Option<String>,

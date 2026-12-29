@@ -1,2 +1,7 @@
-/target
-/dist
+node_modules/
+target/
+dist/
+apps/desktop/node_modules/
+apps/desktop/dist/
+*.log
+.DS_Store

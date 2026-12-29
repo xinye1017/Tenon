@@ -1,21 +1,21 @@
 use std::{fmt, ops::Range};
 
 use serde::{
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize,
     de::{Error as _, MapAccess, Visitor},
 };
 
 use super::{Fault, Object, check_count, check_length, check_range, check_title};
 
 /// 逐步演示：一个序列，以及每一步高亮的区间、变量与说明。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Stepper {
     pub title: String,
     pub items: Vec<String>,
     pub steps: Vec<Step>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Step {
     /// `items` 的下标范围；空范围表示没有高亮项。
     pub range: Range<usize>,
@@ -24,7 +24,8 @@ pub struct Step {
     pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
 pub enum Value {
     Integer(i64),
     Text(String),

@@ -1,16 +1,16 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Fault, Object, check_count, check_length, check_name, check_title};
 
 /// 对照：若干对象按相同维度逐行比较。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Compare {
     pub title: String,
     pub columns: Vec<String>,
     pub rows: Vec<Row>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Row {
     pub label: String,
     /// 与 `columns` 一一对应。
