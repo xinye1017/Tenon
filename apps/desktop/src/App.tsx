@@ -55,6 +55,7 @@ import { OrganizeView } from "./components/OrganizeView";
 import { ProjectsView } from "./components/ProjectsView";
 import { AssistantSidebar } from "./components/AssistantSidebar";
 import { CaptureWindow } from "./components/CaptureWindow";
+import { WindowControls, isWindowsTauriRuntime } from "./components/WindowControls";
 
 type CenterView = "home" | "reader" | "organize" | "projects";
 
@@ -90,6 +91,8 @@ function MainShell() {
   const [historyStack, setHistoryStack] = useState<string[]>([]);
   const [historyPos, setHistoryPos] = useState(-1);
   const [focusMode, setFocusMode] = useState(false);
+  const [windowFocused, setWindowFocused] = useState(true);
+  const showWindowControls = isWindowsTauriRuntime();
 
   const [findOpen, setFindOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(true);
@@ -738,16 +741,20 @@ function MainShell() {
       className="h-full w-full flex flex-col overflow-hidden select-text"
       style={{ background: "var(--tenon-bg)", color: "var(--tenon-fg)" }}
     >
-      {/* Top Toolbar */}
+      {/* Top Toolbar / Integrated Titlebar (Windows frameless via tauri.windows.conf.json) */}
       <header
-        className="h-11 px-2.5 shrink-0 border-b flex items-center justify-between gap-2 select-none"
+        data-tauri-drag-region
+        data-window-focused={windowFocused ? "true" : "false"}
+        className={`h-[44px] shrink-0 border-b flex items-center gap-2 select-none ${
+          showWindowControls ? "pl-2.5 pr-0" : "px-2.5"
+        }`}
         style={{
           borderColor: "var(--tenon-border-subtle)",
           background: "var(--tenon-panel)",
         }}
       >
         {/* Left cluster */}
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex items-center gap-1 min-w-0 shrink tenon-header-dim" data-tauri-drag-region>
           <button
             type="button"
             className="tenon-btn tenon-btn-icon"
@@ -816,12 +823,30 @@ function MainShell() {
                 <ArrowRight size={14} />
               </button>
 
-              <div className="flex items-center gap-1.5 ml-1 min-w-0 text-[13px]">
-                <span className="font-semibold truncate max-w-[140px]">{workspace.name}</span>
+              <div
+                className="flex items-center gap-1.5 ml-1 min-w-0 text-[13px]"
+                data-tauri-drag-region
+              >
+                <span
+                  className="font-semibold truncate max-w-[120px] xl:max-w-[160px]"
+                  data-tauri-drag-region
+                >
+                  {workspace.name}
+                </span>
                 {activeTab && view === "reader" && (
                   <>
-                    <span style={{ color: "var(--tenon-muted)" }}>/</span>
-                    <span className="truncate max-w-[240px]" style={{ color: "var(--tenon-muted)" }}>
+                    <span
+                      className="hidden sm:inline"
+                      style={{ color: "var(--tenon-muted)" }}
+                      data-tauri-drag-region
+                    >
+                      /
+                    </span>
+                    <span
+                      className="hidden sm:inline truncate max-w-[160px] xl:max-w-[240px]"
+                      style={{ color: "var(--tenon-muted)" }}
+                      data-tauri-drag-region
+                    >
                       {activeTab.relative}
                     </span>
                   </>
@@ -831,14 +856,16 @@ function MainShell() {
           )}
 
           {!workspace && (
-            <div className="flex items-center gap-2 ml-1">
-              <span className="text-[13.5px] font-semibold">Tenon · 榫</span>
+            <div className="flex items-center gap-2 ml-1" data-tauri-drag-region>
+              <span className="text-[13.5px] font-semibold" data-tauri-drag-region>
+                Tenon · 榫
+              </span>
             </div>
           )}
 
           {browserDemo && (
             <span
-              className="tenon-badge ml-2"
+              className="tenon-badge ml-2 shrink-0"
               style={{
                 color: "var(--tenon-accent)",
                 borderColor: "var(--tenon-accent-border)",
@@ -850,44 +877,57 @@ function MainShell() {
           )}
         </div>
 
-        {/* Center Quick Open + Fulltext Search trigger */}
+        {/* Left drag spacer guarantees draggable blank area in all window states */}
+        <div className="flex-1 min-w-2 self-stretch" data-tauri-drag-region aria-hidden="true" />
+
+        {/* Center Quick Open + Fulltext Search trigger (hidden below lg so 800x600 stays clean) */}
         {workspace && (
-          <button
-            type="button"
-            className="hidden md:flex items-center justify-between gap-4 px-3 h-7 rounded-lg border text-[12px] min-w-[215px] transition-colors hover:border-[var(--tenon-accent-border)]"
-            style={{
-              borderColor: "var(--tenon-border)",
-              background: "var(--tenon-bg)",
-              color: "var(--tenon-muted)",
-            }}
-            onClick={() => {
-              if (isTauriRuntime()) api.quickOpenScan().catch(() => {});
-              setQuickOpen(true);
-            }}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Search size={12.5} />
-              跳转 / 全文检索…
-            </span>
-            <kbd className="text-[10.5px] opacity-75">Ctrl+P</kbd>
-          </button>
+          <>
+            <button
+              type="button"
+              className="hidden lg:flex items-center justify-between gap-3 px-3 h-7 rounded-lg border text-[12px] min-w-[180px] xl:min-w-[215px] shrink-0 transition-colors hover:border-[var(--tenon-accent-border)] tenon-header-dim"
+              style={{
+                borderColor: "var(--tenon-border)",
+                background: "var(--tenon-bg)",
+                color: "var(--tenon-muted)",
+              }}
+              onClick={() => {
+                if (isTauriRuntime()) api.quickOpenScan().catch(() => {});
+                setQuickOpen(true);
+              }}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Search size={12.5} />
+                跳转 / 全文检索…
+              </span>
+              <kbd className="text-[10.5px] opacity-75">Ctrl+P</kbd>
+            </button>
+            <div
+              className="hidden lg:block flex-1 min-w-2 self-stretch"
+              data-tauri-drag-region
+              aria-hidden="true"
+            />
+          </>
         )}
 
         {/* Right cluster */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 tenon-header-dim">
           <button
             type="button"
             className="tenon-btn"
             style={{
               height: 28,
               fontSize: 12.5,
+              paddingInline: 8,
               background: view === "projects" ? "var(--tenon-surface-active)" : undefined,
               color: view === "projects" ? "var(--tenon-accent)" : undefined,
             }}
             onClick={openProjectsView}
+            title="项目"
+            aria-label="项目"
           >
             <FolderGit2 size={13.5} />
-            项目
+            <span className="hidden lg:inline">项目</span>
           </button>
 
           {workspace && (
@@ -898,13 +938,16 @@ function MainShell() {
                 style={{
                   height: 28,
                   fontSize: 12.5,
+                  paddingInline: 8,
                   background: view === "organize" ? "var(--tenon-surface-active)" : undefined,
                   color: view === "organize" ? "var(--tenon-accent)" : undefined,
                 }}
                 onClick={openOrganizeView}
+                title="异常队列"
+                aria-label="异常队列"
               >
                 <LayoutGrid size={13.5} />
-                异常队列
+                <span className="hidden lg:inline">异常队列</span>
               </button>
               <button
                 type="button"
@@ -934,7 +977,8 @@ function MainShell() {
             </button>
             {themeMenuOpen && (
               <div
-                className="absolute right-0 top-9 z-50 w-48 rounded-xl border p-1.5 flex flex-col gap-0.5"
+                role="menu"
+                className="absolute right-0 top-[calc(100%+6px)] z-50 w-48 rounded-xl border p-1.5 flex flex-col gap-0.5"
                 style={{
                   background: "var(--tenon-bg)",
                   borderColor: "var(--tenon-border)",
@@ -1029,11 +1073,13 @@ function MainShell() {
           <button
             type="button"
             className="tenon-btn"
-            style={{ height: 28, fontSize: 12.5 }}
+            style={{ height: 28, fontSize: 12.5, paddingInline: 8 }}
             onClick={handleOpenFolderDialog}
+            title="打开文件夹"
+            aria-label="打开文件夹"
           >
             <FolderOpen size={14} />
-            <span className="hidden sm:inline">打开文件夹</span>
+            <span className="hidden lg:inline">打开文件夹</span>
           </button>
 
           <button
@@ -1050,6 +1096,9 @@ function MainShell() {
             <PanelRight size={15} />
           </button>
         </div>
+
+        {/* Flush top-right Windows caption controls (renders null outside Windows Tauri) */}
+        <WindowControls onFocusChange={setWindowFocused} />
       </header>
 
       {/* Theme error banner */}
