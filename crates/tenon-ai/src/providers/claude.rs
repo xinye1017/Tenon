@@ -161,6 +161,7 @@ fn unusable(user: &UserConfig) -> Option<String> {
 
 enum Call {
     Initialize,
+    Quota,
     NewSession,
     SetMode,
     Prompt,
@@ -349,6 +350,7 @@ impl Worker {
                 "session/update" if params["sessionId"].as_str() == self.session.as_deref() => {
                     self.update(&params["update"])
                 }
+                "quota/status_update" => self.emit(Event::QuotaUpdated(crate::quota::acp(&params))),
                 "auth/status_update" if params["state"] == "unauthenticated" => {
                     Err(Some(self.unauthenticated("Claude 报告未登录")))
                 }
@@ -372,9 +374,16 @@ impl Worker {
                 if response["protocolVersion"] != PROTOCOL_VERSION {
                     return Err(Some("Claude Agent ACP 的协议版本不兼容".into()));
                 }
+                if response["agentCapabilities"]["quota"].is_object() {
+                    self.call(Call::Quota, "quota/status", json!({}))?;
+                }
                 let params = session_params(&self.config, &self.user);
                 self.call(Call::NewSession, "session/new", params)
             }
+            (Call::Quota, Ok(response)) => {
+                self.emit(Event::QuotaUpdated(crate::quota::acp(&response)))
+            }
+            (Call::Quota, Err(_)) => Ok(()),
             (Call::NewSession, Ok(response)) => {
                 let Some(id) = response["sessionId"].as_str() else {
                     return Err(Some("Claude 返回了无法识别的会话".into()));

@@ -8,6 +8,7 @@ pub mod job;
 pub mod process;
 pub mod provider;
 pub mod providers;
+pub mod quota;
 mod redact;
 pub mod rpc;
 pub mod task;

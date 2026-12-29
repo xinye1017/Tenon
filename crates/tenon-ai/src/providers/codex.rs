@@ -477,6 +477,9 @@ impl Worker {
                 None => Ok(()),
             },
             "item/completed" => self.item_completed(&params["item"]),
+            "account/rateLimits/updated" => self.emit(Event::QuotaUpdated(crate::quota::codex(
+                &params["rateLimits"],
+            ))),
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
                 match usage["last"]["totalTokens"].as_u64() {

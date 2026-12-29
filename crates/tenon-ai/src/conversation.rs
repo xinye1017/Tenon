@@ -63,6 +63,7 @@ pub struct Conversation {
     /// 等待用户决定的请求，按到达顺序处理。
     approvals: VecDeque<Approval>,
     pub usage: Option<Usage>,
+    pub quotas: Vec<crate::quota::Quota>,
     pub model: Option<String>,
     /// 最后一项是仍在接收增量的回复。
     streaming: bool,
@@ -75,6 +76,7 @@ impl Default for Conversation {
             status: Status::Connecting,
             approvals: VecDeque::new(),
             usage: None,
+            quotas: Vec::new(),
             model: None,
             streaming: false,
         }
@@ -172,6 +174,7 @@ impl Conversation {
                 }
             }
             Event::ApprovalRequested(approval) => self.approvals.push_back(approval),
+            Event::QuotaUpdated(quotas) => self.quotas = quotas,
             Event::UsageUpdated(usage) => self.usage = Some(usage),
             Event::TurnCompleted => {
                 for item in self.items.iter_mut().rev() {

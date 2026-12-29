@@ -1,0 +1,253 @@
+/* Inherit the active TOML mode. The shell and the reader keep their own tokens. */
+:root {
+  --hub-bg: #f6f7f8;
+  --hub-card: #ffffff;
+  --hub-ink: #22262b;
+  --hub-secondary: #576168;
+  --hub-muted: #687178;
+  --hub-edge: rgb(32 45 52 / 7%);
+  --hub-hover: #edf1f1;
+  --hub-accent: #326e61;
+  --hub-bar: #69968a;
+  --hub-warning: #a0620c;
+  --hub-critical: #b84239;
+  --hub-heat-0: #e8edee;
+  --hub-heat-1: #c4dcd5;
+  --hub-heat-2: #8cbeb0;
+  --hub-heat-3: #579b89;
+  --hub-heat-4: #397e6a;
+  --hub-shadow: 0 1px 2px rgb(25 36 42 / 4%), 0 4px 14px rgb(25 36 42 / 3%);
+}
+
+:root[data-theme-mode="dark"] {
+  --hub-bg: #191b1e;
+  --hub-card: #212428;
+  --hub-ink: #e4e7eb;
+  --hub-secondary: #b3bcc2;
+  --hub-muted: #969fa7;
+  --hub-edge: #33373c;
+  --hub-hover: #2c3035;
+  --hub-accent: #99c8b8;
+  --hub-bar: #82b3a4;
+  --hub-warning: #e3b872;
+  --hub-critical: #ed9388;
+  --hub-heat-0: #30353a;
+  --hub-heat-1: #354e4a;
+  --hub-heat-2: #426e63;
+  --hub-heat-3: #558878;
+  --hub-heat-4: #80b59f;
+  --hub-shadow: none;
+}
+
+@theme inline {
+  --color-canvas: var(--hub-bg);
+  --color-panel: var(--hub-card);
+  --color-ink: var(--hub-ink);
+  --color-secondary: var(--hub-secondary);
+  --color-muted: var(--hub-muted);
+  --color-edge: var(--hub-edge);
+  --color-hover: var(--hub-hover);
+  --color-sage: var(--hub-accent);
+  --color-meter: var(--hub-bar);
+  --color-caution: var(--hub-warning);
+  --color-critical: var(--hub-critical);
+  --shadow-widget: var(--hub-shadow);
+}
+
+.hub,
+.hub-chrome,
+.hub-dialog {
+  --spacing: 4px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+:is(.hub, .hub-chrome, .hub-dialog) :focus-visible {
+  outline-color: var(--hub-accent);
+}
+.hub {
+  container: hub / inline-size;
+}
+.hub-body {
+  max-width: 1040px;
+  margin-inline: auto;
+  padding: clamp(28px, 6vh, 80px) clamp(20px, 5cqw, 60px) 80px;
+}
+.hub-mark {
+  background: currentColor;
+  mask: url("/tenon-mark.svg") center / contain no-repeat;
+}
+.hub-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: clamp(168px, 22vh, 208px);
+  gap: 16px;
+}
+.hub-tile {
+  grid-column: span var(--cols);
+  grid-row: span var(--rows);
+  container: tile / inline-size;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 20px;
+  background: var(--hub-card);
+  border: 1px solid var(--hub-edge);
+  border-radius: 16px;
+  box-shadow: var(--hub-shadow);
+}
+.hub-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 8px;
+  min-height: 28px;
+  padding-inline: 8px;
+  color: var(--hub-secondary);
+  font-size: 12px;
+}
+.hub-action:hover,
+.hub-action[aria-current="page"] {
+  background: var(--hub-hover);
+  color: var(--hub-ink);
+}
+.hub-dialog {
+  position: fixed;
+  inset: auto 24px 24px auto;
+  width: min(420px, calc(100dvw - 48px));
+  max-height: calc(100dvh - 72px);
+  overflow: auto;
+  margin: 0;
+  border-radius: 16px;
+  padding: 20px;
+  color: var(--hub-ink);
+  border: 1px solid var(--hub-edge);
+  background: var(--hub-card);
+  box-shadow: 0 6px 24px rgb(20 26 32 / 10%);
+}
+.hub-dialog::backdrop {
+  background: rgb(17 20 24 / 20%);
+}
+@container hub (width < 740px) {
+  .hub-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .hub-tile {
+    grid-column: span min(2, var(--cols));
+    padding: 16px;
+  }
+  .hub-body {
+    padding: 28px 68px 32px 20px;
+  }
+}
+@container hub (width < 360px) {
+  .hub-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hub-body {
+    padding-inline: 8px;
+    padding-bottom: 80px;
+  }
+  .hub-tile {
+    grid-column: span 1;
+    padding: 12px;
+  }
+}
+@media (max-height: 740px) {
+  .hub-body {
+    padding-top: 24px;
+    padding-right: 68px;
+  }
+  .hub-grid {
+    grid-auto-rows: 168px;
+    gap: 12px;
+  }
+  .hub-tile {
+    padding-block: 14px;
+  }
+}
+
+.hub-cat-tail {
+  transform-origin: 96px 72px;
+  animation: tail 6s ease-in-out infinite;
+}
+.hub-cat-eye {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: blink 7s infinite;
+}
+@keyframes tail {
+  0%,
+  60%,
+  100% {
+    transform: rotate(0);
+  }
+  75% {
+    transform: rotate(12deg);
+  }
+}
+@keyframes blink {
+  0%,
+  90%,
+  95%,
+  100% {
+    transform: scaleY(1);
+  }
+  92% {
+    transform: scaleY(0.12);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hub-cat-eye,
+  .hub-cat-tail {
+    animation: none;
+  }
+}
+
+aside.hub-chrome {
+  --tenon-panel: var(--hub-bg);
+  --tenon-muted: var(--hub-muted);
+  --tenon-fg: var(--hub-secondary);
+  --tenon-border-subtle: var(--hub-edge);
+  --tenon-surface-active: var(--hub-hover);
+  --tenon-accent: var(--hub-accent);
+}
+aside.hub-chrome nav .hub-action {
+  height: 32px;
+  justify-content: flex-start;
+  gap: 12px;
+  padding-inline: 12px;
+  font-size: 13px;
+}
+.hub-chrome .tenon-win-controls {
+  margin-left: 4px;
+}
+.hub-chrome .tenon-win-btn {
+  color: inherit;
+}
+.hub-chrome .tenon-win-btn-close:hover {
+  color: #f4f6f7 !important;
+}
+@media (max-width: 959px) {
+  .hub-chrome:has(.tenon-win-controls) .hub-search {
+    width: 184px;
+  }
+  .hub-chrome:has(.tenon-win-controls) .hub-secondary-nav {
+    display: none;
+  }
+}
+@container hub (width < 520px) {
+  .hub-folder-name,
+  .hub-return {
+    display: none;
+  }
+}
+
+.hub-dialog .hub-compose:focus-within {
+  border-color: var(--hub-accent);
+}
+.hub-dialog .hub-compose textarea:focus-visible {
+  outline: 0;
+}

@@ -49,6 +49,7 @@ pub async fn run(
             | Event::Stalled(_)
             | Event::ToolStarted { .. }
             | Event::ToolCompleted { .. }
+            | Event::QuotaUpdated(_)
             | Event::UsageUpdated(_) => {}
         }
     }

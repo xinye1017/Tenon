@@ -1,6 +1,7 @@
 pub mod assistant;
 pub mod capture;
 pub mod document;
+pub mod home;
 pub mod organize;
 pub mod project;
 pub mod search;

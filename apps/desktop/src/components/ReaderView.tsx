@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { progress, saveProgress } from "./home/reading";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -47,6 +48,21 @@ export function ReaderView({
   } | null>(null);
 
   const model = tab.doc.model;
+
+  useLayoutEffect(() => {
+    const area = scrollRef.current;
+    if (!area) return;
+    area.scrollTop = progress(tab.path) * (area.scrollHeight - area.clientHeight);
+    const save = () => {
+      const range = area.scrollHeight - area.clientHeight;
+      if (range > 0) saveProgress(tab.path, area.scrollTop / range);
+    };
+    window.addEventListener("pagehide", save);
+    return () => {
+      save();
+      window.removeEventListener("pagehide", save);
+    };
+  }, [tab.path]);
 
   useEffect(() => {
     if (findOpen) {

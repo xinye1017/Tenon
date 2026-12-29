@@ -71,6 +71,7 @@ pub struct RecentStatusDto {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SettingsPatch {
     pub home_modules: Option<Vec<HomeModule>>,
+    #[serde(default, deserialize_with = "home_note_patch")]
     pub home_note: Option<Option<String>>,
     pub excluded_names: Option<Vec<String>>,
     pub theme: Option<String>,
@@ -82,6 +83,13 @@ pub struct SettingsPatch {
     pub provider: Option<String>,
     pub background: Option<bool>,
     pub hotkey: Option<bool>,
+}
+
+// An omitted key keeps the pin. An explicit JSON null removes it.
+fn home_note_patch<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 pub fn kind_name(kind: EntryKind) -> &'static str {

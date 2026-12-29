@@ -47,7 +47,7 @@ export function FileTree({
             className="tenon-btn tenon-btn-icon"
             style={{ width: 24, height: 24 }}
             onClick={onOpenQuickOpen}
-            title="快速跳转 (Ctrl+P)"
+            title="快速跳转 (Ctrl+K)"
             aria-label="快速跳转"
           >
             <Search size={13} />

@@ -15,7 +15,7 @@ use tenon_core::{
     capture::{self, FolderFiles, Item, Payload, Source},
     inbox,
     jobs::{Job, State as JobState},
-    organize::{InboxRules, InboxSuggestion, Store as OrganizeStore},
+    organize::{InboxRules, InboxSuggestion, Recall, Store as OrganizeStore, classify},
     workspace::{Workspace, is_markdown},
 };
 
@@ -484,10 +484,100 @@ pub fn capture_suggestions(
     Ok(found)
 }
 
+#[derive(Serialize)]
+pub struct AiReview {
+    prompt: String,
+    provider: String,
+    suggestion: Option<InboxSuggestionDto>,
+}
+
+/// A second call must contain exactly the preview the user approved.
+#[tauri::command]
+pub async fn capture_ai_review(
+    state: State<'_, SharedState>,
+    job_id: String,
+    approved: Option<(String, String)>,
+) -> Result<AiReview, String> {
+    let (ws, data_dir, inbox, saved, provider) = {
+        let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
+        let ws = guard
+            .workspace
+            .clone()
+            .ok_or("请先打开工作区并设置整理范围")?;
+        let (inbox, _) = resolve_effective_inbox(
+            guard.settings.inbox.as_deref(),
+            Some(ws.root()),
+            &guard.data_dir,
+        );
+        let saved = guard
+            .capture_jobs
+            .iter()
+            .find(|j| j.id == job_id && j.state == JobState::Done && j.inbox == inbox)
+            .and_then(|j| j.article.as_ref().or(j.saved.as_ref()))
+            .cloned()
+            .ok_or("只支持当前收件箱内已完成的收藏")?;
+        let chosen = &guard.settings.provider;
+        let provider = guard
+            .providers()
+            .into_iter()
+            .find(|p| chosen.is_empty() || p.id() == chosen)
+            .ok_or("请先选择 Agent")?;
+        (ws, guard.data_dir.clone(), inbox, saved, provider)
+    };
+    let store = OrganizeStore::new(&data_dir, &ws);
+    let scope = store.scope().map_err(|e| e.to_string())?;
+    let records = store.records().map_err(|e| e.to_string())?;
+    let policy = store.policy().map_err(|e| e.to_string())?;
+    let rules = InboxRules::new(&scope, &policy);
+    let (path, index) = rules
+        .read_one(&ws, &inbox, &saved)
+        .ok_or("请在知识整理中将收件箱纳入来源，并设置归类目标。仅支持 Markdown 笔记。")?;
+    if records.outcome(&path).is_some() {
+        return Err("该笔记已确认归类".into());
+    }
+    let recall = Recall::new(&scope, policy.rules.current(), &records);
+    let req = classify::Request::new(
+        &index,
+        &scope,
+        &recall,
+        &policy.guidance.current().text,
+        [path.as_path()],
+    );
+    req.check()?;
+    let mut review = AiReview {
+        prompt: req.prompt(),
+        provider: provider.name().to_owned(),
+        suggestion: None,
+    };
+    let Some((name, prompt)) = approved else {
+        return Ok(review);
+    };
+    if name != review.provider || prompt != review.prompt {
+        return Err("内容或 Agent 已变化，请重新预览".into());
+    }
+    let reply =
+        tenon_ai::task::run(provider.as_ref(), &data_dir, classify::INSTRUCTIONS, prompt).await?;
+    let item = req
+        .parse(&reply)?
+        .remove(&path)
+        .and_then(|candidate| rules.from_candidate(path, index, candidate))
+        .ok_or("Agent 没有给出可验证的归类建议")?;
+    let mut guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
+    if guard.workspace.as_ref().map(Workspace::root) != Some(ws.root()) {
+        return Err("工作区已切换，请重新预览".into());
+    }
+    review.suggestion = Some(suggestion_dto(&job_id, &item));
+    guard.capture_suggestions.insert(job_id, item);
+    Ok(review)
+}
+
 #[tauri::command]
 pub fn capture_confirm_suggestion(
     state: State<'_, SharedState>,
     job_id: String,
+    note_path: String,
+    target_id: String,
+    target_path: String,
 ) -> Result<String, String> {
     let (item, inbox_path, root, data_dir, excluded) = {
         let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
@@ -496,6 +586,13 @@ pub fn capture_confirm_suggestion(
             .get(&job_id)
             .cloned()
             .ok_or("建议已失效")?;
+        // The queue may refresh between showing a suggestion and the click.
+        if item.path != Path::new(&note_path)
+            || item.target.id != target_id
+            || item.target.path != Path::new(&target_path)
+        {
+            return Err("归类建议已变化，请重新核对路径".into());
+        }
         let (inbox_path, _) = resolve_effective_inbox(
             guard.settings.inbox.as_deref(),
             guard.workspace.as_ref().map(|w| w.root()),
@@ -526,10 +623,18 @@ pub fn capture_confirm_suggestion(
     let store = OrganizeStore::new(&data_dir, &workspace);
     let rules = InboxRules::load(&store).map_err(|e| e.to_string())?;
     let saved = root.join(&item.path);
-    let Some(current) = rules.suggest(&workspace, &inbox_path, &saved) else {
-        return Ok("笔记或规则已变化，未确认。请重新核对建议。".into());
-    };
-    if current != item {
+    {
+        let guard = state.0.lock().map_err(|_| "状态锁已损坏")?;
+        if !guard.capture_jobs.iter().any(|j| {
+            j.id == job_id
+                && j.state == JobState::Done
+                && j.inbox == inbox_path
+                && j.article.as_ref().or(j.saved.as_ref()) == Some(&saved)
+        }) {
+            return Err("收藏记录已变化，请重新核对".into());
+        }
+    }
+    if !item.still_matches(&rules, &workspace, &inbox_path, &saved) {
         return Ok("笔记或规则已变化，未确认。请重新核对建议。".into());
     }
     let ok = item.record(&store).map_err(|e| e.to_string())?;

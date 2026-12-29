@@ -24,6 +24,7 @@ pub struct InboxSuggestion {
     pub reason: String,
     scope: u64,
     rules: u64,
+    model: bool,
 }
 
 impl InboxRules {
@@ -46,10 +47,37 @@ impl InboxRules {
         inbox: &Path,
         saved: &Path,
     ) -> Option<InboxSuggestion> {
+        if self.rules.rules.is_empty() {
+            return None;
+        }
+        let (path, mut index) = self.read_one(workspace, inbox, saved)?;
+        let mut judgments = Judgments::default();
+        judgments.refresh(&index, &self.rules, &self.scope);
+        let Judgment::Suggest { target, evidence } = judgments.get(&path) else {
+            return None;
+        };
+        let hit = evidence.first()?;
+        Some(InboxSuggestion {
+            note: index.notes.remove(&path)?,
+            path,
+            target: self.scope.target(target)?.clone(),
+            reason: format!("{}「{}」命中规则 {}", hit.field.name(), hit.text, hit.rule),
+            scope: self.scope.revision,
+            rules: self.version,
+            model: false,
+        })
+    }
+
+    /// 只读已完成收藏并且在整理范围内的单篇 Markdown。
+    pub fn read_one(
+        &self,
+        workspace: &Workspace,
+        inbox: &Path,
+        saved: &Path,
+    ) -> Option<(PathBuf, Index)> {
         let folder = inbox.strip_prefix(workspace.root()).ok()?;
         let path = saved.strip_prefix(workspace.root()).ok()?;
         if !self.scope.is_ready()
-            || self.rules.rules.is_empty()
             || !self.scope.enters(folder)
             || !saved.starts_with(inbox)
             || !self.scope.allows(path)
@@ -61,24 +89,51 @@ impl InboxRules {
         let mut index = Index::default();
         let found = index.touch(path, true).read(workspace, &self.scope)?;
         index.apply(path, found);
-        let mut judgments = Judgments::default();
-        judgments.refresh(&index, &self.rules, &self.scope);
-        let Judgment::Suggest { target, evidence } = judgments.get(path) else {
+        Some((path.to_owned(), index))
+    }
+
+    pub fn from_candidate(
+        &self,
+        path: PathBuf,
+        mut index: Index,
+        candidate: super::classify::Candidate,
+    ) -> Option<InboxSuggestion> {
+        if !candidate.is_current(&index, &self.scope, &path) {
+            return None;
+        }
+        let super::classify::Answer::Suggest { target, .. } = candidate.answer else {
             return None;
         };
-        let hit = evidence.first()?;
         Some(InboxSuggestion {
-            path: path.to_owned(),
-            note: index.notes.remove(path)?,
-            target: self.scope.target(target)?.clone(),
-            reason: format!("{}「{}」命中规则 {}", hit.field.name(), hit.text, hit.rule),
+            note: index.notes.remove(&path)?,
+            path,
+            target: self.scope.target(&target)?.clone(),
+            reason: candidate.reason,
             scope: self.scope.revision,
             rules: self.version,
+            model: true,
         })
     }
 }
 
 impl InboxSuggestion {
+    pub fn still_matches(
+        &self,
+        rules: &InboxRules,
+        ws: &Workspace,
+        inbox: &Path,
+        saved: &Path,
+    ) -> bool {
+        if !self.model {
+            return rules.suggest(ws, inbox, saved).as_ref() == Some(self);
+        }
+        rules
+            .read_one(ws, inbox, saved)
+            .is_some_and(|(path, index)| {
+                path == self.path && index.notes.get(&path) == Some(&self.note)
+            })
+    }
+
     pub fn current(&self, scope: &Scope, policy: &Policy, records: &Records) -> bool {
         self.scope == scope.revision
             && self.rules == policy.rules.revision()

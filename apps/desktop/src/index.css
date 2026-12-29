@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./components/home/theme.css";
 
 :root {
   color-scheme: light;
@@ -175,7 +176,6 @@ dialog.tenon-dialog {
 
 dialog.tenon-dialog::backdrop {
   background: color-mix(in oklab, #0d1117 38%, transparent);
-  backdrop-filter: blur(4px);
 }
 
 /* Markdown semantic prose driven directly by TOML theme tokens */
